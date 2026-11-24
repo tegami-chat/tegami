@@ -4,9 +4,10 @@ import { StyleSheet, Text, View } from 'react-native';
 
 import { PillarIcon, type PillarIconName } from '@/components/pillar-icon';
 import { Palette, usePalette } from '@/constants/theme';
+import { aiFeaturesShown } from '@/lib/features';
 import { useWide } from '@/lib/layout';
 
-const PILLARS: { icon: PillarIconName; title: string; body: string }[] = [
+const ALL_PILLARS: { icon: PillarIconName; title: string; body: string }[] = [
   {
     icon: 'no-ads',
     title: '特定の会社に縛られない',
@@ -24,7 +25,7 @@ const PILLARS: { icon: PillarIconName; title: string; body: string }[] = [
   },
 ];
 
-const FEATURES = [
+const ALL_FEATURES = [
   '1対1のトーク',
   'グループトーク',
   '写真と動画',
@@ -41,6 +42,10 @@ const FEATURES = [
   '複数のアカウント',
   'トーク履歴をいつでも書き出し',
 ];
+
+// Where the AI screens are hidden (lib/features.ts), the page does not offer AI either.
+const PILLARS = aiFeaturesShown ? ALL_PILLARS : ALL_PILLARS.filter((p) => p.icon !== 'ai-friend');
+const FEATURES = aiFeaturesShown ? ALL_FEATURES : ALL_FEATURES.filter((f) => f !== '自分のAIとトーク');
 
 const STEPS = [
   { title: '「はじめる」を押す', body: '電話番号もメールアドレスもいりません。' },

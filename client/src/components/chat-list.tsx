@@ -15,6 +15,7 @@ import { readyAccounts, useAccounts, useNewMarks } from '@/lib/accounts';
 import { useCall } from '@/lib/calls';
 import { tapSelect } from '@/lib/haptics';
 import { FEEDBACK_NAME, FEEDBACK_PUBKEY, closeFeedback, isFeedback, useFeedbackOpened } from '@/lib/feedback';
+import { aiFeaturesShown } from '@/lib/features';
 import { usePhoneKeySaved } from '@/lib/phone-ai/ask';
 import { focusSearch, onFocusSearch, openChat, useListTab, type PressState } from '@/lib/layout';
 import { excerpt, matchesName, searchMessages } from '@/lib/search';
@@ -51,7 +52,7 @@ export function ChatList({ wide = false }: { wide?: boolean }) {
   const pathname = usePathname();
   const selected = openPeer(pathname);
   // The row for the phone's own AI, once the chosen company has a key.
-  const phoneAi = usePhoneKeySaved();
+  const phoneAi = usePhoneKeySaved() && aiFeaturesShown;
   const searchField = useRef<TextInput>(null);
   const [friendMenu, setFriendMenu] = useState<Contact | null>(null);
   const [confirmFriend, setConfirmFriend] = useState<{ kind: 'delete' | 'block'; contact: Contact } | null>(null);
@@ -324,7 +325,7 @@ export function ChatList({ wide = false }: { wide?: boolean }) {
                       </View>
                     </Pressable>
                   )}
-                  {aiWidenedAt > 0 && (
+                  {aiFeaturesShown && aiWidenedAt > 0 && (
                     <Pressable style={s.strangers} onPress={() => router.push('/ai' as Href)} role="button" testID="ai-widened">
                       <Text style={s.strangersText}>ほかの端末でAIの権限が増えました。心当たりがなければ設定の「AI」で確認してください。</Text>
                       <MaterialIcons name="chevron-right" size={22} color={c.muted} />

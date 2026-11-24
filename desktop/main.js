@@ -104,6 +104,7 @@ function start() {
     autoHideMenuBar: true,
     webPreferences: {
       session: ses,
+      preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,

@@ -23,6 +23,7 @@ import { ProviderError } from '@/lib/phone-ai/providers';
 import { load as loadStored, save as saveStored, k as storeKey } from '@/lib/storage';
 import { aiStageAllows, useAiPermissions } from '@/lib/ai-permissions';
 import { aiApproved, everyoneIn, myAiMayRead } from '@/lib/ai-actions';
+import { aiFeaturesShown } from '@/lib/features';
 import { useCall } from '@/lib/calls';
 import { cautionFor } from '@/lib/caution';
 import { isFeedback } from '@/lib/feedback';
@@ -217,18 +218,18 @@ export default function Chat() {
   const canMarkNoAi = (group || (!!contact && !contact.model)) && !myNoAi;
   // AI friends allowed to read this chat and draft a reply. Only a 1:1 chat with a person.
   const draftAis = useMemo(() => {
-    if (!peer || group || !contact || !isPerson(contact) || isBlocked) return [];
+    if (!aiFeaturesShown || !peer || group || !contact || !isPerson(contact) || isBlocked) return [];
     const isFriend = (pk: string) => contacts.some((x) => x.pubkey === pk && isPerson(x)) && !blocked.includes(pk);
     return contacts.filter((x) => isMyAi(x) && mayDraft(aiPermissions, x, peer, isFriend));
   }, [peer, group, contact, isBlocked, contacts, blocked, aiPermissions]);
   // The phone's own AI: only when a key is saved, and only in a 1:1 chat with a person.
   const phoneKeySaved = usePhoneKeySaved();
-  const canPhoneAsk = phoneKeySaved && !!peer && !group && !!contact && isPerson(contact) && !isBlocked;
+  const canPhoneAsk = aiFeaturesShown && phoneKeySaved &&!!peer && !group && !!contact && isPerson(contact) && !isBlocked;
   // AIs invited into this group, or called into this 1:1 chat (lib/ai-actions.ts), and my AI
   // friends I could invite. Every member (in a 1:1 chat: the other person) must say yes.
   const withPerson = group || (!!contact && isPerson(contact) && !isBlocked);
   const groupAis = useMemo(() => {
-    if (!peer || !withPerson || !me) return [];
+    if (!aiFeaturesShown || !peer || !withPerson || !me) return [];
     // A Tegami group (g-<gid>) is agreed with by the people in it now.
     const members = aiMembersOf(peer);
     if (!members) return [];
@@ -244,7 +245,7 @@ export default function Chat() {
     }));
   }, [peer, withPerson, me, aiGroups, aiMembersOf, group]);
   const invitableAis = useMemo(() => {
-    if (!withPerson) return [];
+    if (!aiFeaturesShown || !withPerson) return [];
     return contacts.filter(
       // AI in a group (or called into a 1:1 chat) is a later stage (AI_STAGE).
       (x) => aiStageAllows('group') && isMyAi(x) && myAiMayRead(aiPermissions, x) && !groupAis.some((g) => g.ai === x.pubkey && !g.refused),

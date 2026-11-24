@@ -22,6 +22,11 @@ import WebSocket from 'ws';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const DIST = join(ROOT, 'dist-test');
+// A second build of the web app as the public browser version is built: no AI_FEATURES setting
+// (the browser then shows messaging only). Inside dist-test so no new ignore rule is needed.
+const DIST_NOAI = join(DIST, 'messaging-only');
+const NOAI_PORT = Number(process.env.NOAI_PORT || 8767);
+const NOAI_ORIGIN = `http://localhost:${NOAI_PORT}`;
 // Ports can be moved when another copy of these tests runs at the same time.
 const RELAY_PORT = Number(process.env.RELAY_PORT || 7448);
 const WEB_PORT = Number(process.env.WEB_PORT || 8766);
@@ -47,15 +52,15 @@ function sh(cmd, args, env) {
 }
 
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.ico': 'image/x-icon', '.ttf': 'font/ttf' };
-function serve() {
+function serve(dist = DIST, port = WEB_PORT) {
   const server = createServer((req, res) => {
     const path = decodeURIComponent(new URL(req.url, ORIGIN).pathname);
-    let file = join(DIST, path);
-    if (!file.startsWith(DIST) || !existsSync(file) || statSync(file).isDirectory()) file = join(DIST, 'index.html');
+    let file = join(dist, path);
+    if (!file.startsWith(dist) || !existsSync(file) || statSync(file).isDirectory()) file = join(dist, 'index.html');
     res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream' });
     createReadStream(file).pipe(res);
   });
-  return new Promise((ok) => server.listen(WEB_PORT, () => ok(server)));
+  return new Promise((ok) => server.listen(port, () => ok(server)));
 }
 
 // ---------- helpers ----------
@@ -144,19 +149,21 @@ function preferOpenScreen(page) {
   page.getByText = (...args) => find(...args).last();
 }
 
-async function newUser(browser, { prf = true, wrap = {}, authenticator = true } = {}) {
+async function newUser(browser, { prf = true, wrap = {}, authenticator = true, origin = ORIGIN, desktop = false } = {}) {
   const context = await browser.newContext(
     SHOTS ? { viewport: { width: 390, height: 760 }, deviceScaleFactor: 2 } : NARROW ? { viewport: { width: 390, height: 760 } } : { viewport: { width: 1280, height: 800 } },
   );
   await context.addInitScript(wrapper(wrap));
   await context.addInitScript(RECORDER);
+  // The desktop app's preload marks its window like this (desktop/preload.js).
+  if (desktop) await context.addInitScript(() => { window.tegamiDesktop = { desktop: true }; });
   const page = await context.newPage();
   if (!NARROW) preferOpenScreen(page);
   const cdp = await context.newCDPSession(page);
   await cdp.send('WebAuthn.enable');
   let authenticatorId = null;
   if (authenticator) ({ authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { ...AUTH, hasPrf: prf } }));
-  page.on('pageerror', (e) => console.log('    page error:', e.message));  await page.goto(ORIGIN + '/');
+  page.on('pageerror', (e) => console.log('    page error:', e.message));  await page.goto(origin + '/');
   return { context, page, cdp, authenticatorId };
 }
 
@@ -505,6 +512,18 @@ async function main() {
       // Every AI stage open, so the tests reach sending without asking, other AIs and AI in a
       // group (the app itself works at stage 2: lib/ai-permissions.ts AI_STAGE).
       EXPO_PUBLIC_TEGAMI_AI_STAGE: '3',
+      // These tests are about the AI screens, so they are shown (the public browser version hides them).
+      EXPO_PUBLIC_TEGAMI_AI_FEATURES: '1',
+      EXPO_PUBLIC_TEGAMI_FEEDBACK: FEEDBACK_HEX,
+    });
+    // The public browser version: AI_FEATURES not set. Built into a folder of the first build.
+    await sh('npx', ['expo', 'export', '--platform', 'web', '--output-dir', 'dist-test/messaging-only', '--clear'], {
+      EXPO_PUBLIC_TEGAMI_RELAYS: `ws://localhost:${RELAY_PORT}`,
+      EXPO_PUBLIC_TEGAMI_FILES: `http://localhost:${RELAY_PORT}`,
+      EXPO_PUBLIC_TURNSTILE_SITEKEY: '',
+      EXPO_PUBLIC_TEGAMI_TEST_HOOKS: '1',
+      EXPO_PUBLIC_TEGAMI_AI_STAGE: '3',
+      EXPO_PUBLIC_TEGAMI_AI_FEATURES: '',
       EXPO_PUBLIC_TEGAMI_FEEDBACK: FEEDBACK_HEX,
     });
   }
@@ -518,6 +537,89 @@ async function main() {
   });
 
   try {
+    // The public browser version shows messaging only (lib/features.ts). Needs the second build.
+    if (existsSync(DIST_NOAI)) await test('Messaging-only build: no way into AI on any screen, AI addresses lead back to the list, protections stay', async () => {
+      const noai = await serve(DIST_NOAI, NOAI_PORT);
+      try {
+        const u = await newUser(browser, { prf: false, origin: NOAI_ORIGIN });
+        const p = u.page;
+        const aiWords = async () => (await text(p)).match(/AIの|AIで|AIに|自分のAI|AIを|AI友だち|下書き|オンライン|オフライン/g) ?? [];
+        // The first screen does not offer AI.
+        await waitText(p, 'はじめる');
+        assert(!(await text(p)).includes('AIを自由に使う'), 'the first screen offers AI');
+        await button(p, 'はじめる').click();
+        await button(p, 'パスキーを使わずに始める').click();
+        await waitOpen(p);
+        // Two friends: a person and an AI (added by its link, as any contact).
+        const field = () => p.getByPlaceholder('https://app.tegami.chat/i#npub…');
+        const friend = async (key, name, model) => {
+          const link = `${NOAI_ORIGIN}/i#${nip19.npubEncode(getPublicKey(key))}&n=${encodeURIComponent(name)}${model ? `&m=${encodeURIComponent(model)}` : ''}`;
+          await p.goto(NOAI_ORIGIN + '/add');
+          await waitText(p, 'マイQRコード');
+          await field().fill(link);
+          await button(p, '追加').click();
+          await p.getByPlaceholder('メッセージ').waitFor();
+          return nip19.decode(link.match(/npub1[0-9a-z]+/)[0]).data;
+        };
+        const personHex = await friend(generateSecretKey(), 'テストB');
+        const aiHex = await friend(generateSecretKey(), 'クロード', 'Anthropic Claude');
+        // A link with a pairing code (an AI on a computer) does not offer 自分のAIとして追加.
+        await p.goto(NOAI_ORIGIN + '/add');
+        await waitText(p, 'マイQRコード');
+        await field().fill(`${NOAI_ORIGIN}/i#${nip19.npubEncode(getPublicKey(generateSecretKey()))}&n=${encodeURIComponent('パソコンのAI')}&p=abcdefghabcdefgh`);
+        await p.waitForTimeout(500);
+        assert(!(await text(p)).includes('自分のAIとして追加'), 'the pairing switch is shown');
+        // Chat list, a chat with a person, a chat with an AI, and the chat's info: no way into AI.
+        await p.goto(NOAI_ORIGIN + '/');
+        await p.waitForFunction(() => !!document.querySelector('[aria-label="友だち追加"]'), null, { timeout: 15000 });
+        const onList = (await aiWords()).filter((w) => w !== 'AIの');
+        assert(onList.length === 0, `AI on the chat list: ${onList}`);
+        for (const [hex, isPerson] of [[personHex, true], [aiHex, false]]) {
+          await p.goto(`${NOAI_ORIGIN}/chat/${hex}`);
+          await p.getByPlaceholder('メッセージ').waitFor();
+          assert(!/オンライン|オフライン/.test(await text(p)), 'online/offline is shown');
+          await button(p, 'その他').click();
+          await p.getByTestId('plus-panel').waitFor();
+          assert(!/下書きを頼む|AIで返事を書く|トークに呼ぶ/.test(await text(p)), 'AI items in the plus panel');
+          await button(p, 'その他').click();
+          await button(p, 'メニュー').click();
+          await p.waitForTimeout(800);
+          const t = await text(p);
+          if (isPerson) assert(t.includes('通報'), `the chat info did not open: ${t.replace(/\s+/g, ' ').slice(0, 200)}`);
+          assert(!/AIの権限|AIの詳しい情報|自分のAI/.test(t), `AI rows in the chat info: ${t.replace(/\s+/g, ' ').slice(0, 300)}`);
+        }
+        // Settings: no AI rows. The 「AIに読ませない」 setting is in プライバシー instead.
+        await p.goto(NOAI_ORIGIN + '/settings');
+        await waitText(p, 'プライバシー');
+        assert((await p.getByTestId('ai-permissions-state').count()) === 0, 'the AI row is shown');
+        assert(!(await text(p)).includes('AIのAPIキー'), 'the API key row is shown');
+        await p.goto(NOAI_ORIGIN + '/settings/privacy');
+        await waitText(p, '自分のメッセージを相手のAIに読ませない');
+        // The addresses of AI screens lead back to the chat list.
+        for (const path of ['/ai', '/ai/phone', '/ai/log', '/ai/phone-chat', `/ai/friend/${personHex}`, `/ai/ai/${aiHex}`, `/ai-about/${aiHex}`]) {
+          await p.goto(NOAI_ORIGIN + path);
+          try {
+            await p.waitForFunction(() => location.pathname === '/' && !!document.querySelector('[aria-label="友だち追加"]'), null, { timeout: 10000 });
+          } catch {
+            throw new Error(`${path} did not lead back to the list (now ${new URL(p.url()).pathname})`);
+          }
+        }
+        await u.context.close();
+        // The desktop app's window (marked by its preload) shows the same build with the AI screens.
+        const d = await newUser(browser, { prf: false, origin: NOAI_ORIGIN, desktop: true });
+        await button(d.page, 'はじめる').click();
+        await button(d.page, 'パスキーを使わずに始める').click();
+        await waitOpen(d.page);
+        await d.page.goto(NOAI_ORIGIN + '/settings');
+        await d.page.getByTestId('ai-permissions-state').waitFor({ timeout: 10000 });
+        await d.page.goto(NOAI_ORIGIN + '/ai');
+        await waitText(d.page, 'AIマーク');
+        await d.context.close();
+      } finally {
+        noai.close();
+      }
+    });
+
     await test('Name screen: a new account is asked for a name once, and the name is kept', async () => {
       const u = await newUser(browser, { prf: false });
       await button(u.page, 'はじめる').click();

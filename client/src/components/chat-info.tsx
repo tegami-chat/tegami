@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 
 import { ModelTag, OwnerRow } from '@/components/ai-switches';
+import { aiFeaturesShown } from '@/lib/features';
 import { Avatar } from '@/components/avatar';
 import { BackButton } from '@/components/back-button';
 import { Dialog } from '@/components/dialog';
@@ -349,7 +350,7 @@ export function ChatInfo({ peer, onClose, panel = false }: { peer: string | unde
             </View>
           )}
 
-          {peer && !group && contact && (contact.model || isMyAi(contact)) && (
+          {aiFeaturesShown && peer && !group && contact && (contact.model || isMyAi(contact)) && (
             <View style={s.card}>
               <Pressable role="button" aria-label="AIの詳しい情報" style={s.linkRow} onPress={openAbout}>
                 <Text style={s.linkText}>AIの詳しい情報</Text>
@@ -358,7 +359,7 @@ export function ChatInfo({ peer, onClose, panel = false }: { peer: string | unde
             </View>
           )}
 
-          {peer && !group && contact && (contact.model || isMyAi(contact)) && (
+          {aiFeaturesShown && peer && !group && contact && (contact.model || isMyAi(contact)) && (
             <View style={s.card}>
               <View style={s.linkRow}>
                 <Text style={s.linkText}>自分のAI</Text>
@@ -375,7 +376,7 @@ export function ChatInfo({ peer, onClose, panel = false }: { peer: string | unde
             </View>
           )}
 
-          {peer && !group && contact && (isMyAi(contact) || !contact.model) && (
+          {aiFeaturesShown && peer && !group && contact && (isMyAi(contact) || !contact.model) && (
             <View style={s.card}>
               <Pressable
                 role="button"
