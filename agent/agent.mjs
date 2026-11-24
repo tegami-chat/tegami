@@ -57,7 +57,7 @@
 
 import { spawn, execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, uptime } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { autostartCommands, autostartFile, carriedEnv, keepArgs, launchdPlist, systemdUnit } from './autostart.mjs';
@@ -529,7 +529,7 @@ const commands = {
     needsInit(agent);
     const logTo = flag('log');
     if (typeof logTo === 'string') logFile = logTo;
-    if (!takeLock(keepLockFile())) return;
+    if (!takeLock(keepLockFile())) return log(`keep is already running (process ${runningPid(keepLockFile())}); not starting another`);
     for (;;) {
       const args = [SCRIPT, 'watch', '--agent', agentName, ...(logFile ? ['--log', logFile] : [])];
       const code = await new Promise((resolve) => {
@@ -578,6 +578,9 @@ function alive(pid) {
 
 function runningPid(file = lockFile()) {
   try {
+    // A file written before this boot is left over from a shutdown: its number may now
+    // belong to another process, which would keep the AI from starting at sign-in.
+    if (statSync(file).mtimeMs < Date.now() - uptime() * 1000) return null;
     const pid = Number(readFileSync(file, 'utf8'));
     return pid && pid !== process.pid && alive(pid) ? pid : null;
   } catch {
