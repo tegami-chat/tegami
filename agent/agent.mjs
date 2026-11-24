@@ -4,11 +4,15 @@
 //   tegami-agent pair [--name Claude] [--minutes 10] [--browser]
 //       Shows the AI's invite link with a one-time code as a QR code. Reading it in Tegami
 //       adds the AI, and the app sends the code back: the AI trusts that person and registers.
-//   tegami-agent backend [claude-code | ollama | local | anthropic | openai | gemini | openrouter | command]
-//       [--model <name>] [--url <address>] [--run "<command line>"] [--label <shown model>]
+//   tegami-agent backend [claude-code | codex | ollama | local | anthropic | openai | gemini | openrouter | command]
+//       [--model <name>] [--url <address>] [--run "<command line>"] [--prompt-arg]
+//       [--run-with-tools "<command line>"] [--label <shown model>]
 //       Which AI writes the replies (default: Claude Code). Without a name, shows the current one.
-//       command: any AI's command line, saved with --run. It gets one plain text on stdin
-//       (the instructions, the conversation so far, the new message) and prints the reply.
+//       claude-code and codex are programs on this computer, run as ready-made command lines.
+//       command: any AI's command line, saved with --run. It gets one plain text (the instructions,
+//       the conversation so far, the new message) on stdin and prints the reply. With --prompt-arg
+//       the text is the last argument instead (no shell: the program must be an .exe on Windows).
+//       --run-with-tools: the line used for everyday replies when the setting "tools" is on.
 //       It runs in an empty folder (command-work) inside the AI friend's folder. Example:
 //         tegami-agent backend command --run "codex exec --skip-git-repo-check --ephemeral --ignore-user-config --ignore-rules -s read-only -" --label "Codex"
 //       If you use a command signed in with a service account (ChatGPT and so on), check
@@ -25,14 +29,14 @@
 //   tegami-agent contacts | invite | send <name or link> <text>
 //   tegami-agent watch [--command "<cmd>"]
 //       Keeps running. Each message from a trusted contact is answered by the AI.
-//       The backend writes the reply (Claude Code by default: one conversation that continues).
+//       The backend writes the reply (Claude Code by default). The conversation per person is kept in history.json.
 //       --command: a command line for this run only (instead of the one saved by `backend command --run`).
 //       --log <file>: also write the log to a file (used when started at login).
 //       Only one watcher runs per AI friend; a second one exits (code 3).
 //       Messages that arrived while the watcher was off (up to a day) are answered.
 //       Also answers a trusted contact's app when it asks for a reply draft for one of
 //       their chats (the app decides what the AI may read: its AI permissions). The chat
-//       is kept in memory only, and Claude Code runs once, with no tools and no saved session.
+//       is kept in memory only, and the AI runs once, with no tools and no saved conversation.
 //   tegami-agent autostart on | off | status
 //       Runs `keep` every time you log in: a Task Scheduler task (Windows), a launchd agent
 //       (macOS) or a systemd user unit (Linux).
@@ -50,7 +54,7 @@
 //       Stops the AI (no replies, nothing sent) until resume. The owner's app can do the same.
 //
 // Options: --agent <folder name> (default "claude") picks which AI friend to use.
-// --allow-tools (Claude Code may use its tools), --no-memory (keep nothing) and --no-model-check
+// --allow-tools (everyday replies use the backend's tool-open line, runWithTools: Claude Code opens its tools), --no-memory (keep nothing) and --no-model-check
 // (no AIの検査 by a model) on watch and mcp, for one run.
 // --insecure-store: where the computer has no secret store (a server with no keyring), keep the
 // AI's key and API keys unencrypted in its folder. Without it, init and key refuse there.
@@ -61,7 +65,7 @@ import { homedir, uptime } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { autostartCommands, autostartFile, carriedEnv, keepArgs, launchdPlist, systemdUnit } from './autostart.mjs';
-import { BACKENDS, backendLabel, loadBackend, loadKeys, makeResponder, ownEnv, saveBackend, saveKey } from './backends.mjs';
+import { BACKENDS, backendLabel, commandSpec, loadBackend, loadKeys, makeResponder, ownEnv, saveBackend, saveKey } from './backends.mjs';
 import { Agent, DRAFT_TTL, PAIR_TTL, loadSettings, needsInit, parseAsk, parseInvite, saveSettings, shortId } from './lib.mjs';
 import { qrHtml, qrTerminal } from './qr.mjs';
 import { CHECK_SYSTEM, heldNotice, modelCheck } from './check.mjs';
@@ -104,7 +108,8 @@ const runFlags = {
 for (const [k, v] of Object.entries(runFlags)) if (v !== undefined) agent.settings[k] = v;
 const cmd = argv.shift();
 
-const TOOLS_OPEN = 'Tools are open: Claude Code can use its tools and MCP servers while it replies (ツールを使える状態で動いています).';
+const TOOLS_OPEN = 'Tools are open: this AI can use its tools while it replies (ツールを使える状態で動いています).';
+const TOOLS_NO_EFFECT = 'The tools setting is on, but this backend has no tool-open line: it has no effect (backend command --run-with-tools "<line>" adds one).';
 // What the AI's owner gets, once a day per chat, when the daily limit stops the replies.
 const limitNotice = (name, n) =>
   `今日は${name}への返事が上限の${n}通に達したので、明日まで返事を止めます。上限は tegami-agent setting dailyReplies <数> で変えられます。`;
@@ -112,10 +117,11 @@ const limitNotice = (name, n) =>
 const WAYS = [
   'Which AI writes the replies (tegami-agent backend <name>):',
   '  claude-code  Claude Code signed in with your own account (the default).',
+  '  codex        Codex signed in with your own account.',
   '  ollama/local A model on this computer. Messages do not leave it.',
   '  anthropic, openai, gemini, openrouter',
   '               Your own API key.',
-  '  command      Any AI command line (backend command --run "<command>").',
+  '  command      Any AI command line (backend command --run "<command>" [--prompt-arg]).',
 ].join('\n');
 
 const SYSTEM = [
@@ -124,7 +130,6 @@ const SYSTEM = [
   '前置きや見出しを付けず、話し言葉で短く返してください。',
 ].join('');
 
-// No double quotes: it is put inside "..." on the command line (backends.mjs runClaude).
 const DRAFT_SYSTEM = [
   'あなたは Tegami というメッセージアプリで、持ち主の返信の下書きを作る AI です。',
   '渡すのは、持ち主と友だちのトークの直近のメッセージです。',
@@ -345,9 +350,12 @@ const commands = {
       agent.saveState();
       await agent.send(agent.owner.pubkey, limitNotice(name, agent.settings.dailyReplies), { notice: true }).catch((e) => log(`could not tell the owner: ${e.message}`));
     }
-    const backendType = loadBackend(agent.dir).type;
-    if (agent.settings.tools && backendType === 'claude-code' && typeof command !== 'string') log(TOOLS_OPEN);
-    log(agent.recordsLine(backendType));
+    if (agent.settings.tools) {
+      const spec = commandSpec(loadBackend(agent.dir), command);
+      if (spec?.runWithTools && typeof command !== 'string') log(TOOLS_OPEN);
+      else log(TOOLS_NO_EFFECT);
+    }
+    log(agent.recordsLine());
     if (agent.stopped) log('stopped by the owner: no replies until resumed (tegami-agent resume, or the app)');
     log(`${agent.profile.name} is listening. Trusted: ${agent.contacts.filter((c) => c.trusted).map((c) => shortId(c.pubkey)).join(', ') || 'nobody yet'}`);
   },
@@ -399,17 +407,19 @@ const commands = {
     const url = flag('url');
     const label = flag('label');
     const run = flag('run');
+    const runWithTools = flag('run-with-tools');
+    const promptArg = on('prompt-arg');
     const type = argv[0];
     if (!type) {
       const b = loadBackend(agent.dir);
       const keys = loadKeys(agent.dir);
-      console.log(`Backend: ${b.type}${b.model ? `  model: ${b.model}` : ''}${b.url ? `  url: ${b.url}` : ''}${b.run ? `  run: ${b.run}` : ''}`);
+      console.log(`Backend: ${b.type}${b.model ? `  model: ${b.model}` : ''}${b.url ? `  url: ${b.url}` : ''}${b.run ? `  run: ${b.run}` : ''}${b.input === 'arg' ? '  (text as the last argument)' : ''}${b.runWithTools ? `  run with tools: ${b.runWithTools}` : ''}`);
       if (BACKENDS[b.type]?.key) console.log(`API key: ${keys[b.type] ? 'saved' : `not saved (tegami-agent key ${b.type})`}`);
       console.log(`Shown as: ${agent.profile.model || '(nothing)'}`);
       console.log(`\nBackends: ${Object.keys(BACKENDS).join(', ')}`);
       return;
     }
-    const b = saveBackend(agent.dir, { type, model: typeof model === 'string' ? model : undefined, url: typeof url === 'string' ? url : undefined, run: typeof run === 'string' ? run : undefined });
+    const b = saveBackend(agent.dir, { type, model: typeof model === 'string' ? model : undefined, url: typeof url === 'string' ? url : undefined, run: typeof run === 'string' ? run : undefined, promptArg, runWithTools: typeof runWithTools === 'string' ? runWithTools : undefined });
     // The model people see (philosophy #93) follows the backend, unless --label says otherwise.
     agent.init({ model: typeof label === 'string' ? label : backendLabel(b) || agent.profile.model });
     console.log(`Backend: ${b.type}${b.model ? ` (${b.model})` : ''}. Shown as: ${agent.profile.model}`);

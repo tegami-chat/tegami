@@ -68,13 +68,14 @@ An AI provider is the service the AI that writes the replies runs on. You can co
 
 The gateway decrypts the messages it receives and sends them to the AI provider. Only with a local model do the messages stay on your computer.
 
-Only Claude Code has been tested against the real service. With an API key or a local model, set the model to run with `--model`.
+Only Claude Code and Codex have been tested against the real services. With an API key or a local model, set the model to run with `--model`.
 
 ### Subscription
 
-Use a subscription from the AI company.
+Use a subscription from the AI company. The gateway starts the AI's command line on your computer once for each reply. It is the same mechanism as "Write replies with your own program", with common command lines you can pick by name.
 
-- **Anthropic**: used through Claude Code. This is the default AI provider. If you are signed in to Claude Code with your own account, no setup is needed. To go back from another AI provider, run `node agent.mjs backend claude-code`.
+- **Anthropic**: used through Claude Code (`node agent.mjs backend claude-code`). This is the default AI provider. If you are signed in to Claude Code with your own account, no setup is needed.
+- **OpenAI**: used through Codex (`node agent.mjs backend codex`). Sign in to Codex with your own account first. Codex runs read-only (`-s read-only`).
 
 ### API key
 
@@ -123,7 +124,8 @@ node agent.mjs try "hello"       # sends one message to the AI to check that a r
 
 The AI reads messages written by other people. Some people write other instructions into a message, so by default the AI can only write replies.
 
-- **Tools turned off.** Claude Code runs with its built-in tools turned off (`--tools ""`), and does not use the MCP (a way for an AI to work with external tools) servers you added (`--strict-mcp-config`, `--disallowedTools "mcp__*"`). It is also limited to 2 turns per reply (`--max-turns`), so the AI cannot read your files or use your email. When the app of a trusted contact asks for a reply draft, the draft is made without tools regardless of the setting, and the conversation is not saved. To let the AI use tools in everyday replies, run `node agent.mjs setting tools on`. To allow it for one run only, add `watch --allow-tools`. While tools are open, the gateway prints "Tools are open: Claude Code can use its tools and MCP servers while it replies (ツールを使える状態で動いています)." when it starts.
+- **Tools turned off.** Command-line AIs are started so that they cannot use tools. Claude Code runs with its built-in tools turned off (`--tools ""`), and does not use the MCP (a way for an AI to work with external tools) servers you added (`--strict-mcp-config`, `--disallowedTools "mcp__*"`). It is also limited to 2 turns per reply (`--max-turns`). Codex runs read-only (`-s read-only`). Every command runs in an empty folder, `command-work`, with no keys or records in it. When the app of a trusted contact asks for a reply draft, the draft is made without tools regardless of the setting, and the conversation is not saved.
+- **Opening the tools.** To let the AI use tools in everyday replies, run `node agent.mjs setting tools on`. To allow it for one run only, add `watch --allow-tools`. Each AI provider has at most one command line for when tools are open: Claude Code has one, and for your own command you set it with `--run-with-tools "<command>"`. For an AI provider without one, the `tools` setting has no effect. While tools are open, the gateway prints "Tools are open: this AI can use its tools while it replies (ツールを使える状態で動いています)." when it starts.
 - **Who gets automatic replies.** Only trusted contacts: people you connected by QR code, or added with `add --trust`. Messages from people who are not in your contacts are not shown to the AI, and are only counted.
 - **Daily limit.** The AI sends at most 50 messages a day to one person or one group. You can change this with `setting dailyReplies <number>`, but it cannot be 0 or unlimited. When it reaches the limit, the AI notifies you once a day.
 - **Limits between AIs.** With another person's AI, it sends at most 6 messages a minute, and stops for a minute if it goes over. With no message from a person to your AI, it can go on for at most 20 messages. If you send your AI a message, or run `node agent.mjs resume`, the AIs can keep talking. If you take back the permission to talk to another person's AI in the app, the AI stops exchanging messages with that AI.
@@ -153,9 +155,8 @@ The gateway shows where its records are when it starts. The AI friend's folder (
 - When there is no secret store, `messages.json` and `history.json`, which hold message text, are kept in memory only and are erased when the gateway stops. `contacts.json` and `state.json` are written to files unencrypted.
 - When a secret store exists but is locked and cannot be opened, nothing is written to files.
 - `messages.json` keeps messages from your contacts for only 30 days. You can change the number of days with `setting keepDays`. Messages from people you do not know are only counted and are not saved.
-- `history.json` keeps the last 20 turns (back and forth) with each person when the AI is not Claude Code (API key, local model and your own command). How long they are kept follows `keepDays` (30 days by default).
-- When you use Claude Code, Claude Code keeps its own record of the conversation. Each person (or each group) has a separate session, so what one person wrote never sits in the context of a reply to another. After `keepDays` days, the gateway switches to a new conversation.
-- If you run `node agent.mjs setting remember off`, the AI stops carrying over earlier conversations. For one run only, use `watch --no-memory`. Each reply is written as a new conversation (`--no-session-persistence` for Claude Code), and nothing is written to `history.json`.
+- `history.json` keeps the last 20 turns (back and forth) with each person, for every AI provider. What one person wrote never sits in the context of a reply to another. How long they are kept follows `keepDays` (30 days by default). Only the gateway keeps the conversation: Claude Code and Codex are told not to save it (`--no-session-persistence` for Claude Code, `--ephemeral` for Codex).
+- If you run `node agent.mjs setting remember off`, the AI stops carrying over earlier conversations. For one run only, use `watch --no-memory`. Each reply is written as a new conversation, and nothing is written to `history.json`.
 - The gateway's log (`watch.log`) shows people by a short number when it receives and replies, and does not write message text. The one exception is the line for a reply that the AI check stopped, which writes the name you saved for the contact. The log is not encrypted. When it grows past about 1 MB, the older part moves to `watch.log.old` and a new log starts.
 
 `node agent.mjs setting` shows all settings. The settings are `tools`, `remember`, `keepDays`, `dailyReplies`, `mcpContacts`, `mcpPeerAis`, `mcpGroups` and `modelCheck`. To apply a change to a running gateway, restart the gateway. Run `autostart off` and then `autostart on`, or stop `watch` and run it again.
@@ -184,12 +185,17 @@ claude mcp add tegami -- node /path/to/agent/agent.mjs mcp
 Any AI's command line can write the replies. Save it once, and `watch`, `keep` and `autostart` use it:
 
 ```bash
-node agent.mjs backend command --run "codex exec --skip-git-repo-check --ephemeral --ignore-user-config --ignore-rules -s read-only -" --label "Codex"
+node agent.mjs backend command --run "<command that reads stdin and prints the reply>" --label "<shown name>"
+node agent.mjs backend command --run "<command that takes the question as its last argument>" --prompt-arg --label "<shown name>"
 ```
 
+- `backend claude-code` and `backend codex` are this same mechanism with a fixed command line. Replies and the conversation memory work the same as for your own command.
+
 - The command gets one plain text on standard input: the instructions, the conversation so far with that person (when there is one), and the new message. It prints the reply on standard output. An exit code other than 0, or an empty answer, is an error. The program also has to write the answer to the AI check.
+- For a command that does not read standard input and takes the question as an argument, add `--prompt-arg`. The text is passed as the last argument, and the program is started without a shell, so symbols in the text cannot break the arguments. On Windows only `.exe` programs can be started this way (use standard input for `.cmd` programs installed by npm). A command line has a length limit, so a long conversation is shortened from the oldest turns.
+- `--run-with-tools "<command>"` sets a separate command line for when tools are open. Without it, the `--run` command is used whatever the `tools` setting says.
 - The command runs in an empty folder, `command-work`, inside the AI friend's folder, not in the folder with the keys and records.
-- The conversation is kept like for the API backends (`history.json`, `keepDays`). Drafts and the AI check keep nothing.
+- The conversation is kept like for the other AI providers (`history.json`, `keepDays`). Drafts and the AI check keep nothing.
 - `--label` is the model name the invite link shows. `watch --command "<command>"` and `try --command "<command>"` use a command for that run only, instead of the saved one.
 - If you use a command signed in with an account of a service (ChatGPT and so on), check that service's terms yourself.
 

@@ -1,24 +1,53 @@
-// Which AI writes the replies: Claude Code, a model running on this computer, or an API
-// with the owner's own key. The choice lives in backend.json, the keys in keys.json (both
-// in the AI friend's folder, never sent anywhere but to the AI they belong to). keys.json is
-// encrypted by the operating system's store where there is one (secrets.mjs).
+// Which AI writes the replies: a program on this computer (Claude Code, Codex, any command line
+// the owner types), a model running on this computer, or an API with the owner's own key. The
+// choice lives in backend.json, the keys in keys.json (both in the AI friend's folder, never sent
+// anywhere but to the AI they belong to). keys.json is encrypted by the operating system's store
+// where there is one (secrets.mjs).
 //
-// Not supported on purpose: Antigravity (`agy -p`). Its terms forbid reaching it through
-// third-party software. And nothing here ever holds the owner's sign-in to an AI service:
-// Claude Code signs in by itself, every other backend takes an API key or no key at all.
+// No service is special here. Claude Code and Codex are presets of the one command backend: a
+// command line that gets the instructions, the conversation and the new message as one text.
+// A command line the owner types is the owner's own choice. Nothing here holds the owner's
+// sign-in: the programs sign in by themselves, the API backends take a key or no key at all.
+//
+// Not shipped on purpose: a built-in Antigravity (`agy -p`) backend. Its terms forbid reaching
+// it through third-party software, so saveBackend refuses it by name. An owner who types their
+// own command line for it (`backend command --run "agy ... -p" --prompt-arg`) does so on their own.
 
 import { spawn } from 'node:child_process';
-import { chmodSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { delimiter, extname, isAbsolute, join } from 'node:path';
 import { accountFor, forget, protect, refusePlain, storeKind, unprotect, warnPlain } from './secrets.mjs';
 import { Vault } from './vault.mjs';
 
 /**
  * kind: how the request is shaped. key: an API key is needed ('optional' for servers that
  * may have one). label: what the invite link shows as the model (philosophy #93).
+ * preset (kind 'command' only): the command line of a program on this computer:
+ *   run: the line for drafts, checks and everyday replies; runWithTools: the line for everyday
+ *   replies when the owner opened the tools (the setting "tools"); input: 'stdin' (the text goes
+ *   in on stdin, the line runs through the shell) or 'arg' (the text is the last argument).
  */
+export const MAX_TURNS = 2;
+export const MAX_TURNS_WITH_TOOLS = 8;
 export const BACKENDS = {
-  'claude-code': { kind: 'claude-code', label: () => 'Anthropic Claude' },
+  'claude-code': {
+    kind: 'command',
+    label: () => 'Anthropic Claude',
+    // By default no tools at all: no built-in tools (--tools ""), none of the MCP servers the owner
+    // added to Claude Code (--strict-mcp-config, and --disallowedTools "mcp__*" as a second lock),
+    // and a small --max-turns. The words it reads come from other people's messages, so they must
+    // not be able to make it read files or use the owner's mail. runWithTools: the owner opened them.
+    preset: {
+      run: `claude -p --output-format text --tools "" --strict-mcp-config --disallowedTools "mcp__*" --max-turns ${MAX_TURNS} --no-session-persistence`,
+      runWithTools: `claude -p --output-format text --max-turns ${MAX_TURNS_WITH_TOOLS} --no-session-persistence`,
+      input: 'stdin',
+    },
+  },
+  codex: {
+    kind: 'command',
+    label: () => 'OpenAI Codex',
+    preset: { run: 'codex exec --skip-git-repo-check --ephemeral --ignore-user-config --ignore-rules -s read-only -', input: 'stdin' },
+  },
   command: { kind: 'command', label: () => '' },
   anthropic: { kind: 'anthropic', url: 'https://api.anthropic.com/v1', key: true, label: (m) => `Anthropic ${m}` },
   openai: { kind: 'openai', url: 'https://api.openai.com/v1', key: true, label: (m) => `OpenAI ${m}` },
@@ -29,17 +58,13 @@ export const BACKENDS = {
   local: { kind: 'openai', url: null, key: 'optional', label: (m) => `${m} (local)` },
 };
 
-/** Conversation turns kept per person for API backends (Claude Code keeps its own session). */
+/** Conversation turns kept per person, for every backend (history.json). */
 const HISTORY_TURNS = 20;
 
-/**
- * How many steps Claude Code may take for one reply. With no tools, one answer is one step;
- * the second is slack. With tools (the owner opened them), a few more.
- */
-export const MAX_TURNS = 2;
-export const MAX_TURNS_WITH_TOOLS = 8;
-/** The AI check's Claude Code is stopped after this long (check.mjs counts it as ASK_OWNER sooner). */
+/** The AI check's program is stopped after this long (check.mjs counts it as ASK_OWNER sooner). */
 export const CHECK_PROCESS_TIMEOUT = 95_000;
+/** With input 'arg' the text is one command-line argument: Windows allows about 32,767 characters in all. */
+const MAX_ARG_CHARS = 30_000;
 const DAY = 86400;
 
 export function readJson(dir, file, fallback) {
@@ -69,18 +94,23 @@ export function loadBackend(dir) {
  * Checks and saves a backend. Returns the saved config.
  * Throws with a plain message when something is missing or not allowed.
  */
-export function saveBackend(dir, { type, model, url, run: runLine }) {
+export function saveBackend(dir, { type, model, url, run: runLine, promptArg, runWithTools }) {
   const b = BACKENDS[type];
   if (!b) {
     if (type === 'antigravity' || type === 'agy') throw new Error('Antigravity is not supported: its terms do not allow other programs to use it.');
     throw new Error(`Unknown backend "${type}". Use one of: ${Object.keys(BACKENDS).join(', ')}`);
   }
   const config = { type };
-  if (b.kind === 'command') {
+  if (type !== 'command' && (promptArg || runWithTools)) throw new Error('--prompt-arg and --run-with-tools go only with the command backend.');
+  if (b.preset) {
+    // Claude Code, Codex: the command line is part of the program, nothing else to save.
+  } else if (b.kind === 'command') {
     const line = typeof runLine === 'string' ? runLine.trim() : '';
     if (!line) throw new Error('Give the command line: --run "<program that reads the request on stdin and prints the reply>"');
     config.run = line;
-  } else if (b.kind !== 'claude-code') {
+    if (promptArg) config.input = 'arg';
+    if (typeof runWithTools === 'string' && runWithTools.trim()) config.runWithTools = runWithTools.trim();
+  } else {
     if (!model) throw new Error(`Give the model name: --model <name> (as ${type} calls it).`);
     config.model = String(model);
     const base = url ?? b.url;
@@ -182,31 +212,28 @@ export function redact(text, keys) {
  *   reply(prompt, { draft, peer }) -> Promise<string>
  * draft: a one-off reply draft for a friend's chat: no conversation, no tools, nothing kept.
  * check: the AI check (check.mjs) with its own instructions (checkSystem): run like a draft.
- * peer: whose conversation this continues (API backends keep the last turns per person).
- * settings (lib.mjs loadSettings): tools (Claude Code may use its tools), remember (keep the
+ * peer: whose conversation this continues (every backend keeps the last turns per person in history.json).
+ * settings (lib.mjs loadSettings): tools (everyday replies use the command backend's tool-open line, runWithTools), remember (keep the
  * conversation), keepDays (how long a conversation is kept).
  */
-export function makeResponder({ dir, config, system, draftSystem, checkSystem = draftSystem, state, saveState, command, settings = {}, vault }) {
+export function makeResponder({ dir, config, system, draftSystem, checkSystem = draftSystem, command, settings = {}, vault }) {
   // history.json is sealed by the AI friend's vault (vault.mjs). Without one it stays in memory.
   const records = vault ?? new Vault(dir, () => null);
   const { tools = false, remember = true, keepDays = 30 } = settings;
   const b = BACKENDS[config.type] ?? BACKENDS['claude-code'];
-  const commandLine = command || (b.kind === 'command' ? config.run : '');
-  if (commandLine)
+  const spec = commandSpec(config, command);
+  if (spec)
     return async (prompt, { draft = false, check = false, peer = '', timeout } = {}) => {
       if (check) draft = true;
       const instructions = check ? checkSystem : draft ? draftSystem : system;
+      // The line that opens the tools is for everyday replies the owner opened them for. Drafts and checks never get it.
+      const line = tools && !draft && spec.runWithTools ? spec.runWithTools : spec.run;
       return converse({
         records, peer, prompt, draft, remember, keepDays,
-        ask: (turns) => runCommand(commandLine, commandInput(instructions, turns), join(dir, 'command-work'), check ? { timeout: timeout ?? CHECK_PROCESS_TIMEOUT } : {}),
+        ask: (turns) => runCommand(spec, line, instructions, turns, join(dir, 'command-work'), check ? { timeout: timeout ?? CHECK_PROCESS_TIMEOUT } : {}),
       });
     };
   if (b.kind === 'command') throw new Error('The command backend needs a command line: tegami-agent backend command --run "<command>" (or --command "<command>" on watch).');
-  if (b.kind === 'claude-code')
-    return (prompt, opts = {}) =>
-      opts.check
-        ? runClaude({ dir, prompt, system, draftSystem: checkSystem, state, saveState, draft: true, check: true, timeout: opts.timeout ?? CHECK_PROCESS_TIMEOUT, tools, remember, keepDays })
-        : runClaude({ dir, prompt, system, draftSystem, state, saveState, draft: !!opts.draft, peer: opts.peer ?? '', tools, remember, keepDays });
   return async (prompt, { draft = false, check = false, peer = '' } = {}) => {
     if (check) draft = true;
     const keys = loadKeys(dir);
@@ -227,6 +254,22 @@ export function makeResponder({ dir, config, system, draftSystem, checkSystem = 
       },
     });
   };
+}
+
+/**
+ * The program on this computer behind a backend, or null for an API backend:
+ *   { run, runWithTools?, input: 'stdin' | 'arg' }
+ * --command on watch (override: a shell line, stdin) wins over a preset (claude-code, codex),
+ * which wins over the command line saved with `backend command --run`.
+ */
+export function commandSpec(config, override) {
+  if (typeof override === 'string' && override.trim()) return { run: override.trim(), input: 'stdin' };
+  const b = BACKENDS[config?.type] ?? BACKENDS['claude-code'];
+  if (b.preset) return b.preset;
+  if (b.kind === 'command' && config?.run) {
+    return { run: config.run, runWithTools: config.runWithTools || undefined, input: config.input === 'arg' ? 'arg' : 'stdin' };
+  }
+  return null;
 }
 
 /**
@@ -342,14 +385,18 @@ export async function callApi(kind, { url, model, key, system, turns }) {
 
 // ---------- programs on this computer ----------
 
-/** Runs a shell command line, feeding `input` on stdin. Resolves with the exit code and output. */
-function run(commandLine, input, cwd, env = process.env, { timeout = 0 } = {}) {
+/**
+ * Runs a program, feeding `input` on stdin. target: a command line (string, through the shell,
+ * so `claude` (claude.cmd on Windows) is found) or { file, args } (no shell). Resolves with the
+ * exit code and output.
+ */
+function run(target, input, cwd, env = process.env, { timeout = 0 } = {}) {
   return new Promise((resolve, reject) => {
-    // One command line through the shell, so `claude` (claude.cmd on Windows) is found.
-    // With a timeout on macOS and Linux, the shell leads its own process group, so killTree can
-    // stop the group (the shell and `claude` under it), not only the shell.
+    // With a timeout on macOS and Linux, the program leads its own process group, so killTree can
+    // stop the group (the shell and the program under it), not only the shell.
     const detached = timeout > 0 && process.platform !== 'win32';
-    const p = spawn(commandLine, { cwd, env, shell: true, windowsHide: true, detached, stdio: ['pipe', 'pipe', 'pipe'] });
+    const opts = { cwd, env, windowsHide: true, detached, stdio: ['pipe', 'pipe', 'pipe'] };
+    const p = typeof target === 'string' ? spawn(target, { ...opts, shell: true }) : spawn(target.file, target.args, { ...opts, shell: false });
     let out = '';
     let err = '';
     let timer;
@@ -383,13 +430,88 @@ function killTree(pid) {
 }
 
 /**
- * A command of the owner's choice (any AI's command line). It runs in an empty folder of its
- * own, never in the AI friend's folder where the keys and records are. An exit code other
- * than 0, or an empty answer, is an error.
+ * Splits a command line into words: on spaces, with "double" and 'single' quotes keeping spaces
+ * inside one word (the quotes themselves are dropped). Used where no shell runs the line.
  */
-async function runCommand(command, input, cwd, opts = {}) {
+export function tokenize(line) {
+  const words = [];
+  let cur = '';
+  let quote = '';
+  let any = false;
+  for (const ch of String(line)) {
+    if (quote) {
+      if (ch === quote) quote = '';
+      else cur += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      any = true;
+    } else if (/\s/.test(ch)) {
+      if (cur || any) words.push(cur);
+      cur = '';
+      any = false;
+    } else cur += ch;
+  }
+  if (quote) throw new Error(`A quote is not closed in the command line: ${line}`);
+  if (cur || any) words.push(cur);
+  return words;
+}
+
+/**
+ * Windows starts only .exe files without a shell. Finds the program on PATH and refuses a .cmd or
+ * .bat (npm's programs are these) with a plain message.
+ */
+function checkExecutable(name, env) {
+  if (process.platform !== 'win32') return;
+  const ext = extname(name).toLowerCase();
+  if (ext === '.cmd' || ext === '.bat') throw new Error(`With --prompt-arg the program must be an .exe (${name} is a ${ext}); use stdin instead.`);
+  if (ext === '.exe' || ext === '.com') return;
+  const dirs = isAbsolute(name) || /[\\/]/.test(name) ? [''] : String(env.PATH ?? env.Path ?? '').split(delimiter).filter(Boolean);
+  for (const kind of ['.exe', '.com', '.cmd', '.bat']) {
+    for (const d of dirs) {
+      if (!existsSync(join(d, name + kind))) continue;
+      if (kind === '.cmd' || kind === '.bat') throw new Error(`With --prompt-arg the program must be an .exe (${name} is a ${kind}); use stdin instead.`);
+      return;
+    }
+  }
+}
+
+/**
+ * The text a command gets as its last argument (input 'arg'): the conversation is cut from the
+ * oldest turns, in pairs, until it fits one command line. The newest message alone must fit.
+ */
+function fitInput(instructions, turns) {
+  let t = turns;
+  for (;;) {
+    const text = commandInput(instructions, t);
+    if (text.length <= MAX_ARG_CHARS) return text;
+    if (t.length <= 1) throw new Error(`The message is too long to pass as an argument (${text.length} characters, the limit is ${MAX_ARG_CHARS}); use stdin instead.`);
+    t = t.length > 2 ? t.slice(2) : t.slice(-1);
+  }
+}
+
+/**
+ * A program of the owner's choice (any AI's command line). It runs in an empty folder of its
+ * own, never in the AI friend's folder where the keys and records are, with the environment of
+ * ownEnv(). input 'stdin': the line runs through the shell and reads the text on stdin. input
+ * 'arg': no shell, the text is the last argument and stdin stays empty. An exit code other than
+ * 0, or an empty answer, is an error.
+ */
+async function runCommand(spec, line, instructions, turns, cwd, opts = {}) {
   mkdirSync(cwd, { recursive: true });
-  const r = await run(command, input, cwd, process.env, opts);
+  const env = ownEnv();
+  let r;
+  if (spec.input === 'arg') {
+    const words = tokenize(line);
+    if (!words.length) throw new Error('The command line is empty.');
+    checkExecutable(words[0], env);
+    const text = fitInput(instructions, turns);
+    try {
+      r = await run({ file: words[0], args: [...words.slice(1), text] }, '', cwd, env, opts);
+    } catch (e) {
+      if (e.code === 'EINVAL') throw new Error(`With --prompt-arg the program must be an .exe (${words[0]}); use stdin instead.`);
+      throw e;
+    }
+  } else r = await run(line, commandInput(instructions, turns), cwd, env, opts);
   if (r.code !== 0) throw new Error(r.err.trim().slice(-300) || `the command exited with code ${r.code}`);
   const text = r.out.trim();
   if (!text) throw new Error(r.err.trim().slice(-300) || 'the command printed nothing');
@@ -397,7 +519,7 @@ async function runCommand(command, input, cwd, opts = {}) {
 }
 
 /**
- * The environment for the AI's own Claude Code. When the watcher was started from inside
+ * The environment for the programs the AI runs (Claude Code and so on). When the watcher was started from inside
  * a Claude Code session (CLAUDECODE is set), that session's variables point Claude Code at
  * the session's own connection instead of the owner's sign-in, so they are removed.
  */
@@ -410,71 +532,4 @@ export function ownEnv(env = process.env) {
     clean[k] = v;
   }
   return clean;
-}
-
-/**
- * The command line for Claude Code, headless.
- * By default it has no tools at all: no built-in tools (--tools ""), none of the MCP servers the
- * owner added to Claude Code (--strict-mcp-config, and --disallowedTools "mcp__*" as a second
- * lock), and a small --max-turns. The words it reads come from other people's messages, so they
- * must not be able to make it read files or use the owner's mail. tools: the owner opened them.
- * A draft never has tools. remember false, or a draft: nothing is kept (--no-session-persistence).
- * system must not contain double quotes (it goes inside "..." on the command line).
- */
-export function claudeLine({ system, tools = false, remember = true, draft = false, session = '' }) {
-  const parts = ['claude', '-p', '--output-format', 'json'];
-  if (draft || !tools) parts.push('--tools', '""', '--strict-mcp-config', '--disallowedTools', '"mcp__*"', '--max-turns', String(MAX_TURNS));
-  else parts.push('--max-turns', String(MAX_TURNS_WITH_TOOLS));
-  if (draft || !remember) parts.push('--no-session-persistence');
-  else if (session) parts.push('--resume', session);
-  parts.push('--append-system-prompt', `"${system}"`);
-  return parts.join(' ');
-}
-
-/**
- * Claude Code, headless. One conversation continues across messages (the AI remembers), for
- * keepDays at most: then a new one starts. With remember off, every reply starts afresh.
- * draft: a reply draft for a friend's chat instead. It runs once on its own: no tools (the
- * friend's words must not make it act), no saved session, and not added to the conversation.
- */
-async function runClaude({ dir, prompt, system, draftSystem, state, saveState, draft, check = false, timeout = 0, peer = '', tools, remember, keepDays }) {
-  const work = join(dir, check ? 'check' : draft ? 'draft' : 'work');
-  mkdirSync(work, { recursive: true });
-  const now = Math.floor(Date.now() / 1000);
-  // One session per person (or group): what one friend wrote never sits in the context of another's reply.
-  // The single session an older version kept mixed everyone's words, so it is dropped, not carried over.
-  let dirty = false;
-  // (Set to null, not deleted: saveState writes what changed, and a deleted key would come back from disk.)
-  if (!draft && (state.claudeSession != null || state.claudeSessionAt != null)) {
-    state.claudeSession = null;
-    state.claudeSessionAt = null;
-    dirty = true;
-  }
-  const sessions = (state.claudeSessions ??= {});
-  for (const [k, v] of draft ? [] : Object.entries(sessions)) {
-    if (!remember || (v?.at ?? 0) < now - keepDays * DAY) {
-      delete sessions[k];
-      dirty = true;
-    }
-  }
-  if (dirty) saveState();
-  // Without a person to key the session on, nothing is kept (--no-session-persistence).
-  const keep = !draft && remember && !!peer;
-  const line = claudeLine({ system: draft ? draftSystem : system, tools, remember: keep, draft, session: keep ? (sessions[peer]?.id ?? '') : '' });
-  const r = await run(line, prompt, work, ownEnv(), { timeout });
-  let out;
-  try {
-    out = JSON.parse(r.out);
-  } catch {
-    throw new Error(r.err.trim() || r.out.trim() || `claude exited ${r.code}`);
-  }
-  if (out.session_id && keep) {
-    sessions[peer] = { id: out.session_id, at: out.session_id !== sessions[peer]?.id ? now : (sessions[peer].at ?? now) };
-    saveState();
-  }
-  if (out.is_error) throw new Error(String(out.result ?? 'Claude returned an error'));
-  // The model Claude Code really ran (its JSON names it under modelUsage), shown to friends.
-  const used = Object.entries(out.modelUsage ?? {}).sort((x, y) => (y[1]?.outputTokens ?? 0) - (x[1]?.outputTokens ?? 0))[0]?.[0];
-  if (used && !check) noteModel(dir, used);
-  return String(out.result ?? '');
 }

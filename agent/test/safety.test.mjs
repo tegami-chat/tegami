@@ -15,6 +15,8 @@ import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure
 import { bytesToHex } from 'nostr-tools/utils';
 import WebSocket from 'ws';
 import { onDisk } from './records.mjs';
+import { Vault } from '../vault.mjs';
+const histOf = (dir) => new Vault(dir, () => null).read('history.json', {});
 
 useWebSocketImplementation(WebSocket);
 const ROOT = resolve(import.meta.dirname, '..');
@@ -72,50 +74,45 @@ const relay = spawn(process.execPath, [join(ROOT, '../client/dev/relay.mjs')], {
 await sleep(800);
 const procs = [];
 try {
-  const { claudeLine, loadKeys, makeResponder, saveBackend, saveKey } = await import('../backends.mjs');
+  const { BACKENDS, loadKeys, makeResponder, saveBackend, saveKey } = await import('../backends.mjs');
   const lib = await import('../lib.mjs');
 
-  // ---------- 1. Claude Code without tools ----------
+  // ---------- 1. Claude Code (a command preset): closed lines, history.json, no sessions ----------
   const D1 = newHome();
   const state = { lastRead: 0, replied: [] };
-  const responder = (settings) => makeResponder({ dir: D1, config: { type: 'claude-code' }, system: 'SYS', draftSystem: 'DRAFT', state, saveState: () => {}, settings });
+  const responder = (settings, dir = D1) => makeResponder({ dir, config: { type: 'claude-code' }, system: 'SYS', draftSystem: 'DRAFT', state, saveState: () => {}, settings });
+  const noSessions = (c) => c.argv.includes('--no-session-persistence') && !c.argv.includes('--resume');
   resetCalls();
-  await responder({})('こんにちは', { peer: 'a' });
-  check('everyday replies call Claude Code with no tools, no MCP and a turn limit', closed(calls()[0].argv));
-  check('the model Claude Code ran is written down for friends to see', JSON.parse(readFileSync(join(D1, 'model.json'), 'utf8')).model === 'claude-fake-1');
-  check('the first reply starts a conversation that is kept', !calls()[0].argv.includes('--no-session-persistence') && state.claudeSessions.a?.id === 'session-1');
-  await responder({})('2回目', { peer: 'a' });
-  check('the next reply continues it', calls()[1].argv.join(' ').includes('--resume session-1'));
+  const ra = responder({});
+  check('claude-code is a command preset (no special branch)', BACKENDS['claude-code'].kind === 'command' && !!BACKENDS['claude-code'].preset.runWithTools);
+  await ra('こんにちは', { peer: 'a' });
+  check('everyday replies call Claude Code with no tools, no MCP and a turn limit', closed(calls()[0].argv) && calls()[0].argv.includes('2'));
+  check('the instructions and the message arrive on stdin (no --append-system-prompt)', calls()[0].prompt.includes('SYS') && calls()[0].prompt.includes('こんにちは') && !calls()[0].argv.includes('--append-system-prompt'));
+  check('every call has --no-session-persistence and never --resume', noSessions(calls()[0]));
+  check('no model.json is written for a command backend', !existsSync(join(D1, 'model.json')));
+  check('the conversation is kept in history.json, per person', JSON.stringify(histOf(D1)).includes('こんにちは'));
+  await ra('2回目', { peer: 'a' });
+  check("the second reply's stdin holds the first exchange", calls()[1].prompt.includes('こんにちは') && calls()[1].prompt.includes('fake: こんにちは') && calls()[1].prompt.includes('2回目') && noSessions(calls()[1]));
+  await ra('Bさんです', { peer: 'b' });
+  check("another person's reply does not carry the first person's words", !calls()[2].prompt.includes('こんにちは') && noSessions(calls()[2]));
   await responder({ tools: true })('下書き', { draft: true });
-  check('a draft has no tools even when the owner opened them, and keeps nothing', closed(calls()[2].argv) && calls()[2].argv.includes('--no-session-persistence'));
+  check('a draft has no tools even when the owner opened them, and keeps nothing', closed(calls()[3].argv) && noSessions(calls()[3]) && !JSON.stringify(histOf(D1)).includes('下書き'));
   await responder({ tools: true })('道具あり', { peer: 'a' });
-  check('tools open only when the owner opens them', !calls()[3].argv.includes('--tools') && !calls()[3].argv.includes('--strict-mcp-config'));
-  await responder({ remember: false })('覚えない', { peer: 'a' });
-  check('remember off: --no-session-persistence, and the old conversation is not resumed', calls()[4].argv.includes('--no-session-persistence') && !calls()[4].argv.includes('--resume') && !Object.keys(state.claudeSessions).length);
-  state.claudeSessions.a = { id: 'old', at: Math.floor(Date.now() / 1000) - 31 * 86400 };
-  await responder({ keepDays: 30 })('古い会話', { peer: 'a' });
-  check('a conversation older than keepDays is not resumed', !calls()[5].argv.includes('--resume') && state.claudeSessions.a.at > Math.floor(Date.now() / 1000) - 60);
-  // One session per person: nothing one friend wrote sits in the context of another's reply.
+  check('tools open only when the owner opens them (the open line)', !calls()[4].argv.includes('--tools') && !calls()[4].argv.includes('--strict-mcp-config') && calls()[4].argv.includes('8') && noSessions(calls()[4]));
+  await responder({ tools: true })('検査', { check: true });
+  check('a check never gets the open line, even with tools on', closed(calls()[5].argv) && noSessions(calls()[5]));
+  const D1b = newHome();
+  const rn = responder({ remember: false }, D1b);
+  await rn('覚えない', { peer: 'a' });
+  await rn('覚えない2', { peer: 'a' });
+  check('remember off: nothing is kept and the second call has no first exchange', !existsSync(join(D1b, 'history.json')) && !calls()[7].prompt.includes('fake: 覚えない') && closed(calls()[7].argv));
+  // Old Claude Code sessions in state.json are dropped at load.
   const DS = newHome();
-  const state3 = { lastRead: 0, replied: [], claudeSession: 'mixed', claudeSessionAt: Math.floor(Date.now() / 1000) };
-  const r3 = makeResponder({ dir: DS, config: { type: 'claude-code' }, system: 'SYS', draftSystem: 'DRAFT', state: state3, saveState: () => {}, settings: {} });
-  resetCalls();
-  await r3('テストAです', { peer: 'peerA' });
-  check('the old single session is dropped, not carried over', !calls()[0].argv.includes('--resume') && !state3.claudeSession && !state3.claudeSessionAt);
-  const idA = state3.claudeSessions.peerA.id;
-  await r3('テストBです', { peer: 'peerB' });
-  check("another person's reply does not resume the first person's session", !calls()[1].argv.includes('--resume') && !!state3.claudeSessions.peerB);
-  await r3('Aの続き', { peer: 'peerA' });
-  check("the first person's next reply resumes their own session", calls()[2].argv.join(' ').includes(`--resume ${idA}`));
-  state3.claudeSessions.peerB.id = 'session-B';
-  await r3('Bの続き', { peer: 'peerB' });
-  check("and the other's resumes theirs, with a different id", calls()[3].argv.join(' ').includes('--resume session-B') && state3.claudeSessions.peerA.id !== 'session-B');
-  await r3('相手なし');
-  check('a call with no peer keeps no session', calls()[4].argv.includes('--no-session-persistence') && !calls()[4].argv.includes('--resume') && Object.keys(state3.claudeSessions).length === 2);
-  state3.claudeSessions.peerA.at = Math.floor(Date.now() / 1000) - 31 * 86400;
-  await r3('古い会話', { peer: 'peerA' });
-  check('a session older than keepDays is not resumed, and only that one', !calls()[5].argv.includes('--resume') && !!state3.claudeSessions.peerB);
-  check('the command line keeps the closed form', claudeLine({ system: 'S' }).includes('--tools "" --strict-mcp-config --disallowedTools "mcp__*" --max-turns'));
+  writeFileSync(join(DS, 'state.json'), JSON.stringify({ lastRead: 0, replied: [], claudeSession: 'mixed', claudeSessionAt: 5, claudeSessions: { peerA: { id: 'old', at: 5 } } }));
+  const old3 = await agentIn(DS);
+  check('old Claude Code session ids in state are dropped', old3.state.claudeSession == null && old3.state.claudeSessionAt == null && old3.state.claudeSessions == null);
+  old3.close?.();
+  check('the preset keeps the closed form', BACKENDS['claude-code'].preset.run.includes('--tools "" --strict-mcp-config --disallowedTools "mcp__*" --max-turns 2'));
 
   // ---------- 9. what API backends keep ----------
   const D2 = newHome();
@@ -138,7 +135,6 @@ try {
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   // The records key stands in for one from the AI's key (vault.mjs). The plain history.json above
   // is from before the records were sealed: it is moved over when first read.
-  const { Vault } = await import('../vault.mjs');
   const { randomBytes } = await import('node:crypto');
   const vault = new Vault(D2, () => randomBytes(32));
   const api = (settings, v = vault) => makeResponder({ dir: D2, config: { type: 'ollama', model: 'm', url: `http://127.0.0.1:${server.address().port}/v1` }, system: 'S', draftSystem: 'D', state: {}, saveState: () => {}, settings, vault: v });

@@ -85,7 +85,7 @@ const CALLS = join(FAKE, 'calls.jsonl');
 process.env.PATH = `${FAKE}${delimiter}${process.env.PATH}`;
 process.env.FAKE_CLAUDE_LOG = CALLS;
 const calls = () => (existsSync(CALLS) ? readFileSync(CALLS, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
-const checkCalls = () => calls().filter((c) => c.argv.join(' ').includes('Tegami AI check'));
+const checkCalls = () => calls().filter((c) => c.prompt.includes('Tegami AI check'));
 const resetCalls = () => rmSync(CALLS, { force: true });
 const closed = (argv) => {
   const at = (f) => argv.indexOf(f);
@@ -106,14 +106,14 @@ try {
   // ---------- the backend runs the check closed, like a draft ----------
   const { makeResponder } = await import('../backends.mjs');
   const D1 = newHome();
-  const state = { lastRead: 0, replied: [], claudeSession: 'kept' };
+  const state = { lastRead: 0, replied: [] };
   const reply = makeResponder({ dir: D1, config: { type: 'claude-code' }, system: 'SYS', draftSystem: 'DRAFT', checkSystem: CHECK_SYSTEM, state, saveState: () => {}, settings: { tools: true } });
   resetCalls();
   const v = await modelCheck((pr) => reply(pr, { check: true }), { text: '了解', context: 'テストA: 明日ね' });
   const c0 = calls()[0];
   check('the check runs Claude Code with no tools, no MCP, nothing kept, even with tools open', !!c0 && closed(c0.argv));
-  check('with its own instructions, not the reply ones', c0.argv.join(' ').includes('Tegami AI check') && !c0.argv.includes('SYS'));
-  check('the conversation is not continued and not changed', state.claudeSession === 'kept' && !existsSync(join(D1, 'model.json')));
+  check('with its own instructions, not the reply ones', c0.prompt.includes('Tegami AI check') && !c0.prompt.includes('SYS'));
+  check('the check keeps no conversation: no history.json, no model.json', !existsSync(join(D1, 'history.json')) && !existsSync(join(D1, 'model.json')));
   check('the fake SAFE comes back as SAFE', v.verdict === 'SAFE');
   process.env.FAKE_CHECK = 'fail';
   check('Claude Code that fails: ASK_OWNER', (await modelCheck((pr) => reply(pr, { check: true }), { text: '了解' })).verdict === 'ASK_OWNER');

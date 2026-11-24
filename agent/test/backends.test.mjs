@@ -8,7 +8,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { backendLabel, callApi, loadBackend, loadKeys, makeResponder, saveBackend, saveKey } from '../backends.mjs';
+import { BACKENDS, backendLabel, callApi, commandSpec, loadBackend, loadKeys, makeResponder, saveBackend, saveKey, tokenize } from '../backends.mjs';
 import { Vault } from '../vault.mjs';
 
 const ROOT = resolve(import.meta.dirname, '..');
@@ -162,6 +162,73 @@ try {
   check('command: nothing is kept after an error', !JSON.stringify(cvault.read('history.json', {})).includes('"z"'));
   rmSync(CDIR, { recursive: true, force: true });
 
+  // ---------- command specs: presets, input 'arg', tokenizer ----------
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  check('tokenize: spaces split words', same(tokenize('a b   c'), ['a', 'b', 'c']));
+  check('tokenize: double and single quotes keep spaces and are dropped', same(tokenize("x \"a b\" 'c d' e"), ['x', 'a b', 'c d', 'e']));
+  check('tokenize: an empty quoted word stays, the other kind of quote stays inside', same(tokenize('x "" "it\'s"'), ['x', '', "it's"]));
+  check('tokenize: a path with spaces in quotes', same(tokenize('node "C:/Program Files/a b.mjs" -p'), ['node', 'C:/Program Files/a b.mjs', '-p']));
+  check('tokenize: an open quote is an error', (await throws(() => tokenize('a "b'))).includes('quote'));
+  check('codex preset: stdin, no tools line, shown as OpenAI Codex', (() => {
+    const sp = commandSpec({ type: 'codex' });
+    return sp.run.startsWith('codex exec ') && sp.run.endsWith(' -') && sp.input === 'stdin' && !sp.runWithTools && backendLabel({ type: 'codex' }) === 'OpenAI Codex';
+  })());
+  check('claude-code preset: closed line, open line, stdin', (() => {
+    const sp = commandSpec({ type: 'claude-code' });
+    return sp.run.includes('--tools ""') && sp.run.includes('--no-session-persistence') && !sp.runWithTools.includes('--tools') && sp.input === 'stdin';
+  })());
+  check('no backend.json: Claude Code preset', commandSpec(loadBackend(mkdtempSync(join(tmpdir(), 'tegami-empty-')))).run.startsWith('claude -p'));
+  check('saved codex-like command (stdin, shell) still resolves', (() => {
+    const sp = commandSpec({ type: 'command', run: 'codex exec --skip-git-repo-check --ephemeral -s read-only -' });
+    return sp.run.startsWith('codex exec') && sp.input === 'stdin' && !sp.runWithTools;
+  })());
+  check('saved agy-stdin command still resolves', commandSpec({ type: 'command', run: 'node C:/x/agy-stdin.mjs' }).input === 'stdin');
+  check('--command beats the preset and the saved line', commandSpec({ type: 'claude-code' }, 'my-ai').run === 'my-ai' && commandSpec({ type: 'command', run: 'a', input: 'arg' }, 'my-ai').input === 'stdin');
+  check('an API backend has no command spec', commandSpec({ type: 'openai', model: 'x' }) === null && !BACKENDS.openai.preset);
+  check('command without a line has no spec', commandSpec({ type: 'command' }) === null);
+  const SD = mkdtempSync(join(tmpdir(), 'tegami-spec-'));
+  check('saveBackend codex: only the type is saved', same(saveBackend(SD, { type: 'codex' }), { type: 'codex' }) && same(loadBackend(SD), { type: 'codex' }));
+  check('saveBackend --prompt-arg stores input arg', saveBackend(SD, { type: 'command', run: 'foo "a b"', promptArg: true }).input === 'arg' && loadBackend(SD).input === 'arg');
+  check('saveBackend --run-with-tools stores the open line', saveBackend(SD, { type: 'command', run: 'foo', runWithTools: ' foo --tools ' }).runWithTools === 'foo --tools' && !('input' in loadBackend(SD)));
+  check('--prompt-arg and --run-with-tools go only with command', (await throws(() => saveBackend(SD, { type: 'codex', promptArg: true }))).includes('only with the command'));
+  check('Antigravity stays refused (no built-in path)', (await throws(() => saveBackend(SD, { type: 'agy' }))).includes('not supported') && !BACKENDS.antigravity && !BACKENDS.agy);
+  rmSync(SD, { recursive: true, force: true });
+
+  const ARGAI = join(ROOT, 'test', 'argv-ai.mjs');
+  const ADIR = mkdtempSync(join(tmpdir(), 'tegami-arg-'));
+  const avault = new Vault(ADIR, () => randomBytes(32));
+  const aresp = (command) => makeResponder({ dir: ADIR, config: saveBackend(ADIR, { type: 'command', run: `node "${ARGAI}"`, promptArg: true }), system: 'SYS', draftSystem: 'DRAFT', checkSystem: 'CHECK', state: {}, saveState: () => {}, vault: avault, command });
+  const odd = '`a` & b | c "q" $(x) %PATH% 日本語';
+  const ar1 = await aresp()(odd, { peer: 'p' });
+  check('input arg: the text is the last argument, quoting characters arrive as they are (no shell)', ar1.includes('ARG:SYS\n') && ar1.includes(odd));
+  check('input arg: stdin stays empty', ar1.includes('STDIN:0'));
+  const ar2 = await aresp()('2回目', { peer: 'p' });
+  check('input arg: the conversation is kept like any backend', ar2.includes('--- これまでの会話 ---') && ar2.includes('相手: ') && ar2.includes('--- 新しいメッセージ ---\n2回目'));
+  process.env.CLAUDECODE = '1';
+  const ar3 = await aresp()('env', { draft: true });
+  delete process.env.CLAUDECODE;
+  check('every command runs with the Claude Code session variable removed', ar3.includes('CC:\n') && !ar3.includes('CC:1'));
+  // Long text: the oldest turns go first, in pairs.
+  const LD = mkdtempSync(join(tmpdir(), 'tegami-long-'));
+  const lvault = new Vault(LD, () => randomBytes(32));
+  const lresp = makeResponder({ dir: LD, config: { type: 'command', run: `node "${ARGAI}"`, input: 'arg' }, system: 'SYS', draftSystem: 'D', state: {}, saveState: () => {}, vault: lvault });
+  await lresp('FIRST' + 'x'.repeat(9000), { peer: 'p' });
+  await lresp('SECOND' + 'y'.repeat(9000), { peer: 'p' });
+  await lresp('THIRD' + 'z'.repeat(9000), { peer: 'p' });
+  const lastOut = await lresp('LAST' + 'w'.repeat(9000), { peer: 'p' });
+  const len = Number(lastOut.match(/LEN:(\d+)/)[1]);
+  check('input arg: too long, so the oldest turns are dropped until it fits', len <= 30000 && len > 9000 && lastOut.includes('HAS_FIRST:false HAS_SECOND:true') && lastOut.includes('HAS_LAST:true'));
+  check('and the history file still has everything', JSON.stringify(lvault.read('history.json', {})).includes('FIRST'));
+  const tooLong = await throws(() => lresp('Q'.repeat(31000), { peer: 'other' }));
+  check('input arg: a single message that is too long is a plain error', tooLong.includes('too long') && tooLong.includes('stdin'));
+  if (process.platform === 'win32') {
+    const wr = makeResponder({ dir: LD, config: { type: 'command', run: 'npm.cmd --version', input: 'arg' }, system: 'S', draftSystem: 'D', state: {}, saveState: () => {}, vault: lvault });
+    const msg = await throws(() => wr('x', { draft: true }));
+    check('input arg on Windows: a .cmd is refused with a plain message', msg.includes('.exe') && msg.includes('stdin'));
+  }
+  rmSync(LD, { recursive: true, force: true });
+  rmSync(ADIR, { recursive: true, force: true });
+
   // ---------- the command line ----------
   const HOME = mkdtempSync(join(tmpdir(), 'tegami-agent-'));
   const env = { ...process.env, TEGAMI_AGENT_HOME: HOME, TEGAMI_RELAYS: 'ws://127.0.0.1:1' };
@@ -186,6 +253,9 @@ try {
   cli(['key', 'openai', '--remove']);
   check('key --remove deletes it', !readFileSync(join(HOME, 'keys.json'), 'utf8').includes(KEY));
   check('backend --label overrides what is shown', cli(['backend', 'ollama', '--model', 'gemma', '--label', 'My Gemma']).includes('Shown as: My Gemma'));
+  check('backend codex: saved as a preset, shown as OpenAI Codex', cli(['backend', 'codex']).includes('Shown as: OpenAI Codex') && loadBackend(HOME).type === 'codex');
+  cli(['backend', 'command', '--run', `node "${join(ROOT, 'test', 'argv-ai.mjs')}"`, '--prompt-arg', '--run-with-tools', 'foo --open']);
+  check('backend command --prompt-arg --run-with-tools are saved', loadBackend(HOME).input === 'arg' && loadBackend(HOME).runWithTools === 'foo --open');
   cli(['backend', 'command', '--run', ECHO, '--label', 'My AI']);
   const triedCmd = (await promisify(execFile)(process.execPath, [join(ROOT, 'agent.mjs'), 'try', 'コマンドで'], { env, encoding: 'utf8' })).stdout;
   check('try: runs the run line saved in backend.json', triedCmd.includes('--- 新しいメッセージ ---\nコマンドで') && triedCmd.includes('command-work'));
