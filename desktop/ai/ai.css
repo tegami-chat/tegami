@@ -1,0 +1,51 @@
+:root {
+  --bg: #f5fbf4;
+  --card: #ffffff;
+  --text: #1c2a1f;
+  --muted: #5c6b5f;
+  --line: #d5e4d6;
+  --accent: #2f7d4a;
+  --accent-text: #ffffff;
+  --danger: #b3261e;
+  --warn: #8a5a00;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111a13;
+    --card: #1a261d;
+    --text: #e6efe7;
+    --muted: #9db0a0;
+    --line: #2c3d2f;
+    --accent: #5cb87a;
+    --accent-text: #0c1a10;
+    --danger: #ff8a80;
+    --warn: #f0b95a;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.6 system-ui, "Yu Gothic UI", "Segoe UI", sans-serif; }
+main { max-width: 720px; margin: 0 auto; padding: 20px 16px 40px; }
+h1 { font-size: 20px; margin: 0 0 12px; }
+h2 { font-size: 16px; margin: 28px 0 8px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-bottom: 10px; }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.row + .row { margin-top: 8px; }
+.grow { flex: 1 1 auto; min-width: 0; }
+.name { font-weight: 600; }
+.muted { color: var(--muted); }
+.status { font-size: 13px; padding: 1px 8px; border-radius: 99px; border: 1px solid var(--line); }
+.status.running { color: var(--accent); border-color: var(--accent); }
+.status.waiting, .status.trouble, .status.out { color: var(--warn); border-color: var(--warn); }
+.status.other { color: var(--muted); }
+button { font: inherit; color: var(--text); background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 5px 12px; cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:disabled { opacity: 0.5; cursor: default; }
+button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+button.danger { color: var(--danger); }
+label.pick { display: flex; align-items: flex-start; gap: 8px; padding: 8px 4px; cursor: pointer; }
+label.pick input[type="radio"] { margin-top: 5px; }
+.fields { margin: 4px 0 0 26px; display: grid; gap: 6px; }
+input[type="text"], input[type="password"], select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; width: 100%; }
+.note { font-size: 13px; margin-top: 6px; white-space: pre-wrap; word-break: break-word; }
+.error { color: var(--danger); }
+.empty { color: var(--muted); padding: 4px 0; }

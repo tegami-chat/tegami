@@ -1,0 +1,18 @@
+// What the AI friends screen may ask the app (ai-main.js checks every call again).
+const { contextBridge, ipcRenderer } = require('electron');
+
+const call = (channel) => (arg) => ipcRenderer.invoke(channel, arg);
+
+contextBridge.exposeInMainWorld('tegamiAi', {
+  discover: call('ai:discover'),
+  friends: call('ai:friends'),
+  create: call('ai:create'),
+  start: call('ai:start'),
+  stop: call('ai:stop'),
+  autostart: call('ai:autostart'),
+  connect: call('ai:connect'),
+  tryOnce: call('ai:try'),
+  login: call('ai:login'),
+  install: call('ai:install'),
+  remove: call('ai:remove'),
+});
