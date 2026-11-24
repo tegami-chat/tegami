@@ -10,6 +10,7 @@ import { Avatar } from '@/components/avatar';
 import { Palette, usePalette } from '@/constants/theme';
 import { NativeQrScanner, scanQrFromLibrary } from '@/components/qr-scanner';
 import { pairCodeOf } from '@/lib/ai-pair';
+import { aiFeaturesShown } from '@/lib/features';
 import { keepInviteCode } from '@/lib/register';
 import {
   inviteCodeOf,
@@ -383,7 +384,7 @@ export default function Add() {
           {peer && peer === me && <Text style={s.error}>自分の招待リンクです</Text>}
           {known && <Text style={s.error}>{displayName(known)} さんは、もう友だちです</Text>}
           {peer && model ? <ModelTag model={model} style={s.model} /> : null}
-          {peer && pairCodeOf(invite) ? (
+          {aiFeaturesShown && peer && pairCodeOf(invite) ? (
             <View style={s.mineRow}>
               <View style={{ flex: 1 }}>
                 <Text style={s.mineLabel}>自分のAIとして追加</Text>

@@ -15,6 +15,7 @@ import { RegisterGate } from '@/components/register-gate';
 import { usePalette } from '@/constants/theme';
 import { goToAccount } from '@/components/account-list';
 import { accountByKey, accounts, useAccounts } from '@/lib/accounts';
+import { aiFeaturesShown, isAiPage } from '@/lib/features';
 import { k, load } from '@/lib/storage';
 import { takeOpenRequest } from '@/lib/sw-store';
 import { CallProvider } from '@/lib/calls';
@@ -59,6 +60,12 @@ function Shell() {
   const { status, registration, myName } = useTegami();
   const wide = useWide();
   const [nameAsked, markNameAsked] = useNameAsked();
+  const path = usePathname();
+  // Where the AI screens are hidden, their addresses lead back to the chat list.
+  const aiPageHidden = !aiFeaturesShown && isAiPage(path);
+  useEffect(() => {
+    if (aiPageHidden && status === 'open') router.replace('/' as Href);
+  }, [aiPageHidden, status]);
   if (status === 'loading') return null;
   // Every screen stays behind the gate until the account is open.
   if (status !== 'open') return <Gate locked={status === 'locked'} />;
@@ -123,9 +130,9 @@ function Shell() {
       {/* Over every screen: an incoming call shows wherever the person is. */}
       <CallScreen />
       {/* Over every screen: an AI waiting for the user's answer. */}
-      <AiConfirm />
+      {aiFeaturesShown && <AiConfirm />}
       {/* Over every screen: a message my AI wrote for a friend, waiting for 送る. */}
-      <AiProposals />
+      {aiFeaturesShown && <AiProposals />}
     </CallProvider>
   );
 }

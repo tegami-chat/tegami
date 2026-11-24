@@ -15,7 +15,9 @@ import { _electron } from 'playwright-core';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
 const CLIENT = join(ROOT, '..', 'client');
-const DIST = join(CLIENT, 'dist-test');
+// client's npm run test:web also builds the public browser version into dist-test/messaging-only (no AI_FEATURES); use it when it is there.
+const NOAI_DIST = join(CLIENT, 'dist-test', 'messaging-only');
+const DIST = existsSync(join(NOAI_DIST, 'index.html')) ? NOAI_DIST : join(CLIENT, 'dist-test');
 const RELAY_PORT = Number(process.env.RELAY_PORT || 7465);
 const WEB_PORT = Number(process.env.WEB_PORT || 8825);
 const ORIGIN = `http://localhost:${WEB_PORT}`;
@@ -66,7 +68,8 @@ async function main() {
   const server = await serve();
   const app = await _electron.launch({
     executablePath: electronPath,
-    args: [ROOT],
+    // USER_DATA=<folder>: a separate profile, so this runs while an installed Tegami is open (it holds the single-instance lock).
+    args: [ROOT, ...(process.env.USER_DATA ? [`--user-data-dir=${process.env.USER_DATA}`] : [])],
     env: { ...process.env, TEGAMI_URL: `${ORIGIN}/`, TEGAMI_TEST: '1' },
   });
   try {
@@ -88,6 +91,12 @@ async function main() {
       const title = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle());
       assert(title === 'Tegami', `window title ${title}`);
       await shot('01_最初の画面');
+    });
+
+    await test('the window is marked as the desktop app, so the web app shows its AI screens (the public browser version hides them)', async () => {
+      assert((await page.evaluate(() => window.tegamiDesktop?.desktop)) === true, 'preload did not mark the page');
+      // The test build is made without AI_FEATURES, as the public one is: only the mark shows AI.
+      assert((await page.evaluate(() => document.body.innerText)).includes('AIを自由に使う'), 'the first screen does not offer AI');
     });
 
     await test('passkeys: WebAuthn, a platform authenticator and the PRF extension are offered', async () => {

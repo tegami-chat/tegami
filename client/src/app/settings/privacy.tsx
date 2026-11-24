@@ -1,7 +1,9 @@
 import { Linking, Pressable, Text, View } from 'react-native';
 
 import { ActionRow, Group, SettingsPage, SwitchRow, settingsStyles } from '@/components/settings-ui';
+import { AiOptOutSettings } from '@/components/ai-optout-settings';
 import { usePalette } from '@/constants/theme';
+import { aiFeaturesShown } from '@/lib/features';
 import { personName, useTegami } from '@/lib/tegami';
 
 const STATS_URL = 'https://relay.tegami.chat/stats';
@@ -28,6 +30,9 @@ export default function PrivacySettings() {
           ))}
         </Group>
       )}
+
+      {/* The 「AIに読ませない」 setting lives on the AI page; where that page is hidden it is here. */}
+      {!aiFeaturesShown && <AiOptOutSettings />}
 
       <Text style={s.heading}>アプリが落ちた時</Text>
       <Group>

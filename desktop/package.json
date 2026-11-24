@@ -23,7 +23,7 @@
     "appId": "chat.tegami.desktop",
     "productName": "Tegami",
     "copyright": "Tegami contributors",
-    "files": ["main.js", "gateways.js", "ai-main.js", "ai-preload.js", "ai/**", "build/icon.png", "package.json"],
+    "files": ["main.js", "preload.js", "gateways.js", "ai-main.js", "ai-preload.js", "ai/**", "build/icon.png", "package.json"],
     "extraResources": [{ "from": "../agent", "to": "agent", "filter": ["*.mjs", "package.json"] }],
     "directories": { "output": "dist", "buildResources": "build" },
     "win": {

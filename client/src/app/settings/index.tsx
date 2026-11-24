@@ -11,6 +11,7 @@ import { AI_ACTIONS, READ_ONLY, switchValue, useAiPermissions } from '@/lib/ai-p
 import { useCallNetwork } from '@/lib/call-network';
 import { FEEDBACK_PUBKEY, openFeedback } from '@/lib/feedback';
 import { pushState, type PushState } from '@/lib/push';
+import { aiFeaturesShown } from '@/lib/features';
 import { usePhoneKeySaved } from '@/lib/phone-ai/ask';
 import { shortId, useTegami } from '@/lib/tegami';
 
@@ -70,8 +71,8 @@ export default function Settings() {
       <Group>
         <LinkRow icon="key" label="アカウント" value={protectedByPasskey ? 'パスキー' : Platform.OS === 'web' ? 'このブラウザ' : 'この端末'} onPress={() => go('/settings/account')} />
         <LinkRow icon="shield" label="プライバシー" value={blocked.length ? `ブロック ${blocked.length}人` : undefined} onPress={() => go('/settings/privacy')} />
-        <LinkRow icon="smart-toy" label="AI" value={aiState} testID="ai-permissions-state" onPress={() => go('/ai')} />
-        <LinkRow icon="phone-iphone" label="AIのAPIキー" value={phoneKeySaved ? '設定済み' : undefined} onPress={() => go('/ai/phone')} />
+        {aiFeaturesShown && <LinkRow icon="smart-toy" label="AI" value={aiState} testID="ai-permissions-state" onPress={() => go('/ai')} />}
+        {aiFeaturesShown && <LinkRow icon="phone-iphone" label="AIのAPIキー" value={phoneKeySaved ? '設定済み' : undefined} onPress={() => go('/ai/phone')} />}
       </Group>
 
       <Group>

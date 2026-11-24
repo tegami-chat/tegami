@@ -6,12 +6,13 @@ import { AppState, StyleSheet, Text, View } from 'react-native';
 
 import { usePalette } from '@/constants/theme';
 import { ALIVE_ASK_EVERY, useAiAlive } from '@/lib/ai-alive';
+import { aiFeaturesShown } from '@/lib/features';
 import { isMyAi, useTegami } from '@/lib/tegami';
 
 export function AiOnline({ pubkey, testID = 'ai-online' }: { pubkey: string; testID?: string }) {
   const c = usePalette();
   const state = useAiAlive(pubkey);
-  if (!state) return null;
+  if (!aiFeaturesShown || !state) return null;
   const word = state === 'online' ? 'オンライン' : 'オフライン';
   const color = state === 'online' ? c.accent : c.muted;
   return (
@@ -28,7 +29,7 @@ export function AiOnline({ pubkey, testID = 'ai-online' }: { pubkey: string; tes
  */
 export function useAiAliveWatch(enabled = true) {
   const { contacts, askAlive } = useTegami();
-  const mine = enabled ? contacts.filter(isMyAi).length : 0;
+  const mine = enabled && aiFeaturesShown ? contacts.filter(isMyAi).length : 0;
   useEffect(() => {
     if (!mine) return;
     let timer: ReturnType<typeof setInterval> | undefined;
