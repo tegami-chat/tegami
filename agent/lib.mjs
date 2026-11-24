@@ -61,6 +61,19 @@ const HEX = /^[0-9a-f]{64}$/;
 // {"stop":false} (or {"resume":true}) lets the AI go on; so does `tegami-agent resume`.
 // A word older than the last one (by `at`) changes nothing.
 export const STOP_KIND = 25069;
+
+// Is this AI running now? The owner's app asks (ALIVE_ASK_KIND {"v":1,"n"}, from the owner's key)
+// and a running `watch` answers (ALIVE_KIND {"v":1,"online":true|false,"at":unix}), both to the
+// other side only. Pull, not a heartbeat: the relay counts every envelope an AI key publishes
+// (600 a day per AI and per owner across all their AIs, relay/src/ai.ts), so a beat every few
+// minutes would eat the replies' budget. Both carry an expiration, so the relay never pushes a
+// notification for them and drops them soon. Client side: client/src/lib/ai-alive.ts.
+export const ALIVE_ASK_KIND = 25073;
+export const ALIVE_KIND = 25074;
+/** Seconds an answer lives on the relay; the app counts an answer older than this as no answer. */
+export const ALIVE_TTL = 720;
+const ALIVE_ASK_MAX_AGE = 120;
+const ALIVE_MIN_GAP = 30;
 // A person's profile card (client/src/lib/tegami.tsx PROFILE_KIND): {"noai":true} there means
 // "do not let an AI read what I write". A message with the tag ["noai"] means the same for that message.
 export const PROFILE_KIND = 10100;
@@ -350,6 +363,9 @@ export class Agent {
     this.pairListeners = new Set();
     // Told when the owner's app stops (true) or resumes (false) this AI.
     this.stopListeners = new Set();
+    // Only a running `watch` answers the owner's "are you there?" (mcp, status, pair do not reply to messages).
+    this.aliveAnswering = false;
+    this.aliveAnsweredAt = 0;
     // Told (with the relay's reason and until when) when the relay's AI limit holds this AI back.
     this.aiLimitListeners = new Set();
     this.aiPausedUntil = 0;
@@ -784,6 +800,16 @@ export class Agent {
       if (this.setStopped(stop, at)) for (const l of this.stopListeners) l(stop);
       return;
     }
+    if (rumor.kind === ALIVE_ASK_KIND) {
+      // Only the owner's app may ask; not while stopped (the app then shows offline); once per
+      // 30 s however many devices ask; an old ask (it waited on the relay) is not answered.
+      const now = Math.floor(Date.now() / 1000);
+      if (!this.aliveAnswering || !this.owner || rumor.pubkey !== this.owner.pubkey || this.stopped) return;
+      if (rumor.created_at < now - ALIVE_ASK_MAX_AGE || now - this.aliveAnsweredAt < ALIVE_MIN_GAP) return;
+      this.aliveAnsweredAt = now;
+      void this.announceAlive(true).catch(() => {});
+      return;
+    }
     if (rumor.kind === OWNER_CARD_KIND) {
       // Only the owner's app signs or takes back the card; an older word changes nothing.
       if (!this.owner || rumor.pubkey !== this.owner.pubkey) return;
@@ -957,6 +983,20 @@ export class Agent {
     const rumor = nip59.createRumor({ kind: DRAFT_KIND, content, tags: [['p', to], ['e', re]], created_at: Math.floor(Date.now() / 1000) }, this.secret);
     await this.publish([wrapExpiring(rumor, this.secret, to)]);
     return rumor.id;
+  }
+
+  /**
+   * Tells the owner's app whether this AI is running ({"online"} only, no words). Not send(): it
+   * must also go out right after the owner stopped this AI (offline). Nothing without an owner.
+   */
+  async announceAlive(online) {
+    const owner = this.owner;
+    if (!owner) return false;
+    await this.connect();
+    const now = Math.floor(Date.now() / 1000);
+    const rumor = nip59.createRumor({ kind: ALIVE_KIND, content: JSON.stringify({ v: 1, online: !!online, at: now }), tags: [['p', owner.pubkey]], created_at: now }, this.secret);
+    await this.publish([wrapExpiring(rumor, this.secret, owner.pubkey, ALIVE_TTL, now)]);
+    return true;
   }
 
   /**

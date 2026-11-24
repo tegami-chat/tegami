@@ -1,0 +1,64 @@
+// A small dot and 「オンライン」/「オフライン」 next to my own AI friend's name (lib/ai-alive.ts).
+// Shows nothing for people, for other people's AIs, or until the AI has been heard from.
+
+import { useEffect } from 'react';
+import { AppState, StyleSheet, Text, View } from 'react-native';
+
+import { usePalette } from '@/constants/theme';
+import { ALIVE_ASK_EVERY, useAiAlive } from '@/lib/ai-alive';
+import { isMyAi, useTegami } from '@/lib/tegami';
+
+export function AiOnline({ pubkey, testID = 'ai-online' }: { pubkey: string; testID?: string }) {
+  const c = usePalette();
+  const state = useAiAlive(pubkey);
+  if (!state) return null;
+  const word = state === 'online' ? 'オンライン' : 'オフライン';
+  const color = state === 'online' ? c.accent : c.muted;
+  return (
+    <View style={s.row} accessibilityLabel={word} aria-label={word} role="img" testID={testID}>
+      <View style={[s.dot, { backgroundColor: color }]} />
+      <Text style={[s.text, { color }]}>{word}</Text>
+    </View>
+  );
+}
+
+/**
+ * While the app is in front and a screen with my AIs is shown: ask my AIs when it opens or comes
+ * back to the front (an AI asked within a minute is left alone), then every 10 minutes.
+ */
+export function useAiAliveWatch(enabled = true) {
+  const { contacts, askAlive } = useTegami();
+  const mine = enabled ? contacts.filter(isMyAi).length : 0;
+  useEffect(() => {
+    if (!mine) return;
+    let timer: ReturnType<typeof setInterval> | undefined;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    // The connection may not be up yet when a screen opens: try again every second for a while.
+    const ask = (left = 15) => {
+      clearTimeout(retry);
+      if (!askAlive() && left > 0) retry = setTimeout(() => ask(left - 1), 1000);
+    };
+    const start = () => {
+      ask();
+      clearInterval(timer);
+      timer = setInterval(() => ask(), ALIVE_ASK_EVERY);
+    };
+    const stop = () => {
+      clearInterval(timer);
+      clearTimeout(retry);
+      timer = undefined;
+    };
+    if (AppState.currentState === 'active') start();
+    const sub = AppState.addEventListener('change', (st) => (st === 'active' ? start() : stop()));
+    return () => {
+      stop();
+      sub.remove();
+    };
+  }, [mine, askAlive]);
+}
+
+const s = StyleSheet.create({
+  row: { flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 0 },
+  dot: { width: 8, height: 8, borderRadius: 4 },
+  text: { fontSize: 12, fontWeight: '500' },
+});

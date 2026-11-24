@@ -9,7 +9,7 @@
 // Needs Google Chrome installed. Set CHROME_PATH to use another Chromium build.
 
 import { execFileSync, spawn } from 'node:child_process';
-import { createReadStream, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import { extname, join, resolve } from 'node:path';
@@ -2153,6 +2153,82 @@ async function main() {
       }
     });
 
+    await test('AI online: my AI shows オンライン while its watcher runs and オフライン after stop; people show neither', async () => {
+      const AGENT = join(ROOT, '../agent');
+      const home = mkdtempSync(join(tmpdir(), 'tegami-agent-'));
+      const env = { ...process.env, TEGAMI_AGENT_HOME: home, TEGAMI_RELAYS: `ws://localhost:${RELAY_PORT}` };
+      const cli = (...a) => execFileSync(process.execPath, [join(AGENT, 'agent.mjs'), ...a], { env, encoding: 'utf8' });
+      const out = join(ROOT, 'test', 'out');
+      mkdirSync(out, { recursive: true });
+      const tag = NARROW ? 'narrow' : 'wide';
+      const photo = (page, name) => page.screenshot({ path: join(out, `ai-online-${name}-${tag}.png`) });
+      let watch;
+      try {
+        const a = await person(browser, 'あおい');
+        const h = await person(browser, 'ともだち');
+        const p = a.page;
+        const aiLink = cli('init', '--name', 'クロード', '--model', 'Anthropic Claude').match(/https:\/\/app\.tegami\.chat\/i#\S+/)[0];
+        const aiHex = nip19.decode(aiLink.match(/npub1[0-9a-z]+/)[0]).data;
+        await befriendMyAi(a, aiLink.replace('https://app.tegami.chat', ORIGIN));
+        await p.goto(ORIGIN + '/add');
+        await p.waitForFunction(() => /&c=[a-z2-9]+/.test(document.body.innerText), null, { timeout: 10000 });
+        cli('add', (await text(p)).match(/https:\/\/app\.tegami\.chat\/i#\S+/)[0], '--name', 'あおい', '--trust');
+        await befriend(a, h);
+        const word = (id) => p.getByTestId(id).first();
+        const waitWord = async (id, w) => {
+          try {
+            await p.waitForFunction(([i, x]) => document.querySelector(`[data-testid="${i}"]`)?.textContent === x, [id, w], { timeout: 40000 });
+          } catch {
+            const shown = await p.evaluate((i) => document.querySelector(`[data-testid="${i}"]`)?.textContent ?? 'nothing', id);
+            throw new Error(`${id} never showed ${w}; it shows ${JSON.stringify(shown)} at ${p.url()}`);
+          }
+        };
+
+        // Nothing runs on the computer: asked when the list opens, no answer in 20 s is offline.
+        await p.goto(ORIGIN + '/');
+        await waitWord('ai-online-row', 'オフライン');
+        assert((await p.getByTestId('ai-online-row').count()) === 1, 'a person shows a state in the list');
+
+        // A watcher starts and says so on its own.
+        watch = spawn(process.execPath, [join(AGENT, 'agent.mjs'), 'watch', '--command', `node "${join(AGENT, 'test/echo.mjs')}"`], { env, stdio: 'pipe' });
+        await new Promise((r) => watch.stdout.once('data', r));
+        await waitWord('ai-online-row', 'オンライン');
+        assert((await word('ai-online-row').getAttribute('aria-label')) === 'オンライン', 'no accessible label');
+        await photo(p, 'list-online');
+        await p.goto(`${ORIGIN}/chat/${aiHex}`);
+        await waitWord('ai-online-header', 'オンライン');
+        await photo(p, 'chat-online');
+
+        // A person's chat shows neither word.
+        await p.goto(`${ORIGIN}/chat/${h.hex}`);
+        await p.getByPlaceholder('メッセージ').waitFor();
+        await p.waitForTimeout(1500);
+        assert((await p.getByTestId('ai-online-header').count()) === 0, 'a person shows a state in the chat');
+        assert(!/オンライン|オフライン/.test(await p.getByTestId('chat-title').evaluate((e) => e.parentElement.textContent)), 'a person shows a state in the header');
+
+        // `tegami-agent stop` tells the app at once.
+        await p.goto(`${ORIGIN}/chat/${aiHex}`);
+        await waitWord('ai-online-header', 'オンライン');
+        cli('stop');
+        await waitWord('ai-online-header', 'オフライン');
+        await photo(p, 'chat-offline');
+        // And resume, with the watcher still running, says online again.
+        cli('resume');
+        await waitWord('ai-online-header', 'オンライン');
+
+        // A watcher that is asked to end says offline first (not testable where SIGTERM cannot be caught).
+        if (process.platform !== 'win32') {
+          watch.kill('SIGTERM');
+          await waitWord('ai-online-header', 'オフライン');
+        }
+        await a.context.close();
+        await h.context.close();
+      } finally {
+        watch?.kill();
+        rmSync(home, { recursive: true, force: true });
+      }
+    });
+
     // ---------- reply and search ----------
 
     await test('Reply: B sees the quote above the reply, tapping it scrolls to and marks the original; cancel works', async () => {
@@ -3046,7 +3122,8 @@ async function main() {
         await waitText(b.page, 'いいね');
 
         const ASK = 'クロードに下書きを頼む';
-        const toAi = async () => (await envelopesFor(aiHex)).length;
+        // The 60 s "are you running" asks of the online dot (lib/ai-alive.ts) are not what these tests count.
+        const toAi = async () => (await envelopesFor(aiHex)).filter((w) => Number(w.tags.find((t) => t[0] === 'expiration')?.[1]) - w.created_at !== 60).length;
         const composer = () => p.getByPlaceholder('メッセージ');
         const openPlus = async () => {
           await button(p, 'その他').click();
@@ -3278,7 +3355,8 @@ async function main() {
         await p.getByTestId('noai-mark').waitFor();
         assert((await p.getByTestId('noai-mark').count()) === 1, 'the receiver shows the mark on more than one message');
         await shot(p, 'noai-mark', '受け取った側。「AIに読ませない」の印が付いた吹き出し');
-        const toAi = async () => (await envelopesFor(aiHex)).length;
+        // The 60 s "are you running" asks of the online dot (lib/ai-alive.ts) are not what these tests count.
+        const toAi = async () => (await envelopesFor(aiHex)).filter((w) => Number(w.tags.find((t) => t[0] === 'expiration')?.[1]) - w.created_at !== 60).length;
         const before = await toAi();
         await button(p, 'その他').click();
         await button(p, 'クロードに下書きを頼む').click();
