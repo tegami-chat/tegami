@@ -2164,7 +2164,7 @@ const styles = (c: Palette) =>
       flexShrink: 0,
     },
     headerTitleBox: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 8 },
-    headerTitleText: { flex: 0, flexShrink: 1 },
+    headerTitleText: { flex: 0, flexGrow: 0, flexShrink: 1, flexBasis: 'auto' },
     headerTitle: {
       flex: 1,
       minWidth: 0,
