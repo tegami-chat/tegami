@@ -229,8 +229,11 @@ export function wrapExpiring(rumor, secret, to, ttl = DRAFT_TTL, now = Math.floo
 
 // ---------- files ----------
 
+/** The folder that holds one folder per AI friend (TEGAMI_AGENTS_ROOT picks another place, for tests). */
+export const agentsRoot = () => process.env.TEGAMI_AGENTS_ROOT ?? join(homedir(), '.tegami', 'agents');
+
 export function home(name = 'claude') {
-  const dir = process.env.TEGAMI_AGENT_HOME ?? join(homedir(), '.tegami', 'agents', name);
+  const dir = process.env.TEGAMI_AGENT_HOME ?? join(agentsRoot(), name);
   mkdirSync(dir, { recursive: true });
   return dir;
 }
