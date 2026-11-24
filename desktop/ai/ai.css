@@ -49,3 +49,9 @@ input[type="text"], input[type="password"], select { font: inherit; color: var(-
 .note { font-size: 13px; margin-top: 6px; white-space: pre-wrap; word-break: break-word; }
 .error { color: var(--danger); }
 .empty { color: var(--muted); padding: 4px 0; }
+.detail { margin-top: 10px; padding-top: 4px; border-top: 1px solid var(--line); }
+.detail h3 { font-size: 14px; margin: 14px 0 6px; }
+.detail ul { margin: 0; padding-left: 20px; }
+.rules { white-space: pre-wrap; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; color: var(--muted); }
+textarea { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; width: 100%; resize: vertical; }
+input[type="number"] { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; width: 90px; }

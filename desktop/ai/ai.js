@@ -35,6 +35,18 @@
         made: '友だちにしました。「Tegamiでつなぐ」を押してください。',
         asking: '尋ねています…',
         loggedOut: 'ログインが切れています',
+        detail: '指示と設定',
+        fixed: '書き換えられない決まり',
+        mine: 'このAIへの指示',
+        save: '保存',
+        reset: '既定に戻す',
+        allowed: '許していること',
+        denied: '許していないこと',
+        fine: '細かい設定',
+        remember: '会話を覚える',
+        keepDays: '残す日数',
+        daily: '1人に1日に返す通数',
+        saved: '保存しました',
       }
     : {
         title: 'AI friends',
@@ -67,6 +79,18 @@
         made: 'Made. Press "Connect in Tegami".',
         asking: 'Asking…',
         loggedOut: 'Signed out',
+        detail: 'Instructions and settings',
+        fixed: 'Rules that cannot be changed',
+        mine: 'Instructions for this AI',
+        save: 'Save',
+        reset: 'Back to default',
+        allowed: 'Allowed',
+        denied: 'Not allowed',
+        fine: 'Settings',
+        remember: 'Remember conversations',
+        keepDays: 'Days to keep',
+        daily: 'Replies a day to one person',
+        saved: 'Saved',
       };
   const KEYED = [
     ['anthropic', 'Anthropic API'],
@@ -109,6 +133,77 @@
     }
   }
 
+  // ---------- instructions and settings of one AI friend ----------
+
+  // The panel of an AI friend is built once and kept (the list is drawn again now and then), so
+  // what is being typed stays where it is.
+  const opened = new Set();
+  const panels = new Map(); // id -> element
+
+  function toggleDetail(id) {
+    if (opened.has(id)) opened.delete(id);
+    else {
+      opened.add(id);
+      if (!panels.has(id)) panels.set(id, buildPanel(id));
+    }
+    render();
+  }
+
+  function buildPanel(id) {
+    const box = el('div', { class: 'detail', 'data-detail': id });
+    const sayBox = el('div', { class: 'note', 'data-say': '' });
+    const say = (t, error) => {
+      sayBox.textContent = t;
+      sayBox.className = `note${error ? ' error' : ''}`;
+    };
+    const list = (title, items, key) => [el('h3', { text: title }), el('ul', { 'data-list': key }, ...items.map((t) => el('li', { text: t })))];
+    const draw = (d) => {
+      const area = el('textarea', { rows: '8', 'data-field': 'instructions', spellcheck: 'false' });
+      area.value = d.instructions;
+      const remember = el('input', { type: 'checkbox', 'data-field': 'remember' });
+      remember.checked = d.settings.remember;
+      const num = (field, value, [lo, hi]) => {
+        const i = el('input', { type: 'number', min: String(lo), max: String(hi), step: '1', 'data-field': field });
+        i.value = String(value);
+        return i;
+      };
+      const keepDays = num('keepDays', d.settings.keepDays, d.ranges.keepDays);
+      const daily = num('dailyReplies', d.settings.dailyReplies, d.ranges.dailyReplies);
+      const take = (r) => (r.ok ? (draw(r.detail), say(S.saved)) : say(r.error, true));
+      box.replaceChildren(
+        el('h3', { text: S.fixed }),
+        el('div', { class: 'rules', 'data-rules': '', text: d.safety.join('\n') }),
+        el('h3', { text: S.mine }),
+        area,
+        el(
+          'div',
+          { class: 'row' },
+          el('button', { class: 'primary', text: S.save, 'data-act': 'save-instructions', onclick: async () => take(await api.instructions({ id, text: area.value })) }),
+          el('button', { text: S.reset, 'data-act': 'reset-instructions', onclick: async () => take(await api.instructions({ id, reset: true })) }),
+        ),
+        ...list(S.allowed, d.allowed, 'allowed'),
+        ...list(S.denied, d.denied, 'denied'),
+        el('h3', { text: S.fine }),
+        el('label', { class: 'row' }, remember, text(S.remember)),
+        el('label', { class: 'row' }, keepDays, text(S.keepDays)),
+        el('label', { class: 'row' }, daily, text(S.daily)),
+        el(
+          'div',
+          { class: 'row' },
+          el('button', {
+            class: 'primary',
+            text: S.save,
+            'data-act': 'save-settings',
+            onclick: async () => take(await api.settings({ id, remember: remember.checked, keepDays: Number(keepDays.value), dailyReplies: Number(daily.value) })),
+          }),
+        ),
+        sayBox,
+      );
+    };
+    api.detail({ id }).then((r) => (r.ok ? draw(r.detail) : say(r.error, true)));
+    return box;
+  }
+
   function friendCard(f) {
     const note = notes.get(f.id);
     const running = f.status === 'running' || f.status === 'waiting' || f.status === 'trouble';
@@ -128,6 +223,7 @@
         running
           ? el('button', { text: S.stop, 'data-act': 'stop', onclick: () => act(async () => void (await api.stop({ id: f.id }))) })
           : el('button', { text: S.start, 'data-act': 'start', onclick: () => act(async () => void (await api.start({ id: f.id }))) }),
+        el('button', { text: S.detail, 'data-act': 'detail', onclick: () => toggleDetail(f.id) }),
         el('button', { text: S.connect, 'data-act': 'connect', onclick: () => act(async () => void (await api.connect({ id: f.id }))) }),
         el('button', {
           text: S.tryOnce,
@@ -159,21 +255,27 @@
         text(S.auto),
       ),
       note && el('div', { class: `note${note.error ? ' error' : ''}`, 'data-note': '', text: note.text }),
+      opened.has(f.id) && panels.get(f.id),
     );
   }
 
   let friends = [];
   function render() {
     const box = $('friends');
+    for (const id of [...opened]) if (!friends.some((f) => f.id === id)) (opened.delete(id), panels.delete(id));
     box.replaceChildren(...(friends.length ? friends.map(friendCard) : [el('div', { class: 'empty', text: S.none })]));
   }
 
+  let drawn = '';
   async function refresh() {
     const r = await api.friends();
-    if (r.ok) {
-      friends = r.list;
-      render();
-    }
+    if (!r.ok) return;
+    friends = r.list;
+    // Not drawn again when nothing shown has changed (the heartbeat time changes every minute).
+    const sign = JSON.stringify([r.list.map(({ alive, ...rest }) => rest), [...notes.entries()], [...opened]]);
+    if (sign === drawn) return;
+    drawn = sign;
+    render();
   }
 
   // ---------- adding one ----------

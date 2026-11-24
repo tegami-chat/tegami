@@ -99,7 +99,7 @@ export const AI_CHAIN_MAX = 20;
  *   look at first, the same backend checks it; anything but SAFE waits for the owner. On by default.
  */
 export const DEFAULT_SETTINGS = { tools: false, remember: true, keepDays: 30, dailyReplies: 50, mcpContacts: false, mcpPeerAis: false, mcpGroups: false, modelCheck: true };
-const SETTING_RANGE = { keepDays: [1, 3650], dailyReplies: [1, 10000] };
+export const SETTING_RANGE = { keepDays: [1, 3650], dailyReplies: [1, 10000] };
 
 export function loadSettings(dir) {
   const saved = read(dir, 'settings.json', {});
