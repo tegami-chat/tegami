@@ -6,6 +6,7 @@ import { FlatList, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput,
 
 import { Avatar } from '@/components/avatar';
 import { accountName } from '@/components/account-list';
+import { useAiAliveWatch } from '@/components/ai-online';
 import { Badge, ChatRow } from '@/components/chat-row';
 import { Dialog } from '@/components/dialog';
 import { MenuSheet } from '@/components/menu-sheet';
@@ -42,6 +43,7 @@ export function ChatList({ wide = false }: { wide?: boolean }) {
   const mode = useMode();
   const s = styles(c);
   const { myName, myAvatar, contacts, groups, messages, unread, blocked, removeContact, deleteChat, block, aiWidenedAt } = useTegami();
+  useAiAliveWatch();
   const { startCall } = useCall();
   const [phoneTab, setTab] = useState<'chats' | 'friends'>('chats');
   const railTab = useListTab();

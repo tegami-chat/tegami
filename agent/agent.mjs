@@ -182,7 +182,8 @@ const commands = {
     if (typeof logTo === 'string') logFile = logTo;
     const reply = responder(typeof command === 'string' ? command : undefined);
     const check = checker(() => reply);
-    if (!takeLock()) {
+    // On SIGINT/SIGTERM/SIGBREAK, tell the owner's app "offline" first (3 s at most), then exit.
+    if (!takeLock(lockFile(), () => tellAlive(false))) {
       log('another watcher is already running for this AI friend');
       process.exit(3);
     }
@@ -223,7 +224,10 @@ const commands = {
       agent.state.replied = [...agent.state.replied, ...batch.map((m) => m.id)].slice(-1000);
       agent.saveState();
     };
-    agent.stopListeners.add((stop) => log(stop ? 'stopped by the owner: no replies and nothing sent until resumed' : 'resumed by the owner'));
+    agent.stopListeners.add((stop) => {
+      log(stop ? 'stopped by the owner: no replies and nothing sent until resumed' : 'resumed by the owner');
+      void agent.announceAlive(!stop).catch(() => {});
+    });
     agent.aiLimitListeners.add((reason, until) => log(`the relay's AI limit (${reason}): nothing is sent until ${new Date(until * 1000).toISOString()}`));
     // Not registered: replies would be refused by the relay. Say so (the log) and keep going.
     agent
@@ -274,6 +278,16 @@ const commands = {
         else if (r) log(`could not register with the relay as an AI: ${r.error ?? 'unknown'}`);
       })
       .catch(() => {});
+    // From now on this watcher answers the owner's app when it asks whether this AI is running,
+    // and says so once on its own (not while stopped; the app then shows offline).
+    agent.aliveAnswering = true;
+    if (agent.owner && !agent.stopped) {
+      agent.aliveAnsweredAt = Math.floor(Date.now() / 1000);
+      agent
+        .announceAlive(true)
+        .then((sent) => sent && log('told the owner this AI is online'))
+        .catch(() => {});
+    }
     // Messages saved earlier (by `send` or the MCP server) but never answered.
     for (const m of agent.messages) consider(m);
     async function drain() {
@@ -448,14 +462,18 @@ const commands = {
     }
     for (const [k, v] of Object.entries(loadSettings(agent.dir))) console.log(`${k}: ${v}`);
   },
-  stop() {
+  async stop() {
     // The same as the app's stop: no replies, nothing sent, until resume.
     agent.setStopped(true, Math.floor(Date.now() / 1000), 'this computer');
     console.log(`${agent.profile.name} is stopped: no replies and nothing sent until: tegami-agent resume`);
+    // The owner's app shows this AI as offline right away (best effort).
+    await tellAlive(false);
   },
-  resume() {
+  async resume() {
     agent.setStopped(false, Math.floor(Date.now() / 1000), 'this computer');
     console.log(`${agent.profile.name} may reply and send again.`);
+    // Only a running watcher is online again.
+    if (runningPid()) await tellAlive(true);
   },
   async try() {
     // Asks the AI one question with the current backend, to check that it answers.
@@ -585,7 +603,19 @@ function runningPid(file = lockFile()) {
   }
 }
 
-function takeLock(file = lockFile()) {
+/** Best effort: tells the owner's app online or offline, then lets go of the relay. 3 seconds at most. */
+async function tellAlive(online) {
+  try {
+    await Promise.race([agent.announceAlive(online), new Promise((r) => setTimeout(r, 3000))]);
+  } catch {
+    // The owner's app also finds out by asking.
+  } finally {
+    agent.close();
+  }
+}
+
+/** `onSignal`: runs once on SIGINT/SIGTERM/SIGBREAK before the process exits. */
+function takeLock(file = lockFile(), onSignal = async () => {}) {
   if (runningPid(file)) return false;
   writeFileSync(file, String(process.pid));
   const release = () => {
@@ -596,7 +626,13 @@ function takeLock(file = lockFile()) {
     }
   };
   process.on('exit', release);
-  for (const s of ['SIGINT', 'SIGTERM', 'SIGBREAK']) process.on(s, () => process.exit(0));
+  let leaving = false;
+  for (const s of ['SIGINT', 'SIGTERM', 'SIGBREAK'])
+    process.on(s, () => {
+      if (leaving) return;
+      leaving = true;
+      onSignal().then(() => process.exit(0), () => process.exit(0));
+    });
   return true;
 }
 

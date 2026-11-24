@@ -2,6 +2,7 @@ import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { openChat, type PressState } from '@/lib/layout';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { AiOnline } from '@/components/ai-online';
 import { Avatar } from '@/components/avatar';
 import { Palette, usePalette } from '@/constants/theme';
 import type { FileRef } from '@/lib/files';
@@ -61,10 +62,13 @@ export function ChatRow({
       <Avatar name={mark ?? name} file={avatar} size={inset ? 40 : 36} />
       <View style={[s.body, inset && s.bodyInset]}>
         <View style={s.top}>
-          <Text style={s.name} numberOfLines={1}>
-            {name}
-            {model ? <Text style={s.model}>  {model}</Text> : null}
-          </Text>
+          <View style={s.nameRow}>
+            <Text style={s.name} numberOfLines={1}>
+              {name}
+              {model ? <Text style={s.model}>  {model}</Text> : null}
+            </Text>
+            <AiOnline pubkey={peer} testID="ai-online-row" />
+          </View>
           {last && <Text style={s.time}>{time(last.at)}</Text>}
         </View>
         <View style={s.bottom}>
@@ -108,7 +112,8 @@ const styles = (c: Palette) =>
     selected: { backgroundColor: c.selected },
     body: { flex: 1, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.line, paddingBottom: 12 },
     top: { flexDirection: 'row', justifyContent: 'space-between', gap: 8 },
-    name: { flex: 1, fontSize: 16, fontWeight: '600', color: c.text },
+    nameRow: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8, minWidth: 0 },
+    name: { flexShrink: 1, fontSize: 16, fontWeight: '600', color: c.text },
     model: { fontSize: 13, fontWeight: '400', color: c.muted },
     time: { fontSize: 13, color: c.muted },
     bottom: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 2 },
