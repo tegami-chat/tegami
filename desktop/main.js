@@ -9,8 +9,12 @@
 // ship), so the shell keeps the page running in the tray and turns the unread count the page
 // already puts in its title, "(3) Tegami", into a desktop notification and a taskbar badge.
 
-const { app, BrowserWindow, Menu, Notification, Tray, nativeImage, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImage, session, shell, utilityProcess } = require('electron');
+const os = require('node:os');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const { Gateways } = require('./gateways');
+const { setupAi } = require('./ai-main');
 
 const APP_URL = new URL(process.env.TEGAMI_URL || 'https://app.tegami.chat/');
 const ORIGIN = APP_URL.origin;
@@ -19,6 +23,17 @@ const T = {
   open: () => (JA() ? 'Tegamiを開く' : 'Open Tegami'),
   login: () => (JA() ? 'ログイン時に起動' : 'Open at login'),
   quit: () => (JA() ? '終了' : 'Quit'),
+  aiScreen: () => (JA() ? 'AIの友だち…' : 'AI friends…'),
+  stopAi: () => (JA() ? '止める' : 'Stop'),
+  startAi: () => (JA() ? '動かす' : 'Start'),
+  status: (s) =>
+    ({
+      running: JA() ? '動いている' : 'running',
+      waiting: JA() ? '起動し直すところ' : 'starting again',
+      trouble: JA() ? '起動に失敗し続けている' : 'keeps failing to start',
+      stopped: JA() ? '止まっている' : 'stopped',
+      other: JA() ? '別の場所で動いている' : 'running somewhere else',
+    })[s] ?? s,
   newMessage: () => (JA() ? '新しいメッセージがあります' : 'You have a new message'),
 };
 
@@ -29,6 +44,10 @@ let win = null;
 let tray = null;
 let quitting = false;
 let unread = 0;
+let gateways = null;
+let ai = null;
+let agentNow = null; // the agent's modules once loaded
+let quitStopped = false;
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -125,7 +144,66 @@ function start() {
 
   makeTray();
   win.loadURL(APP_URL.href);
+  void startAi();
 }
+
+// ---------- AI friends: the agent (../agent in a checkout, resources/agent when installed) ----------
+
+const agentDir = () => (app.isPackaged ? path.join(process.resourcesPath, 'agent') : path.join(__dirname, '..', 'agent'));
+const agentsRoot = () => process.env.TEGAMI_AGENTS_ROOT || path.join(os.homedir(), '.tegami', 'agents');
+let agentMods = null;
+/** The agent's modules (ES modules, loaded the first time they are needed). */
+function agent() {
+  agentMods ??= Promise.all(['friends.mjs', 'discover.mjs'].map((f) => import(pathToFileURL(path.join(agentDir(), f)).href))).then(([friends, discover]) => ({ friends, discover }));
+  return agentMods;
+}
+
+async function startAi() {
+  const mods = (agentNow = await agent());
+  gateways = new Gateways({
+    script: path.join(agentDir(), 'agent.mjs'),
+    fork: (script, args, options) => utilityProcess.fork(script, args, options),
+    // Read at each start: the PATH is read again, so a program installed after Tegami opened is found.
+    env: () => {
+      const env = mods.discover.freshEnv();
+      delete env.TEGAMI_AGENT_HOME; // one folder per AI friend, chosen by --agent
+      return env;
+    },
+    logFor: (id) => path.join(agentsRoot(), id, 'watch.log'),
+  });
+  gateways.on('change', () => refreshTray());
+  ai = setupAi({
+    app, BrowserWindow, dialog, ipcMain, session, shell, gateways, agent,
+    openLink: openConnectLink,
+    seen,
+  });
+  if (seen) {
+    seen.gateways = gateways;
+    seen.openAi = () => ai.open();
+    seen.aiWindow = () => ai.window();
+  }
+  for (const f of mods.friends.listFriends()) if (f.autostart) gateways.start(f.id);
+  refreshTray();
+}
+
+/** Opens the link that connects an AI friend in Tegami's own window (it is signed in to Tegami already). */
+function openConnectLink(link) {
+  const hash = String(link).split('#')[1];
+  if (!hash || !win) return;
+  const url = new URL(APP_URL.href);
+  url.pathname = '/i';
+  url.hash = hash;
+  win.loadURL(url.href);
+  show();
+}
+
+/** Stops the gateways before the app ends, so each lets go of its lock. */
+app.on('before-quit', (e) => {
+  if (quitStopped || !gateways) return;
+  e.preventDefault();
+  quitStopped = true;
+  gateways.stopAll().finally(() => app.quit());
+});
 
 function countFrom(title) {
   const m = /^\((\d+)(\+?)\)/.exec(title || '');
@@ -196,6 +274,8 @@ function makeTray() {
   const menu = () =>
     Menu.buildFromTemplate([
       { label: T.open(), click: show },
+      { label: T.aiScreen(), click: () => ai?.open() },
+      ...aiItems(),
       {
         label: T.login(),
         type: 'checkbox',
@@ -205,9 +285,41 @@ function makeTray() {
       { type: 'separator' },
       { label: T.quit(), click: () => { quitting = true; app.quit(); } },
     ]);
+  buildMenu = menu;
   tray.setContextMenu(menu());
   tray.on('click', show);
   tray.on('right-click', () => tray.setContextMenu(menu()));
+}
+
+let buildMenu = null;
+function refreshTray() {
+  if (tray && buildMenu) tray.setContextMenu(buildMenu());
+}
+
+/** In the tray menu: each AI friend with its state, and stop or start. */
+function aiItems() {
+  if (!gateways) return [];
+  let list = [];
+  try {
+    list = friendList();
+  } catch {}
+  if (!list.length) return [];
+  return [
+    { type: 'separator' },
+    ...list.map((f) => {
+      const status = gateways.statusOf(f.id);
+      const running = status === 'running' || status === 'waiting' || status === 'trouble';
+      return {
+        label: `${f.name}（${T.status(status)}）`,
+        submenu: [running ? { label: T.stopAi(), click: () => gateways.stop(f.id) } : { label: T.startAi(), click: () => gateways.start(f.id) }],
+      };
+    }),
+  ];
+}
+
+/** The AI friends for the tray menu (read from the folders, once the agent's modules are loaded). */
+function friendList() {
+  return agentNow ? agentNow.friends.listFriends() : [];
 }
 
 app.on('before-quit', () => {

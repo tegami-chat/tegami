@@ -165,6 +165,10 @@ const commands = {
     needsInit(agent);
     const command = flag('command');
     const logTo = flag('log');
+    // Run by the desktop app as its own process: it asks this process to leave by a message, so the lock file is let go.
+    process.parentPort?.on('message', (e) => {
+      if (e.data?.type === 'stop') process.exit(0);
+    });
     const r = await gw.watch({ command: typeof command === 'string' ? command : undefined, logTo: typeof logTo === 'string' ? logTo : undefined });
     if (!r.ok) process.exit(r.code);
   },
