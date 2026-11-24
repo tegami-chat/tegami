@@ -213,6 +213,7 @@ export function redact(text, keys) {
  * draft: a one-off reply draft for a friend's chat: no conversation, no tools, nothing kept.
  * check: the AI check (check.mjs) with its own instructions (checkSystem): run like a draft.
  * peer: whose conversation this continues (every backend keeps the last turns per person in history.json).
+ * system: the everyday instructions, as text or as a function read at each reply (instructions.mjs).
  * settings (lib.mjs loadSettings): tools (everyday replies use the command backend's tool-open line, runWithTools), remember (keep the
  * conversation), keepDays (how long a conversation is kept).
  */
@@ -225,7 +226,7 @@ export function makeResponder({ dir, config, system, draftSystem, checkSystem = 
   if (spec)
     return async (prompt, { draft = false, check = false, peer = '', timeout } = {}) => {
       if (check) draft = true;
-      const instructions = check ? checkSystem : draft ? draftSystem : system;
+      const instructions = check ? checkSystem : draft ? draftSystem : typeof system === 'function' ? system() : system;
       // The line that opens the tools is for everyday replies the owner opened them for. Drafts and checks never get it.
       const line = tools && !draft && spec.runWithTools ? spec.runWithTools : spec.run;
       return converse({
@@ -245,7 +246,7 @@ export function makeResponder({ dir, config, system, draftSystem, checkSystem = 
       ask: async (turns) => {
         let text;
         try {
-          text = await callApi(b.kind, { url: config.url, model: config.model, key, system: check ? checkSystem : draft ? draftSystem : system, turns });
+          text = await callApi(b.kind, { url: config.url, model: config.model, key, system: check ? checkSystem : draft ? draftSystem : typeof system === 'function' ? system() : system, turns });
         } catch (e) {
           throw new Error(redact(e.message, keys));
         }

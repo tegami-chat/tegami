@@ -7,6 +7,7 @@ import { uptime } from 'node:os';
 import { join } from 'node:path';
 import { loadBackend, makeResponder, commandSpec } from './backends.mjs';
 import { CHECK_SYSTEM, heldNotice, modelCheck } from './check.mjs';
+import { buildSystem, systemFor } from './instructions.mjs';
 import { DRAFT_TTL, parseAsk, shortId } from './lib.mjs';
 import { cleanForAi } from './screen.mjs';
 
@@ -18,11 +19,8 @@ export const TOOLS_NO_EFFECT = 'The tools setting is on, but this backend has no
 const limitNotice = (name, n) =>
   `今日は${name}への返事が上限の${n}通に達したので、明日まで返事を止めます。上限は tegami-agent setting dailyReplies <数> で変えられます。`;
 
-export const SYSTEM = [
-  'あなたは Tegami というメッセージアプリの中で、持ち主の友達として返事をする AI です。',
-  'あなたの返事は、そのまま1通のメッセージとして相手に送られます。',
-  '前置きや見出しを付けず、話し言葉で短く返してください。',
-].join('');
+// The everyday instructions: the fixed safety rules and the owner's part (instructions.mjs).
+export const SYSTEM = buildSystem();
 
 export const DRAFT_SYSTEM = [
   'あなたは Tegami というメッセージアプリで、持ち主の返信の下書きを作る AI です。',
@@ -112,7 +110,7 @@ export function createGateway(agent) {
 
   /** The function that writes replies, with the backend set for this AI friend (or a command for this run). */
   function responder(command) {
-    return makeResponder({ dir: agent.dir, config: loadBackend(agent.dir), system: SYSTEM, draftSystem: DRAFT_SYSTEM, checkSystem: CHECK_SYSTEM, state: agent.state, saveState: () => agent.saveState(), command, settings: agent.settings, vault: agent.vault });
+    return makeResponder({ dir: agent.dir, config: loadBackend(agent.dir), system: () => systemFor(agent.dir), draftSystem: DRAFT_SYSTEM, checkSystem: CHECK_SYSTEM, state: agent.state, saveState: () => agent.saveState(), command, settings: agent.settings, vault: agent.vault });
   }
 
   /**

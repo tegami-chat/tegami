@@ -6,7 +6,8 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { join } from 'node:path';
 import { BACKENDS, backendLabel, loadBackend, loadKeys, saveBackend, saveKey } from './backends.mjs';
 import { createGateway } from './gateway.mjs';
-import { Agent, agentsRoot, forget } from './lib.mjs';
+import { DEFAULT_INSTRUCTIONS, MAX_INSTRUCTIONS, SAFETY_LINES, loadInstructions, permissions, resetInstructions, saveInstructions } from './instructions.mjs';
+import { Agent, SETTING_RANGE, agentsRoot, forget, loadSettings, saveSettings } from './lib.mjs';
 
 const read = (dir, file, fallback) => {
   try {
@@ -98,11 +99,12 @@ export function pairLink(id, minutes = 10) {
   return { link, expires };
 }
 
-/** Asks the AI friend once with its backend, like `try`: the reply, or an error that says what is wrong. */
+/** Asks the AI friend once with its backend and its instructions, like `try`: the reply, or an error that says what is wrong. */
 export async function tryFriend(id, text = 'こんにちは') {
   const agent = new Agent(id);
   if (!agent.ready) throw new Error('This AI friend has no key yet.');
-  return createGateway(agent).responder()(String(text), { draft: true });
+  // An everyday reply (with the owner's instructions), but with no person: nothing is kept.
+  return createGateway(agent).responder()(String(text));
 }
 
 /**
@@ -115,6 +117,51 @@ export function removeFriend(id) {
   for (const file of ['key.json', 'keys.json', 'vault.json']) forget(read(dir, file, null));
   rmSync(dir, { recursive: true, force: true });
   return true;
+}
+
+/** The settings the screen may change. tools, modelCheck and the MCP ones stay with `tegami-agent setting`. */
+const SCREEN_SETTINGS = ['remember', 'keepDays', 'dailyReplies'];
+
+/**
+ * What the instructions and settings screen of one AI friend shows: the fixed rules, the owner's
+ * part, the settings it may change (with their ranges), and what the AI may and may not do.
+ */
+export function friendDetail(id) {
+  const dir = folder(id);
+  if (!existsSync(join(dir, 'key.json'))) throw new Error('Unknown AI friend.');
+  const s = loadSettings(dir);
+  return {
+    safety: SAFETY_LINES,
+    instructions: loadInstructions(dir).text,
+    custom: loadInstructions(dir).custom,
+    defaultInstructions: DEFAULT_INSTRUCTIONS,
+    maxInstructions: MAX_INSTRUCTIONS,
+    settings: Object.fromEntries(SCREEN_SETTINGS.map((k) => [k, s[k]])),
+    ranges: { keepDays: SETTING_RANGE.keepDays, dailyReplies: SETTING_RANGE.dailyReplies },
+    ...permissions(dir),
+  };
+}
+
+/** Saves the owner's part of the instructions (empty: the default). The gateway reads it at its next reply. */
+export function setFriendInstructions(id, text) {
+  const dir = folder(id);
+  if (!existsSync(join(dir, 'key.json'))) throw new Error('Unknown AI friend.');
+  return saveInstructions(dir, text);
+}
+
+export function resetFriendInstructions(id) {
+  const dir = folder(id);
+  if (!existsSync(join(dir, 'key.json'))) throw new Error('Unknown AI friend.');
+  return resetInstructions(dir);
+}
+
+/** Saves remember, keepDays and dailyReplies (checked by lib.mjs). The gateway must be started again to use them. */
+export function setFriendSettings(id, patch) {
+  const dir = folder(id);
+  if (!existsSync(join(dir, 'key.json'))) throw new Error('Unknown AI friend.');
+  const own = {};
+  for (const k of SCREEN_SETTINGS) if (k in patch) own[k] = patch[k];
+  return saveSettings(dir, own);
 }
 
 export { loadBackend, loadKeys };

@@ -93,6 +93,29 @@ function setupAi({ app, BrowserWindow, dialog, ipcMain, session, shell, gateways
     return {};
   }));
 
+  ipcMain.handle('ai:detail', guard(async (arg) => ({ detail: (await agent()).friends.friendDetail(idOf(arg)) })));
+  ipcMain.handle('ai:instructions', guard(async (arg) => {
+    const { friends } = await agent();
+    const id = idOf(arg);
+    // Empty text, or a request to reset, goes back to the default. The gateway reads the file at each reply: no restart.
+    if (arg.reset) friends.resetFriendInstructions(id);
+    else friends.setFriendInstructions(id, String(arg.text ?? ''));
+    return { detail: friends.friendDetail(id) };
+  }));
+  ipcMain.handle('ai:settings', guard(async (arg) => {
+    const { friends } = await agent();
+    const id = idOf(arg);
+    friends.setFriendSettings(id, { remember: arg.remember, keepDays: arg.keepDays, dailyReplies: arg.dailyReplies });
+    // The gateway reads the settings once, when it starts: one that is meant to run starts again so they apply.
+    // One the person stopped (or that runs elsewhere) stays as it is.
+    const state = gateways.statusOf(id);
+    if (state === 'running' || state === 'waiting' || state === 'trouble') {
+      await gateways.stop(id);
+      gateways.start(id);
+    }
+    return { detail: friends.friendDetail(id) };
+  }));
+
   ipcMain.handle('ai:connect', guard(async (arg) => {
     const id = idOf(arg);
     const { link } = (await agent()).friends.pairLink(id);
