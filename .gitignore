@@ -10,3 +10,4 @@ website/docs/dist/
 website/docs/.astro/
 website/site/dist/
 website/site/.astro/
+client/test/out/
