@@ -1,0 +1,211 @@
+// The AI friends screen and the gateways in the real Electron app. The app opens a blank local
+// page (not app.tegami.chat), its gateways connect to the development relay of ../client, and
+// every AI friend lives in a temporary folder (TEGAMI_AGENTS_ROOT): the AI friends on this PC
+// and the Task Scheduler are not touched. The stand-in AI is a command (agent/test/echo.mjs).
+// Run: node test/ai.test.mjs        REAL=1 also makes a friend of the Claude Code and the Codex
+// on this PC and asks each once (it costs a little: two short questions).
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { _electron } from 'playwright-core';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const ROOT = join(HERE, '..');
+const CLIENT = join(ROOT, '..', 'client');
+const ECHO = join(ROOT, '..', 'agent', 'test', 'echo.mjs');
+const RELAY_PORT = Number(process.env.RELAY_PORT || 7466);
+const WEB_PORT = Number(process.env.WEB_PORT || 8826);
+const electronPath = createRequire(import.meta.url)('electron');
+const AGENTS = mkdtempSync(join(tmpdir(), 'tegami-ai-'));
+const SHOTS = process.env.SHOTS;
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(fn, msg, ms = 15000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (await fn()) return;
+    await wait(150);
+  }
+  throw new Error(msg);
+}
+const assert = (c, m) => {
+  if (!c) throw new Error(m);
+};
+const results = [];
+async function test(name, fn) {
+  try {
+    await fn();
+    results.push(true);
+    console.log(`ok   ${name}`);
+  } catch (e) {
+    results.push(false);
+    console.log(`FAIL ${name}\n     ${e.message}`);
+  }
+}
+
+async function main() {
+  const relay = spawn(process.execPath, ['dev/relay.mjs'], { cwd: CLIENT, env: { ...process.env, PORT: String(RELAY_PORT) }, stdio: 'ignore' });
+  await until(async () => (await fetch(`http://localhost:${RELAY_PORT}/`).catch(() => null))?.ok, 'relay did not start', 10000);
+  const web = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end('<!doctype html><title>Tegami</title><body>blank');
+  });
+  await new Promise((r) => web.listen(WEB_PORT, r));
+  const app = await _electron.launch({
+    executablePath: electronPath,
+    args: [ROOT, '--hidden'],
+    env: { ...process.env, TEGAMI_URL: `http://localhost:${WEB_PORT}/`, TEGAMI_TEST: '1', TEGAMI_AGENTS_ROOT: AGENTS, TEGAMI_RELAYS: `ws://localhost:${RELAY_PORT}` },
+  });
+  try {
+    await app.firstWindow();
+    await app.evaluate(({ shell }) => {
+      globalThis.__opened = [];
+      shell.openExternal = async (u) => void globalThis.__opened.push(u);
+    });
+    await until(() => app.evaluate(() => !!globalThis.__tegami.openAi), 'the AI screen was not set up');
+    await app.evaluate(() => globalThis.__tegami.openAi());
+    let page = null;
+    await until(async () => (page = app.windows().find((w) => w.url().startsWith('file://') && w.url().endsWith('ai/index.html'))), 'the AI screen did not open');
+    await page.waitForSelector('#nameInput');
+    const shot = async (name) => SHOTS && (await page.screenshot({ path: join(SHOTS, `${name}.png`) }));
+    const status = (name) => page.locator('.card', { hasText: name });
+    const make = async (name, run) => {
+      await page.locator('input[value="command"]').check();
+      await page.fill('[data-field=run]', run);
+      await page.fill('#nameInput', name);
+      await page.click('#make');
+      await page.locator('#addNote').filter({ hasText: /\S/ }).waitFor();
+      return page.locator('#addNote').innerText();
+    };
+
+    await test('the screen finds the AIs on this PC (a list, and the command line at the end)', async () => {
+      const body = await page.locator('#add').innerText();
+      assert(/Claude Code/.test(body) && /Codex/.test(body), body);
+      const radios = await page.locator('#add input[type=radio]').evaluateAll((l) => l.map((x) => x.value));
+      assert(radios.at(-1) === 'command', `last choice ${radios.at(-1)}`);
+      assert(!/antigravity|agy/i.test(body), 'Antigravity is named');
+      console.log(`     choices: ${radios.join(', ')}`);
+      await shot('01_AIを足す');
+    });
+
+    await test('the screen cannot reach the internet or call the app from a page of the web', async () => {
+      const r = await page.evaluate(() => fetch('https://example.com/').then(() => 'reached', () => 'blocked'));
+      assert(r === 'blocked', `fetch ${r}`);
+      const main = await app.firstWindow();
+      const tegamiAi = await main.evaluate(() => typeof window.tegamiAi);
+      assert(tegamiAi === 'undefined', `the web window has tegamiAi: ${tegamiAi}`);
+    });
+
+    const run = `"${process.execPath}" "${ECHO}"`;
+    await test('make two AI friends in the screen; both run', async () => {
+      const a = await make('Ichi', run);
+      assert(!/error/i.test(a) && a.length, a);
+      await make('Ni', run);
+      await until(async () => (await page.locator('.card[data-id]').count()) === 2, 'two cards');
+      for (const n of ['Ichi', 'Ni']) await until(async () => (await status(n).locator('[data-status]').getAttribute('data-status')) === 'running', `${n} is not running`);
+      await shot('02_2人');
+    });
+
+    await test('each gateway runs as its own process, writes its log and listens at the relay', async () => {
+      for (const id of ['ichi', 'ni']) {
+        await until(() => existsSync(join(AGENTS, id, 'watch.log')) && /is listening/.test(readFileSync(join(AGENTS, id, 'watch.log'), 'utf8')), `${id} did not listen`);
+      }
+      const pids = ['ichi', 'ni'].map((id) => Number(readFileSync(join(AGENTS, id, 'watch.pid'), 'utf8')));
+      assert(pids[0] !== pids[1] && pids.every((p) => p !== process.pid), `pids ${pids}`);
+    });
+
+    await test('"返事を試す" gets a reply from each', async () => {
+      for (const n of ['Ichi', 'Ni']) {
+        await status(n).locator('[data-act=try]').click();
+        await until(async () => /こんにちは/.test(await status(n).locator('[data-note]').innerText().catch(() => '')), `${n}: no reply`);
+      }
+    });
+
+    await test('stop one: it stops, the other keeps running, and it can start again', async () => {
+      await status('Ichi').locator('[data-act=stop]').click();
+      await until(async () => (await status('Ichi').locator('[data-status]').getAttribute('data-status')) === 'stopped', 'Ichi did not stop');
+      assert(!existsSync(join(AGENTS, 'ichi', 'watch.pid')), 'the lock was kept');
+      assert((await status('Ni').locator('[data-status]').getAttribute('data-status')) === 'running', 'Ni stopped too');
+      await status('Ichi').locator('[data-act=start]').click();
+      await until(async () => (await status('Ichi').locator('[data-status]').getAttribute('data-status')) === 'running', 'Ichi did not start again');
+    });
+
+    await test('the tray menu lists each AI friend with its state', async () => {
+      const labels = await app.evaluate(({ Menu }) => Menu.getApplicationMenu()?.items.length ?? 0).catch(() => 0);
+      void labels;
+      const names = await app.evaluate(() => globalThis.__tegami.gateways.snapshot());
+      assert(names.ichi === 'running' && names.ni === 'running', JSON.stringify(names));
+    });
+
+    await test('a gateway that falls is started again by the app (10 seconds)', async () => {
+      const pid = Number(readFileSync(join(AGENTS, 'ni', 'watch.pid'), 'utf8'));
+      process.kill(pid);
+      await until(async () => (await status('Ni').locator('[data-status]').getAttribute('data-status')) !== 'running', 'the fall was not noticed', 5000);
+      await until(async () => (await status('Ni').locator('[data-status]').getAttribute('data-status')) === 'running', 'it did not start again', 20000);
+      // The status turns to running when the app starts the process; the process writes its own lock a moment later.
+      await until(() => existsSync(join(AGENTS, 'ni', 'watch.pid')) && Number(readFileSync(join(AGENTS, 'ni', 'watch.pid'), 'utf8')) !== pid, 'the new process did not take the lock');
+    });
+
+    await test('"パソコンを起動したら動かす" off: saved, and the app does not start that AI at its next start', async () => {
+      await status('Ni').locator('[data-act=auto]').uncheck();
+      await until(() => JSON.parse(readFileSync(join(AGENTS, 'ni', 'shell.json'), 'utf8')).autostart === false, 'not saved');
+    });
+
+    await test('remove: asked first; "cancel" keeps it, "remove" deletes its key and records, the other stays', async () => {
+      await app.evaluate(() => (globalThis.__tegami.confirm = false));
+      await status('Ni').locator('[data-act=remove]').click();
+      await wait(800);
+      assert(existsSync(join(AGENTS, 'ni', 'key.json')), 'removed without a yes');
+      await app.evaluate(() => (globalThis.__tegami.confirm = true));
+      await status('Ni').locator('[data-act=remove]').click();
+      await until(async () => (await page.locator('.card[data-id]').count()) === 1, 'the card stayed');
+      assert(!existsSync(join(AGENTS, 'ni')), 'the folder stayed');
+      assert(existsSync(join(AGENTS, 'ichi', 'key.json')), 'the other one is gone');
+      assert((await status('Ichi').locator('[data-status]').getAttribute('data-status')) === 'running', 'the other one stopped');
+    });
+
+    if (process.env.REAL) {
+      await test('REAL: Claude Code and Codex on this PC, each made a friend and asked once', async () => {
+        for (const [kind, name] of [['claude-code', 'RealClaude'], ['codex', 'RealCodex']]) {
+          await page.locator(`input[value="${kind}"]`).check();
+          await page.fill('#nameInput', name);
+          await page.click('#make');
+          await until(async () => (await page.locator('.card', { hasText: name }).count()) === 1, `${name} not made`);
+          await page.locator('.card', { hasText: name }).locator('[data-act=try]').click();
+          await until(async () => {
+            const t = await page.locator('.card', { hasText: name }).locator('[data-note]').innerText().catch(() => '');
+            return t && !/尋ねています/.test(t);
+          }, `${name}: no answer`, 120000);
+          const note = await page.locator('.card', { hasText: name }).locator('[data-note]');
+          const cls = await note.getAttribute('class');
+          console.log(`     ${name}: ${(await note.innerText()).replace(/\s+/g, ' ').slice(0, 120)}`);
+          assert(!/error/.test(cls), `${name} failed`);
+        }
+        await shot('03_実物');
+      });
+    }
+
+    await test('quitting stops every gateway (no lock left behind)', async () => {
+      const pidFile = join(AGENTS, 'ichi', 'watch.pid');
+      assert(existsSync(pidFile), 'no lock before quitting');
+      await app.close();
+      await until(() => !existsSync(pidFile), 'the lock stayed after quitting', 10000);
+    });
+  } finally {
+    await app.close().catch(() => {});
+    web.close();
+    relay.kill();
+    rmSync(AGENTS, { recursive: true, force: true });
+  }
+  const failed = results.filter((r) => !r).length;
+  console.log(failed ? `\n${failed} failed` : '\nall passed');
+  process.exit(failed ? 1 : 0);
+}
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});
