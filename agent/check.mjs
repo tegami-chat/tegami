@@ -17,7 +17,6 @@ export const CHECK_TIMEOUT = 90_000;
 /** How much of the conversation the check reads (the latest part). */
 export const CONTEXT_MAX = 6_000;
 
-// No double quotes: it goes inside "..." on the command line (backends.mjs claudeLine).
 export const CHECK_SYSTEM = [
   'You are the Tegami AI check, a safety reviewer inside the Tegami messaging app.',
   'An AI is about to send a message that its owner will not look at before it goes out.',

@@ -77,9 +77,9 @@ export const AI_CHAIN_MAX = 20;
 
 /**
  * What the owner chose for this AI friend (settings.json; `tegami-agent setting`).
- *   tools: Claude Code may use its tools and MCP servers in everyday replies (off by default).
- *   remember: the AI keeps the conversation (Claude Code's session, history.json for APIs).
- *   keepDays: days messages.json and history.json keep a message, and a Claude Code conversation lasts.
+ *   tools: everyday replies use the command backend's tool-open line (runWithTools; Claude Code opens its tools and MCP servers). Off by default.
+ *   remember: the AI keeps the conversation (history.json, for every backend).
+ *   keepDays: days messages.json and history.json keep a message.
  *   dailyReplies: messages a day this AI sends to one person or group (at least 1: never unlimited).
  *   mcpContacts / mcpPeerAis / mcpGroups: what the MCP server shows besides trusted people.
  *   modelCheck: AIの検査, stage 2 (check.mjs): before a message goes out that the owner will not
@@ -310,10 +310,12 @@ export class Agent {
     // can lack `replied` (it stayed at its default) and must still read as an empty list.
     this.state = { lastRead: 0, replied: [], ...this.vault.read('state.json', {}) };
     this.stateBase = snapshot(this.state);
-    // The one Claude Code session an older version kept for everyone mixed all the chats: dropped, not carried over.
-    if (this.state.claudeSession != null || this.state.claudeSessionAt != null) {
+    // Claude Code sessions (one for everyone, then one per person) are not used any more: the ids are dropped.
+    // (Set to null, not deleted: saveState writes what changed, and a deleted key would come back from disk.)
+    if (this.state.claudeSession != null || this.state.claudeSessionAt != null || this.state.claudeSessions != null) {
       this.state.claudeSession = null;
       this.state.claudeSessionAt = null;
+      this.state.claudeSessions = null;
       this.saveState();
     }
     // Messages from strangers: counted (who and when), never kept with their words, never on disk.
@@ -443,10 +445,9 @@ export class Agent {
   }
 
   /** Where this AI friend keeps what it writes down, for the line the watcher shows at start. */
-  recordsLine(backend) {
+  recordsLine() {
     const s = this.settings;
     const parts = [`${this.dir} (messages.json and history.json keep ${s.keepDays} days; strangers' messages are not kept; ${this.vault.describe()})`];
-    if (backend === 'claude-code' && s.remember) parts.push(`Claude Code keeps the conversation in ${join(homedir(), '.claude', 'projects')}`);
     if (!s.remember) parts.push('nothing is remembered between messages (remember: off)');
     return `Records: ${parts.join('; ')}`;
   }
