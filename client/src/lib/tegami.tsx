@@ -10,6 +10,7 @@ import { accounts, describeAccount, readyAccounts, removeAccountHere } from './a
 import { FEEDBACK_NAME, FEEDBACK_PUBKEY } from './feedback';
 import { AI_DRAFT_ASK_KIND, AI_DRAFT_KIND, draftAsk, parseDraft, wrapExpiring } from './ai-draft';
 import { pairWrap } from './ai-pair';
+import { AI_ALIVE_ASK_KIND, AI_ALIVE_KIND, ALIVE_ASK_TTL, asked as aliveAsked, askFailed as aliveAskFailed, mayAsk as aliveMayAsk, takeAlive, takeMessageFrom, takeStop } from './ai-alive';
 import { rumorIdMatches } from './rumor-id';
 import { OWNER_CARD_KIND, OWNER_CARD_RENEW, aiSelfOf, ownerCardTemplate, ownerOfMessage, type AiSelf, type OwnerMark } from './ai-owner';
 import { aiReadable, chatNoAi, keptFromAi, myNoAi, nothingToRead, profileNoAi, saveMyNoAi, withNoAi, type NothingToRead } from './ai-optout';
@@ -411,6 +412,8 @@ type TegamiState = {
   setMyAi: (pubkey: string, on: boolean) => void;
   /** すべてオフにする: every AI switch off, other AIs' permissions taken back, and my AIs told to stop. */
   stopAi: () => Promise<void>;
+  /** Asks each of my AIs whether it is running now (lib/ai-alive.ts); an AI asked within a minute is left alone. */
+  askAlive: () => boolean;
   /** When my other device last let AIs do more; 0 once I have seen it. */
   aiWidenedAt: number;
   seenAiWidened: () => void;
@@ -1024,6 +1027,12 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
             aiRumorRef.current(rumor);
             return;
           }
+          if (rumor.kind === AI_ALIVE_KIND) {
+            // Only my own AI says whether it runs; never a person, never shown as a message.
+            if (contactsRef.current.some((c) => c.pubkey === rumor.pubkey && isMyAi(c))) takeAlive(rumor.pubkey, rumor.content);
+            return;
+          }
+          if (rumor.kind === AI_ALIVE_ASK_KIND) return;
           if (rumor.kind === AI_DRAFT_KIND) {
             // Only from an AI friend; the chat screen matches it to the ask it made.
             if (!contactsRef.current.some((c) => c.pubkey === rumor.pubkey && isMyAi(c))) return;
@@ -1178,6 +1187,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
             }
           }
           addMessage(m);
+          // My AI wrote just now: it is running.
+          if (rumor.pubkey !== me && byAi?.pubkey === rumor.pubkey && contactsRef.current.some((c) => c.pubkey === rumor.pubkey && isMyAi(c))) takeMessageFrom(rumor.pubkey, rumor.created_at);
         } catch {
           // Not for us or malformed. Ignore.
         }
@@ -2731,6 +2742,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       const at = Math.floor(Date.now() / 1000);
       save(k('ai.stopped'), stop);
       const mine = contactsRef.current.filter(isMyAi);
+      if (stop) for (const c of mine) takeStop(c.pubkey);
       await Promise.all(
         mine.map((c) => {
           const rumor = nip59.createRumor(
@@ -2743,6 +2755,27 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     },
     [secret],
   );
+
+  /**
+   * Asks each of my AIs whether it is running (lib/ai-alive.ts). For the AI only, gone from the
+   * relay in a minute. Nothing for people. False when the connection is not up yet (try again soon).
+   */
+  const askAlive = useCallback(() => {
+    if (!secret || !pool.current) return false;
+    for (const c of contactsRef.current) {
+      if (!isMyAi(c) || blockedRef.current.includes(c.pubkey) || !aliveMayAsk(c.pubkey)) continue;
+      const now = Math.floor(Date.now() / 1000);
+      const rumor = nip59.createRumor(
+        { kind: AI_ALIVE_ASK_KIND, content: JSON.stringify({ v: 1, n: Math.random() }), tags: [['p', c.pubkey]], created_at: now },
+        secret,
+      );
+      aliveAsked(c.pubkey);
+      void publishOne(pool.current, RELAYS, wrapExpiring(rumor, secret, c.pubkey, now, ALIVE_ASK_TTL), authRef.current ?? undefined).then((ok) => {
+        if (!ok) aliveAskFailed(c.pubkey);
+      });
+    }
+    return true;
+  }, [secret]);
 
   /**
    * すべてオフにする: every "AI の使用" switch off, every permission to talk to another person's
@@ -3195,6 +3228,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     revokePeerAi,
     setMyAi,
     stopAi,
+    askAlive,
     aiWidenedAt,
     seenAiWidened,
     recordCall,

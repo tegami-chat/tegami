@@ -103,7 +103,7 @@ const runFlags = {
 };
 for (const [k, v] of Object.entries(runFlags)) if (v !== undefined) agent.settings[k] = v;
 const gw = createGateway(agent);
-const { log, runningPid, takeLock, responder, checker, onPair } = gw;
+const { log, runningPid, takeLock, tellAlive, responder, checker, onPair } = gw;
 const keepLockFile = gw.keepLockFile;
 const cmd = argv.shift();
 
@@ -167,7 +167,7 @@ const commands = {
     const logTo = flag('log');
     // Run by the desktop app as its own process: it asks this process to leave by a message, so the lock file is let go.
     process.parentPort?.on('message', (e) => {
-      if (e.data?.type === 'stop') process.exit(0);
+      if (e.data?.type === 'stop') void tellAlive(false).then(() => process.exit(0), () => process.exit(0));
     });
     const r = await gw.watch({ command: typeof command === 'string' ? command : undefined, logTo: typeof logTo === 'string' ? logTo : undefined });
     if (!r.ok) process.exit(r.code);
@@ -271,14 +271,18 @@ const commands = {
     }
     for (const [k, v] of Object.entries(loadSettings(agent.dir))) console.log(`${k}: ${v}`);
   },
-  stop() {
+  async stop() {
     // The same as the app's stop: no replies, nothing sent, until resume.
     agent.setStopped(true, Math.floor(Date.now() / 1000), 'this computer');
     console.log(`${agent.profile.name} is stopped: no replies and nothing sent until: tegami-agent resume`);
+    // The owner's app shows this AI as offline right away (best effort).
+    await tellAlive(false);
   },
-  resume() {
+  async resume() {
     agent.setStopped(false, Math.floor(Date.now() / 1000), 'this computer');
     console.log(`${agent.profile.name} may reply and send again.`);
+    // Only a running watcher is online again.
+    if (runningPid()) await tellAlive(true);
   },
   async try() {
     // Asks the AI one question with the current backend, to check that it answers.

@@ -20,7 +20,7 @@ class Gateways extends EventEmitter {
    * on('spawn' | 'exit'), postMessage and kill. env: () -> the environment for a start (read each
    * time, so a PATH changed since is picked up). logFor: id -> the log file of that AI friend.
    */
-  constructor({ script, fork, env = () => process.env, logFor, delay = 10_000, quick = 60_000, limit = 3, grace = 3_000 }) {
+  constructor({ script, fork, env = () => process.env, logFor, delay = 10_000, quick = 60_000, limit = 3, grace = 6_000 }) {
     super();
     this.script = script;
     this.fork = fork;

@@ -6,6 +6,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, u
 import { FlatList, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 
 import { AiBadge, NoAiBadge } from '@/components/ai-badge';
+import { AiOnline, useAiAliveWatch } from '@/components/ai-online';
 import { Avatar } from '@/components/avatar';
 import { BackButton } from '@/components/back-button';
 import { ChatInfo } from '@/components/chat-info';
@@ -199,6 +200,7 @@ export default function Chat() {
   const group = !!peer && isGroup(peer);
   const isBlocked = !!peer && !group && blocked.includes(peer);
   const contact = contacts.find((x) => x.pubkey === peer);
+  useAiAliveWatch(!!contact && isMyAi(contact));
   const groupInfo = group ? groups.find((g) => g.id === peer) : undefined;
   // Taken out of a Tegami group by someone: the chat stays, but nothing can be sent.
   const notMember = !!groupInfo?.left;
@@ -965,6 +967,18 @@ ${text}` : text));
             ? {
                 headerShown: true,
                 title,
+                ...(peer && contact && isMyAi(contact)
+                  ? {
+                      headerTitle: () => (
+                        <View style={s.headerTitleBox}>
+                          <Text style={[s.headerTitle, s.headerTitleText]} numberOfLines={1}>
+                            {title}
+                          </Text>
+                          <AiOnline pubkey={peer} testID="ai-online-header" />
+                        </View>
+                      ),
+                    }
+                  : {}),
                 headerRight: peer
                   ? () => (
                       <Pressable
@@ -985,9 +999,12 @@ ${text}` : text));
         <View style={[s.header, wide && s.headerWide, { paddingTop: insets.top, minHeight: (wide ? 60 : 48) + insets.top }]}>
           {!wide && <BackButton onPress={() => (router.canGoBack() ? router.back() : router.replace('/' as Href))} />}
           {wide && peer && <Avatar name={group ? '◎' : (contact ? displayName(contact) : title)} file={group ? groupInfo?.avatar : contact?.avatar} size={36} />}
-          <Text style={[s.headerTitle, wide && s.headerTitleWide]} numberOfLines={1} testID="chat-title">
-            {title}
-          </Text>
+          <View style={s.headerTitleBox}>
+            <Text style={[s.headerTitle, wide && s.headerTitleWide, s.headerTitleText]} numberOfLines={1} testID="chat-title">
+              {title}
+            </Text>
+            {peer && contact && isMyAi(contact) ? <AiOnline pubkey={peer} testID="ai-online-header" /> : null}
+          </View>
           {peer && (
             <View style={s.headerActions}>
               {canCall && (
@@ -2146,6 +2163,8 @@ const styles = (c: Palette) =>
       justifyContent: 'center',
       flexShrink: 0,
     },
+    headerTitleBox: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 8 },
+    headerTitleText: { flex: 0, flexGrow: 0, flexShrink: 1, flexBasis: 'auto' },
     headerTitle: {
       flex: 1,
       minWidth: 0,
