@@ -6,6 +6,7 @@ import { AccountList, accountName, goToAccount } from '@/components/account-list
 import { GateInfo } from '@/components/gate-info';
 import { ThemeSwitch } from '@/components/theme-switch';
 import { Palette, usePalette } from '@/constants/theme';
+import { aiFeaturesShown } from '@/lib/features';
 import { useWide } from '@/lib/layout';
 import { accounts, accountWithKey, adding, cancelAdd, readyAccounts } from '@/lib/accounts';
 import { useInsets } from '@/lib/insets';
@@ -341,10 +342,12 @@ function Hero() {
         トークは
         <Text style={s.green}>あなたのもの。</Text>
       </Text>
-      <Text style={[h1, s.h1Second]} role="heading" aria-level={1}>
-        AIの
-        <Text style={s.green}>持ち込み自由。</Text>
-      </Text>
+      {aiFeaturesShown && (
+        <Text style={[h1, s.h1Second]} role="heading" aria-level={1}>
+          AIの
+          <Text style={s.green}>持ち込み自由。</Text>
+        </Text>
+      )}
     </View>
   );
 }
