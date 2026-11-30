@@ -1,0 +1,152 @@
+// The iPhone version of the settings parts (the browser and Android use settings-ui.tsx, with the
+// same props). A page is the system's inset grouped list, the one the Settings app uses: a SwiftUI
+// Form hosted in the screen, a Section for each block, and the system's own Toggle, Picker, Button
+// and Label for the rows. https://docs.expo.dev/versions/v57.0.0/sdk/ui/swift-ui/form/
+import { Button, Form, HStack, Host, Image, Label, Picker, RNHostView, Section, Spacer, Text, Toggle } from '@expo/ui/swift-ui';
+import { accessibilityIdentifier, accessibilityLabel, buttonStyle, disabled, foregroundStyle, labelsHidden, lineLimit, pickerStyle, tag } from '@expo/ui/swift-ui/modifiers';
+import { type ReactElement, type ReactNode } from 'react';
+import { View } from 'react-native';
+
+import { footerLines, settingsStyles, type ActionRowProps, type InlineActionProps, type LinkRowProps, type PersonRowProps, type PickerRowProps, type SectionProps, type SwitchRowProps, type ThemeRowProps, type ValueRowProps } from '@/components/settings-shared';
+import { setMode, useMode, usePalette, type Mode } from '@/constants/theme';
+import { tapSelect } from '@/lib/haptics';
+
+export { settingsStyles };
+
+const secondary = foregroundStyle({ type: 'hierarchical', style: 'secondary' });
+const tertiary = foregroundStyle({ type: 'hierarchical', style: 'tertiary' });
+
+/**
+ * The page every settings screen sits in. The Form scrolls itself (it is the screen's scroll
+ * view, so there is no ScrollView around it).
+ */
+export function SettingsPage({ children, after }: { children: ReactNode; after?: ReactNode }) {
+  const c = usePalette();
+  const mode = useMode();
+  return (
+    <View style={{ flex: 1, backgroundColor: c.background }}>
+      <Host style={{ flex: 1 }} colorScheme={mode}>
+        <Form>{children}</Form>
+      </Host>
+      {after}
+    </View>
+  );
+}
+
+/** One section of the list: a heading above it, the rows, and the notes under it. */
+export function SettingsSection({ title, footer, children }: SectionProps) {
+  const lines = footerLines(footer);
+  return (
+    <Section title={title} footer={lines.length ? <Text modifiers={[secondary]}>{lines.join('\n')}</Text> : undefined}>
+      {children}
+    </Section>
+  );
+}
+
+/** A line of plain text in a section. */
+export function TextRow({ children }: { children: string }) {
+  return <Text>{children}</Text>;
+}
+
+/** Something of our own in a section (a QR card, a text field): a React Native view inside the list. */
+export function CustomRow({ children }: { children: ReactElement }) {
+  return <RNHostView matchContents={{ vertical: true }}>{children}</RNHostView>;
+}
+
+function RowLabel({ label, symbol }: { label: string; symbol?: LinkRowProps['symbol'] }) {
+  return symbol ? <Label title={label} systemImage={symbol} /> : <Text>{label}</Text>;
+}
+
+/** A row that opens another screen: its name, what it is set to now, and the system's chevron. */
+export function LinkRow({ label, value, onPress, testID, symbol }: LinkRowProps) {
+  return (
+    <Button onPress={onPress} modifiers={[buttonStyle('plain'), accessibilityLabel(label), ...(testID ? [accessibilityIdentifier(testID)] : [])]}>
+      <HStack spacing={8}>
+        <RowLabel label={label} symbol={symbol} />
+        <Spacer />
+        {value ? <Text modifiers={[secondary, lineLimit(1)]}>{value}</Text> : <></>}
+        <Image systemName="chevron.right" size={13} modifiers={[tertiary]} />
+      </HStack>
+    </Button>
+  );
+}
+
+/** A row with an on and off switch: the system's Toggle. */
+export function SwitchRow({ label, value, onChange, disabled: off, symbol }: SwitchRowProps) {
+  return (
+    <Toggle
+      label={label}
+      systemImage={symbol}
+      isOn={value}
+      onIsOnChange={(on) => {
+        tapSelect();
+        onChange(on);
+      }}
+      modifiers={[disabled(!!off), accessibilityLabel(label)]}
+    />
+  );
+}
+
+/** A row that does something right away: a button row, red when it destroys something. */
+export function ActionRow({ label, onPress, danger, disabled: off }: ActionRowProps) {
+  return <Button label={label} role={danger ? 'destructive' : undefined} onPress={onPress} modifiers={[disabled(!!off)]} />;
+}
+
+/** A row that only shows a value (no screen behind it). */
+export function ValueRow({ label, value, symbol }: ValueRowProps) {
+  return (
+    <HStack spacing={8}>
+      <RowLabel label={label} symbol={symbol} />
+      <Spacer />
+      <Text modifiers={[secondary]}>{value}</Text>
+    </HStack>
+  );
+}
+
+/** A row with a name and one button at its end (unblock, switch off). */
+export function PersonRow({ label, actionLabel, onAction, testID, actionAriaLabel }: PersonRowProps) {
+  return (
+    <HStack spacing={8} modifiers={testID ? [accessibilityIdentifier(testID)] : []}>
+      <Text modifiers={[lineLimit(1)]}>{label}</Text>
+      <Spacer />
+      <Button label={actionLabel} onPress={onAction} modifiers={[buttonStyle('borderless'), ...(actionAriaLabel ? [accessibilityLabel(actionAriaLabel)] : [])]} />
+    </HStack>
+  );
+}
+
+const MODES: [Mode, string][] = [
+  ['light', 'ライト'],
+  ['dark', 'ダーク'],
+];
+
+/** The light or dark choice: a menu row, like Settings' own appearance choice. */
+export function ThemeRow({ symbol }: ThemeRowProps) {
+  const mode = useMode();
+  return (
+    <Picker label="画面の色" systemImage={symbol} selection={mode} onSelectionChange={(m: Mode) => setMode(m)} modifiers={[pickerStyle('menu')]}>
+      {MODES.map(([m, label]) => (
+        <Text key={m} modifiers={[tag(m)]}>
+          {label}
+        </Text>
+      ))}
+    </Picker>
+  );
+}
+
+/** One choice out of a few: the system's menu picker (the section's heading names it). */
+export function PickerRow({ label, options, value, onChange, testID }: PickerRowProps) {
+  return (
+    <Picker label={label} selection={value} onSelectionChange={(v: string) => onChange(v)} modifiers={[pickerStyle('menu'), labelsHidden(), accessibilityLabel(label), accessibilityIdentifier(testID)]}>
+      {options.map((o) => (
+        <Text key={o.value} modifiers={[tag(o.value)]}>
+          {o.label}
+        </Text>
+      ))}
+    </Picker>
+  );
+}
+
+/** A button row of the list. */
+export function InlineAction({ label, onPress, danger, disabled: off, testID }: InlineActionProps) {
+  return <Button label={label} role={danger ? 'destructive' : undefined} onPress={onPress} modifiers={[disabled(!!off), ...(testID ? [accessibilityIdentifier(testID)] : [])]} />;
+}

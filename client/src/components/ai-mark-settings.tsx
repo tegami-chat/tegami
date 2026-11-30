@@ -1,7 +1,10 @@
 // 「AIマーク」: whether the friend's screen shows the AI mark on what my AI wrote in my
 // name (lib/ai-mark.ts). All AIs on the AI page; one AI or one friend on its own page.
 
-import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
+
+import { ChoiceSegments } from '@/components/choice-segments';
+import { SystemSwitch } from '@/components/system-switch';
 
 import { Palette, usePalette } from '@/constants/theme';
 import { aiMarkWanted, choiceOf, setAiMarkAll, setAiMarkChoice, useAiMark, type AiMarkChoice } from '@/lib/ai-mark';
@@ -25,11 +28,7 @@ export function AiMarkAll() {
     <View style={s.card}>
       <View style={s.row}>
         <Text style={s.label}>{label}</Text>
-        <Switch
-          style={{ alignSelf: 'center' }}
-          trackColor={{ false: c.line, true: c.accent }}
-          thumbColor="#ffffff"
-          {...({ activeThumbColor: '#ffffff', activeTrackColor: c.accent } as object)}
+        <SystemSwitch
           value={m.all}
           onValueChange={setAiMarkAll}
           aria-label={label}
@@ -55,22 +54,12 @@ export function AiMarkChoose({ layer, id }: { layer: 'ai' | 'friend'; id: string
   })();
   return (
     <View style={s.card}>
-      <View style={s.terms} role="radiogroup" aria-label="AIマーク">
-        {CHOICES.map((o) => {
-          const picked = o.value === choice;
-          return (
-            <Pressable
-              key={o.value}
-              role="radio"
-              aria-checked={picked}
-              aria-label={`AIマーク：${o.label}`}
-              onPress={() => setAiMarkChoice(layer, id, o.value)}
-              style={[s.term, picked && s.termPicked]}>
-              <Text style={[s.termText, picked && s.termTextPicked]}>{o.label}</Text>
-            </Pressable>
-          );
-        })}
-      </View>
+      <ChoiceSegments
+        ariaLabel="AIマーク"
+        value={choice}
+        onChange={(v) => setAiMarkChoice(layer, id, v)}
+        options={CHOICES.map((o) => ({ value: o.value, label: o.label, ariaLabel: `AIマーク：${o.label}` }))}
+      />
       {choice === 'follow' && (
         <Text style={s.now} testID="ai-mark-now">
           {now}
@@ -85,10 +74,5 @@ const styles = (c: Palette) =>
     card: { backgroundColor: c.surface, borderRadius: 12, borderWidth: 1, borderColor: c.line, paddingHorizontal: 14, overflow: 'hidden' },
     row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, minHeight: 52 },
     label: { flex: 1, fontSize: 16, color: c.text, paddingVertical: 8 },
-    terms: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingVertical: 12 },
-    term: { minHeight: 40, paddingHorizontal: 12, borderRadius: 20, borderWidth: 1, borderColor: c.line, alignItems: 'center', justifyContent: 'center' },
-    termPicked: { backgroundColor: c.accent, borderColor: c.accent },
-    termText: { fontSize: 13, color: c.text },
-    termTextPicked: { color: '#ffffff', fontWeight: '600' },
     now: { fontSize: 13, color: c.muted, paddingBottom: 12 },
   });

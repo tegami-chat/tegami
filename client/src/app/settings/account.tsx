@@ -5,8 +5,8 @@ import { Image, Modal, Platform, Pressable, Share, StyleSheet, Text, View } from
 
 import { AccountList } from '@/components/account-list';
 import { CodeScreen } from '@/components/code-screen';
-import { Dialog } from '@/components/dialog';
-import { ActionRow, Group, LinkRow, SettingsPage, settingsStyles } from '@/components/settings-ui';
+import { Dialog, DialogLayer } from '@/components/dialog';
+import { ActionRow, CustomRow, LinkRow, SettingsPage, SettingsSection, TextRow, settingsStyles } from '@/components/settings-ui';
 import { Palette, usePalette } from '@/constants/theme';
 import { shortId, useTegami } from '@/lib/tegami';
 
@@ -172,9 +172,10 @@ export default function AccountSettings() {
 
   const dialogs = (
     <>
-    <Modal visible={!!logoutCode} animationType="slide" onRequestClose={() => {}}>
+    <Modal visible={!!logoutCode} animationType="slide" presentationStyle={Platform.OS === 'ios' ? 'pageSheet' : 'fullScreen'} onRequestClose={() => {}}>
       {logoutCode && (
         <CodeScreen
+          inSheet={Platform.OS === 'ios'}
           code={logoutCode}
           onKept={() => {
             setLogoutCode(null);
@@ -183,7 +184,7 @@ export default function AccountSettings() {
         />
       )}
     </Modal>
-    <Modal transparent visible={!!confirm} onRequestClose={() => setConfirm(null)}>
+    <DialogLayer visible={!!confirm} onRequestClose={() => setConfirm(null)}>
       {confirm === 'logout' && (
         <Dialog
           title="ログアウトしますか？"
@@ -225,80 +226,88 @@ export default function AccountSettings() {
           ]}
         />
       )}
-    </Modal>
+    </DialogLayer>
     </>
   );
 
+  // The iPhone's list draws the card itself: our own cards inside it have no border of their own.
+  const flat = Platform.OS === 'ios' ? s.flat : undefined;
+  const failed = (what: string) => `${what}できませんでした。通信を確認して、もう一度試してください。`;
+
   return (
     <SettingsPage after={dialogs}>
-      <Text style={s.heading}>この端末のアカウント</Text>
-      <AccountList />
+      <SettingsSection title="この端末のアカウント">
+        <CustomRow>
+          <AccountList flat={Platform.OS === 'ios'} />
+        </CustomRow>
+      </SettingsSection>
 
-      <Text style={s.heading}>アカウントの守り方</Text>
-      <Text style={s.value}>{protectedByPasskey ? 'パスキーで守っています' : (Platform.OS === 'web' ? '秘密鍵はこのブラウザの中だけに保存しています' : '秘密鍵はこの端末の中だけに保存しています')}</Text>
+      <SettingsSection title="アカウントの守り方">
+        <TextRow>{protectedByPasskey ? 'パスキーで守っています' : (Platform.OS === 'web' ? '秘密鍵はこのブラウザの中だけに保存しています' : '秘密鍵はこの端末の中だけに保存しています')}</TextRow>
+      </SettingsSection>
 
-      <Text style={s.heading}>ほかの端末</Text>
-      {transfer ? (
-        <View style={[s.card, s.transfer]}>
-          <Image source={{ uri: transfer.qr }} style={s.qr} accessibilityLabel="ほかの端末で読み取るQRコード" />
-          <Text style={s.linkText} selectable>
-            {transfer.link}
-          </Text>
-          <Pressable style={s.inlineBtn} onPress={shareLink} role="button">
-            <Text style={s.action}>{copied ? 'コピーしました' : 'リンクをコピー'}</Text>
-          </Pressable>
-          <Text style={s.warn}>{until}まで有効です。このリンクを開いた人は、あなたのアカウントを使えます。自分の端末だけで開いてください。</Text>
-        </View>
-      ) : (
-        <Group>
+      <SettingsSection title="ほかの端末" footer={transferFailed && 'リンクを作れませんでした。通信を確認して、もう一度試してください。'}>
+        {transfer ? (
+          <CustomRow>
+            <View style={[s.card, s.transfer, flat]}>
+              <Image source={{ uri: transfer.qr }} style={s.qr} accessibilityLabel="ほかの端末で読み取るQRコード" />
+              <Text style={s.linkText} selectable>
+                {transfer.link}
+              </Text>
+              <Pressable style={s.inlineBtn} onPress={shareLink} role="button">
+                <Text style={s.action}>{copied ? 'コピーしました' : 'リンクをコピー'}</Text>
+              </Pressable>
+              <Text style={s.warn}>{until}まで有効です。このリンクを開いた人は、あなたのアカウントを使えます。自分の端末だけで開いてください。</Text>
+            </View>
+          </CustomRow>
+        ) : (
           <ActionRow label="ほかの端末でも使う" onPress={makeLink} />
-        </Group>
-      )}
-      {transferFailed && <Text style={s.note}>リンクを作れませんでした。通信を確認して、もう一度試してください。</Text>}
+        )}
+      </SettingsSection>
 
-      <Text style={s.heading}>アカウントの復旧</Text>
-      {newCode ? (
-        <View style={[s.card, s.transfer]}>
-          <Text style={s.code} selectable testID="recovery-code">
-            {newCode}
-          </Text>
-          <Pressable style={s.inlineBtn} onPress={copyCode} role="button">
-            <Text style={s.action}>{codeCopied ? 'コピーしました' : 'コードをコピー'}</Text>
-          </Pressable>
-          <Text style={s.warn}>このコードを見られるのは今だけです。パスワード管理アプリか紙に保管してください。</Text>
-          <Text style={s.warn}>このコードは誰にも見せないでください。なくすと、Tegamiでもアカウントを戻せません。</Text>
-          <Pressable style={s.inlineBtn} onPress={() => setNewCode(null)} role="button">
-            <Text style={s.action}>保管しました</Text>
-          </Pressable>
-        </View>
-      ) : recoveryOn ? (
-        <>
-          <Text style={s.value}>端末をすべて失っても、復旧コードで戻せます</Text>
-          <Group>
-            <ActionRow label="コードを更新" onPress={makeCode} disabled={recoveryBusy} />
-            <ActionRow label="復旧コードを削除" onPress={stopRecovery} disabled={recoveryBusy} />
-          </Group>
-          <Text style={s.note}>更新すると、前のコードは使えなくなります。</Text>
-        </>
-      ) : (
-        <Group>
+      <SettingsSection
+        title="アカウントの復旧"
+        footer={[
+          !newCode && recoveryOn && '更新すると、前のコードは使えなくなります。',
+          recoveryBehind && !newCode && '友だちや設定の最新の変更を、まだ復旧用に保存できていません。通信を確認してください。',
+          recoveryFailed === 'make' && '復旧コードを作れませんでした。通信を確認して、もう一度試してください。',
+          recoveryFailed === 'off' && '復旧コードを削除できませんでした。通信を確認して、もう一度試してください。',
+        ]}>
+        {newCode ? (
+          <CustomRow>
+            <View style={[s.card, s.transfer, flat]}>
+              <Text style={s.code} selectable testID="recovery-code">
+                {newCode}
+              </Text>
+              <Pressable style={s.inlineBtn} onPress={copyCode} role="button">
+                <Text style={s.action}>{codeCopied ? 'コピーしました' : 'コードをコピー'}</Text>
+              </Pressable>
+              <Text style={s.warn}>このコードを見られるのは今だけです。パスワード管理アプリか紙に保管してください。</Text>
+              <Text style={s.warn}>このコードは誰にも見せないでください。なくすと、Tegamiでもアカウントを戻せません。</Text>
+              <Pressable style={s.inlineBtn} onPress={() => setNewCode(null)} role="button">
+                <Text style={s.action}>保管しました</Text>
+              </Pressable>
+            </View>
+          </CustomRow>
+        ) : recoveryOn ? (
+          [
+            <TextRow key="on">端末をすべて失っても、復旧コードで戻せます</TextRow>,
+            <ActionRow key="renew" label="コードを更新" onPress={makeCode} disabled={recoveryBusy} />,
+            <ActionRow key="off" label="復旧コードを削除" onPress={stopRecovery} disabled={recoveryBusy} />,
+          ]
+        ) : (
           <ActionRow label="復旧コードを作る" onPress={makeCode} disabled={recoveryBusy} />
-        </Group>
-      )}
-      {recoveryBehind && !newCode && <Text style={s.note}>友だちや設定の最新の変更を、まだ復旧用に保存できていません。通信を確認してください。</Text>}
-      {recoveryFailed === 'make' && <Text style={s.note}>復旧コードを作れませんでした。通信を確認して、もう一度試してください。</Text>}
-      {recoveryFailed === 'off' && <Text style={s.note}>復旧コードを削除できませんでした。通信を確認して、もう一度試してください。</Text>}
+        )}
+      </SettingsSection>
 
-      <Group>
+      <SettingsSection>
         <LinkRow label="秘密鍵を書き出す" onPress={() => router.push('/settings/export-key')} />
-      </Group>
+      </SettingsSection>
 
-      <Text style={s.heading}>アカウントの削除</Text>
-      <Group>
+      <SettingsSection title="アカウントの削除" footer={deleteFailed && failed('アカウントを削除')}>
         <ActionRow label="ログアウト" danger onPress={startLogout} disabled={deleting || logoutBusy} />
         <ActionRow label={deleting ? '削除しています' : 'アカウントを削除'} danger onPress={() => setConfirm('everywhere')} disabled={deleting} />
-      </Group>
-      {deleteFailed && <Text style={s.note}>アカウントを削除できませんでした。通信を確認して、もう一度試してください。</Text>}
+      </SettingsSection>
     </SettingsPage>
   );
 }
@@ -306,6 +315,7 @@ export default function AccountSettings() {
 const styles = (c: Palette) =>
   StyleSheet.create({
     transfer: { alignItems: 'center', gap: 12 },
+    flat: { backgroundColor: 'transparent', borderWidth: 0, paddingHorizontal: 0 },
     qr: { width: 220, height: 220, borderRadius: 8, backgroundColor: '#fff' },
     linkText: { fontSize: 12, color: c.muted, textAlign: 'center' },
     code: { fontSize: 20, color: c.text, fontWeight: '600', letterSpacing: 1, textAlign: 'center', fontFamily: 'monospace' },

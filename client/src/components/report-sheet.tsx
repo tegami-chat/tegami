@@ -1,18 +1,14 @@
 import { useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { BackButton } from '@/components/back-button';
+import { attachNote, REPORT_REASONS, type ReportSheetProps } from '@/components/report-shared';
+import { SystemSwitch } from '@/components/system-switch';
 import { Palette, usePalette } from '@/constants/theme';
 import { useInsets } from '@/lib/insets';
 import { reportMessagesFor, useTegami, type ReportReason } from '@/lib/tegami';
 
-export const REPORT_REASONS: [ReportReason, string][] = [
-  ['spam', '迷惑なメッセージ'],
-  ['scam', '詐欺'],
-  ['impersonation', 'なりすまし'],
-  ['harassment', '嫌がらせ'],
-  ['other', 'その他'],
-];
+export { REPORT_REASONS };
 
 /** Full-screen sheet for reporting a person or a specific message. */
 export function ReportSheet({
@@ -20,12 +16,7 @@ export function ReportSheet({
   messageId,
   onClose,
   onRequestBlock,
-}: {
-  peer: string;
-  messageId?: string;
-  onClose: () => void;
-  onRequestBlock: () => void;
-}) {
+}: ReportSheetProps) {
   const c = usePalette();
   const s = styles(c);
   const insets = useInsets();
@@ -102,22 +93,10 @@ export function ReportSheet({
             <View style={s.attachCard}>
               <View style={s.attachRow}>
                 <Text style={s.attachLabel}>メッセージを添える</Text>
-                <Switch
-                  style={{ alignSelf: 'center' }}
-                  trackColor={{ false: c.line, true: c.accent }}
-                  thumbColor="#ffffff"
-                  {...({ activeThumbColor: '#ffffff', activeTrackColor: c.accent } as object)}
-                  value={attach}
-                  onValueChange={setAttach}
-                  aria-label="メッセージを添える"
-                />
+                <SystemSwitch value={attach} onValueChange={setAttach} aria-label="メッセージを添える" />
               </View>
               <Text style={s.attachSub}>
-                {`${attach ? '' : 'オンにすると、'}${
-                  messageId
-                    ? `選んだメッセージと前後のメッセージ（${attachedCount}件）を送ります`
-                    : `直近のメッセージ（${attachedCount}件）を送ります`
-                }`}
+                {attachNote(attach, messageId, attachedCount)}
               </Text>
             </View>
 

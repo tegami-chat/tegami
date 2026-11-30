@@ -1,5 +1,5 @@
-import { useEffect } from 'react';
-import { Alert, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useEffect, type ReactNode } from 'react';
+import { Alert, Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { Palette, usePalette } from '@/constants/theme';
 
@@ -21,7 +21,21 @@ export function Dialog(props: {
   return Platform.OS === 'web' ? <DialogCard {...props} /> : <SystemAlert {...props} />;
 }
 
-const CANCEL = ['キャンセル', 'やめる', '閉じる'];
+/**
+ * Where a Dialog goes. The browser draws the card in a transparent Modal over the screen. The
+ * phone apps open the system's alert themselves, so no Modal shell is wanted there (an empty
+ * transparent one would sit between the screen and the alert).
+ */
+export function DialogLayer({ visible, onRequestClose, children }: { visible: boolean; onRequestClose: () => void; children: ReactNode }) {
+  if (Platform.OS !== 'web') return visible ? <>{children}</> : null;
+  return (
+    <Modal transparent visible={visible} onRequestClose={onRequestClose}>
+      {children}
+    </Modal>
+  );
+}
+
+const CANCEL =['キャンセル', 'やめる', '閉じる'];
 
 /** The system's alert: opened once when this appears, and nothing is drawn here. */
 function SystemAlert({ title, text, buttons, onClose }: { title?: string; text?: string; buttons: DialogButton[]; onClose?: () => void }) {

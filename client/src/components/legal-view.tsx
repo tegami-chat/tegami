@@ -2,7 +2,8 @@
 // scripts/build-legal.mjs makes from the website's text, so the app and tegami.chat say the same.
 import { Linking, StyleSheet, Text, View } from 'react-native';
 
-import { SettingsPage } from '@/components/settings-ui';
+// A page of reading, not a list of settings: the plain scrolling page, on the iPhone too.
+import { SettingsPage } from '@/components/settings-cards';
 import { Palette, usePalette } from '@/constants/theme';
 import legal from '@/content/legal.json';
 

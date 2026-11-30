@@ -1,9 +1,9 @@
 import { router } from 'expo-router';
 import { useState } from 'react';
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { Badge } from '@/components/chat-row';
-import { Dialog } from '@/components/dialog';
+import { Dialog, DialogLayer } from '@/components/dialog';
 import { Palette, usePalette } from '@/constants/theme';
 import { addAccount, readyAccounts, switchAccount, useAccounts, useNewMarks, type AccountEntry } from '@/lib/accounts';
 import { shortId, useTegami } from '@/lib/tegami';
@@ -36,7 +36,7 @@ export function startAddingAccount() {
  * The accounts on this device: tap one to switch to it, or add one. With more than one, each
  * can be removed from this device (it stays on the others and on the relay).
  */
-export function AccountList({ add = true }: { add?: boolean }) {
+export function AccountList({ add = true, flat = false }: { add?: boolean; flat?: boolean }) {
   const c = usePalette();
   const s = styles(c);
   const index = useAccounts();
@@ -47,7 +47,7 @@ export function AccountList({ add = true }: { add?: boolean }) {
   // Not on the lock screen (add is false there): removing is for an open app.
   const canRemove = add && list.length > 1;
   return (
-    <View style={s.card}>
+    <View style={[s.card, flat && s.flat]}>
       {list.map((a, i) => {
         const current = a.id === index.current;
         // Known only through notifications: an account without them never shows it.
@@ -74,7 +74,7 @@ export function AccountList({ add = true }: { add?: boolean }) {
           </View>
         );
       })}
-      <Modal transparent visible={!!removing} onRequestClose={() => setRemoving(null)}>
+      <DialogLayer visible={!!removing} onRequestClose={() => setRemoving(null)}>
         {removing && (
           <Dialog
             title={`${accountName(removing)}をこの端末から削除しますか？`}
@@ -95,7 +95,7 @@ export function AccountList({ add = true }: { add?: boolean }) {
             ]}
           />
         )}
-      </Modal>
+      </DialogLayer>
       {add && (
         <Pressable style={[s.addRow, list.length > 0 && s.line]} onPress={startAddingAccount} role="button">
           <Text style={s.add}>アカウントを追加</Text>
@@ -113,6 +113,8 @@ const styles = (c: Palette) =>
     rowWrap: { flexDirection: 'row', alignItems: 'center' },
     remove: { minWidth: 44, minHeight: 44, paddingHorizontal: 14, alignItems: 'center', justifyContent: 'center' },
     removeText: { fontSize: 15, color: c.danger, fontWeight: '600' },
+    // Inside the iPhone's settings list, which draws the card itself.
+    flat: { backgroundColor: 'transparent', borderWidth: 0 },
     line: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: c.line },
     name: { flex: 1, fontSize: 16, color: c.text },
     current: { fontSize: 13, color: c.muted },

@@ -1,7 +1,9 @@
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { router } from 'expo-router';
 import { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+
+import { SystemSwitch } from '@/components/system-switch';
 
 import { Palette, usePalette } from '@/constants/theme';
 import { displayName, useTegami } from '@/lib/tegami';
@@ -38,11 +40,7 @@ export default function NewGroup() {
       />
       <View style={[s.list, s.row, s.switchRow]}>
         <Text style={s.name}>管理者だけがメンバーを変更できる</Text>
-        <Switch
-          style={{ alignSelf: 'center' }}
-          trackColor={{ false: c.line, true: c.accent }}
-          thumbColor="#ffffff"
-          {...({ activeThumbColor: '#ffffff', activeTrackColor: c.accent } as object)}
+        <SystemSwitch
           value={admin}
           onValueChange={setAdmin}
           aria-label="管理者だけがメンバーを変更できる"

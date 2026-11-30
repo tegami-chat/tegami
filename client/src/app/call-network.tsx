@@ -1,6 +1,8 @@
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+
+import { SystemSwitch } from '@/components/system-switch';
 
 import { Palette, usePalette } from '@/constants/theme';
 import { isTurnUrl, setOwnTurn, setRelayOnly, tryTurn, useCallNetwork, type OwnTurn } from '@/lib/call-network';
@@ -50,11 +52,7 @@ export default function CallNetworkScreen() {
     <ScrollView style={s.fill} contentContainerStyle={s.body} keyboardShouldPersistTaps="handled">
       <View style={[s.card, s.rowPlain]}>
         <Text style={s.label}>通話を常に中継する</Text>
-        <Switch
-          style={{ alignSelf: 'center' }}
-          trackColor={{ false: c.line, true: c.accent }}
-          thumbColor="#ffffff"
-          {...({ activeThumbColor: '#ffffff', activeTrackColor: c.accent } as object)}
+        <SystemSwitch
           value={n.relayOnly}
           onValueChange={setRelayOnly}
           aria-label="通話を常に中継する"

@@ -3,7 +3,9 @@ import { router } from 'expo-router';
 import jsQR from 'jsqr';
 import makeQr from 'qrcode-generator';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Image, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+
+import { SystemSwitch } from '@/components/system-switch';
 
 import { ModelTag } from '@/components/ai-switches';
 import { Avatar } from '@/components/avatar';
@@ -390,11 +392,7 @@ export default function Add() {
                 <Text style={s.mineLabel}>自分のAIとして追加</Text>
                 <Text style={s.model}>自分のパソコンに出たQRコードのときだけオン</Text>
               </View>
-              <Switch
-                style={{ alignSelf: 'center' }}
-                trackColor={{ false: c.line, true: c.accent }}
-                thumbColor="#ffffff"
-                {...({ activeThumbColor: '#ffffff', activeTrackColor: c.accent } as object)}
+              <SystemSwitch
                 value={asMine}
                 onValueChange={setAsMine}
                 aria-label="自分のAIとして追加"

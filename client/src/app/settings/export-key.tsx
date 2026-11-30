@@ -1,9 +1,9 @@
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { Pressable, Share, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Platform, Pressable, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { Dialog } from '@/components/dialog';
-import { SettingsPage, settingsStyles } from '@/components/settings-ui';
+import { CustomRow, InlineAction, SettingsPage, SettingsSection, TextRow, settingsStyles } from '@/components/settings-ui';
 import { Palette, usePalette } from '@/constants/theme';
 import { KeyExportError, MIN_PASSWORD } from '@/lib/key-export';
 import { useTegami } from '@/lib/tegami';
@@ -72,75 +72,92 @@ export default function ExportKey() {
     failed: '書き出せませんでした。もう一度試してください。',
   };
 
+  const onPhone = Platform.OS === 'ios';
+  const inputStyle = [s.input, onPhone && s.inputInList];
+
   if (!canExportKey) {
     return (
       <SettingsPage>
-        <Text style={s.value}>このアカウントはパスキーを設定していないため、このブラウザでは書き出せません。</Text>
+        <SettingsSection>
+          <TextRow>このアカウントはパスキーを設定していないため、このブラウザでは書き出せません。</TextRow>
+        </SettingsSection>
       </SettingsPage>
     );
   }
 
+  const dialog = asking ? (
+    <Dialog
+      title="秘密鍵を書き出しますか？"
+      text={
+        '書き出した文字列とパスワードの両方を知った人は、あなたになりすましてメッセージを送れます。これまでのトークも読めます。\n\n' +
+        '秘密鍵は後から変えられません。他人に知られた時は、新しいアカウントを作り直すしかありません。\n\n' +
+        'ほかのNostrのアプリのプロフィールは、誰でも見られます。そこに本名を書くと、このアカウントがあなたのものだと分かります。'
+      }
+      stacked
+      onClose={() => setAsking(false)}
+      buttons={[
+        { label: '理解して書き出す', variant: 'danger', onPress: () => { setAsking(false); void run(); } },
+        { label: 'やめる', onPress: () => setAsking(false) },
+      ]}
+    />
+  ) : null;
+
   return (
-    <SettingsPage>
-      <Text style={s.value}>ほかのNostrのアプリでこのアカウントを使う時に書き出します。ここで決めるパスワードで秘密鍵を暗号化し、NIP-49の形（ncryptsec）の文字列にします。</Text>
+    <SettingsPage after={dialog}>
+      <SettingsSection>
+        <TextRow>ほかのNostrのアプリでこのアカウントを使う時に書き出します。ここで決めるパスワードで秘密鍵を暗号化し、NIP-49の形（ncryptsec）の文字列にします。</TextRow>
+      </SettingsSection>
       {result ? (
-        <View style={[s.card, s.result]}>
-          <Text style={s.code} selectable testID="exported-key">
-            {result}
-          </Text>
-          <Text style={s.note}>書き出した文字列とパスワードは、別々の場所に保管してください。</Text>
-          <Pressable style={s.inlineBtn} onPress={copy} role="button">
-            <Text style={s.action}>{copied ? 'コピーしました' : 'コピー'}</Text>
-          </Pressable>
-          <Pressable style={s.inlineBtn} onPress={clear} role="button">
-            <Text style={s.action}>閉じる</Text>
-          </Pressable>
-        </View>
+        <SettingsSection>
+          <CustomRow>
+            <View style={[s.card, s.result, onPhone && s.inList]}>
+              <Text style={s.code} selectable testID="exported-key">
+                {result}
+              </Text>
+              <Text style={s.note}>書き出した文字列とパスワードは、別々の場所に保管してください。</Text>
+              <Pressable style={s.inlineBtn} onPress={copy} role="button">
+                <Text style={s.action}>{copied ? 'コピーしました' : 'コピー'}</Text>
+              </Pressable>
+              <Pressable style={s.inlineBtn} onPress={clear} role="button">
+                <Text style={s.action}>閉じる</Text>
+              </Pressable>
+            </View>
+          </CustomRow>
+        </SettingsSection>
       ) : (
         <>
-          <Text style={s.heading}>書き出しに使うパスワード（12文字以上）</Text>
-          <TextInput
-            style={s.input}
-            value={password}
-            onChangeText={setPassword}
-            secureTextEntry
-            autoCapitalize="none"
-            autoCorrect={false}
-            editable={!busy}
-            testID="export-password"
-          />
-          <Text style={s.heading}>同じパスワードをもう一度</Text>
-          <TextInput
-            style={s.input}
-            value={again}
-            onChangeText={setAgain}
-            secureTextEntry
-            autoCapitalize="none"
-            autoCorrect={false}
-            editable={!busy}
-            testID="export-password-again"
-          />
-          <Pressable style={[s.inlineBtn, busy && s.busy]} onPress={ask} disabled={busy} role="button" testID="export-run">
-            <Text style={s.action}>{busy ? '書き出しています' : '書き出す'}</Text>
-          </Pressable>
-          {failed && <Text style={s.note}>{message[failed]}</Text>}
+          <SettingsSection title="書き出しに使うパスワード（12文字以上）">
+            <CustomRow>
+              <TextInput
+                style={inputStyle}
+                value={password}
+                onChangeText={setPassword}
+                secureTextEntry
+                autoCapitalize="none"
+                autoCorrect={false}
+                editable={!busy}
+                testID="export-password"
+              />
+            </CustomRow>
+          </SettingsSection>
+          <SettingsSection title="同じパスワードをもう一度">
+            <CustomRow>
+              <TextInput
+                style={inputStyle}
+                value={again}
+                onChangeText={setAgain}
+                secureTextEntry
+                autoCapitalize="none"
+                autoCorrect={false}
+                editable={!busy}
+                testID="export-password-again"
+              />
+            </CustomRow>
+          </SettingsSection>
+          <SettingsSection footer={failed && message[failed]}>
+            <InlineAction label={busy ? '書き出しています' : '書き出す'} onPress={ask} disabled={busy} testID="export-run" />
+          </SettingsSection>
         </>
-      )}
-      {asking && (
-        <Dialog
-          title="秘密鍵を書き出しますか？"
-          text={
-            '書き出した文字列とパスワードの両方を知った人は、あなたになりすましてメッセージを送れます。これまでのトークも読めます。\n\n' +
-            '秘密鍵は後から変えられません。他人に知られた時は、新しいアカウントを作り直すしかありません。\n\n' +
-            'ほかのNostrのアプリのプロフィールは、誰でも見られます。そこに本名を書くと、このアカウントがあなたのものだと分かります。'
-          }
-          stacked
-          onClose={() => setAsking(false)}
-          buttons={[
-            { label: '理解して書き出す', variant: 'danger', onPress: () => { setAsking(false); void run(); } },
-            { label: 'やめる', onPress: () => setAsking(false) },
-          ]}
-        />
       )}
     </SettingsPage>
   );
@@ -149,6 +166,9 @@ export default function ExportKey() {
 const styles = (c: Palette) =>
   StyleSheet.create({
     result: { alignItems: 'center', gap: 12 },
+    // Inside the iPhone's settings list, which draws the row itself.
+    inList: { backgroundColor: 'transparent', borderWidth: 0, paddingHorizontal: 0 },
+    inputInList: { backgroundColor: 'transparent', borderWidth: 0, paddingHorizontal: 0 },
     // The NIP-49 text is one long word: let it break anywhere so it stays inside the card.
     code: { fontSize: 13, color: c.text, textAlign: 'left', fontFamily: 'monospace', alignSelf: 'stretch', ...({ wordBreak: 'break-all' } as object) },
     input: {

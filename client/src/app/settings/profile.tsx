@@ -1,9 +1,9 @@
 import * as ImagePicker from 'expo-image-picker';
 import { useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { Avatar } from '@/components/avatar';
-import { SettingsPage, settingsStyles } from '@/components/settings-ui';
+import { CustomRow, InlineAction, SettingsPage, SettingsSection, settingsStyles } from '@/components/settings-ui';
 import { Palette, usePalette } from '@/constants/theme';
 import { pickedBlob } from '@/lib/picked';
 import { useTegami } from '@/lib/tegami';
@@ -40,30 +40,49 @@ export default function ProfileSettings() {
     }
   }
 
+  const onPhone = Platform.OS === 'ios';
   return (
     <SettingsPage>
-      <Text style={s.heading}>自分の名前</Text>
-      <TextInput
-        style={s.input}
-        value={myName}
-        onChangeText={setMyName}
-        placeholder="相手に表示される名前"
-        placeholderTextColor={c.muted}
-      />
-      <Text style={s.heading}>アイコン</Text>
-      <View style={[s.card, s.row]}>
-        <Avatar name={myName} file={myAvatar} size={64} />
-        <View style={s.avatarActions}>
-          <Pressable style={s.avatarBtn} onPress={pickAvatar} disabled={avatarBusy} role="button">
-            <Text style={s.action}>アイコンを変更</Text>
-          </Pressable>
-          {myAvatar && (
-            <Pressable style={[s.avatarBtn, s.avatarBtnDanger]} onPress={removeAvatar} disabled={avatarBusy} role="button">
-              <Text style={s.dangerAction}>アイコンを削除</Text>
-            </Pressable>
-          )}
-        </View>
-      </View>
+      <SettingsSection title="自分の名前">
+        <CustomRow>
+          <TextInput
+            style={[s.input, onPhone && s.inputInList]}
+            value={myName}
+            onChangeText={setMyName}
+            placeholder="相手に表示される名前"
+            placeholderTextColor={c.muted}
+          />
+        </CustomRow>
+      </SettingsSection>
+      <SettingsSection title="アイコン">
+        {onPhone ? (
+          [
+            <CustomRow key="avatar">
+              <View style={s.avatarCenter}>
+                <Avatar name={myName} file={myAvatar} size={64} />
+              </View>
+            </CustomRow>,
+            <InlineAction key="change" label="アイコンを変更" onPress={pickAvatar} disabled={avatarBusy} />,
+            myAvatar ? <InlineAction key="remove" label="アイコンを削除" danger onPress={removeAvatar} disabled={avatarBusy} /> : null,
+          ]
+        ) : (
+          <CustomRow>
+            <View style={[s.card, s.row]}>
+              <Avatar name={myName} file={myAvatar} size={64} />
+              <View style={s.avatarActions}>
+                <Pressable style={s.avatarBtn} onPress={pickAvatar} disabled={avatarBusy} role="button">
+                  <Text style={s.action}>アイコンを変更</Text>
+                </Pressable>
+                {myAvatar && (
+                  <Pressable style={[s.avatarBtn, s.avatarBtnDanger]} onPress={removeAvatar} disabled={avatarBusy} role="button">
+                    <Text style={s.dangerAction}>アイコンを削除</Text>
+                  </Pressable>
+                )}
+              </View>
+            </View>
+          </CustomRow>
+        )}
+      </SettingsSection>
     </SettingsPage>
   );
 }
@@ -71,6 +90,7 @@ export default function ProfileSettings() {
 const styles = (c: Palette) =>
   StyleSheet.create({
     avatarActions: { flex: 1, flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+    avatarCenter: { alignItems: 'center', paddingVertical: 4 },
     avatarBtn: {
       minHeight: 44,
       minWidth: 44,
@@ -94,4 +114,6 @@ const styles = (c: Palette) =>
       fontSize: 16,
       color: c.text,
     },
+    // Inside the iPhone's settings list, which draws the row itself.
+    inputInList: { backgroundColor: 'transparent', borderWidth: 0, paddingHorizontal: 0 },
   });

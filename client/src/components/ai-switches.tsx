@@ -1,8 +1,11 @@
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useState } from 'react';
-import { Modal, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { Dialog } from '@/components/dialog';
+import { ChoiceSegments } from '@/components/choice-segments';
+import { SystemSwitch } from '@/components/system-switch';
+
+import { Dialog, DialogLayer } from '@/components/dialog';
 import { Palette, usePalette } from '@/constants/theme';
 import { liveOwner } from '@/lib/ai-owner';
 import { personName, type Contact } from '@/lib/tegami';
@@ -142,12 +145,7 @@ export function AiSwitches({ scope, blocked, name }: { scope: Scope; blocked?: (
                 <Text style={[s.label, off && s.off]}>{AI_ACTION_LABEL[a]}</Text>
                 {why ? <Text style={s.why}>{why}</Text> : null}
               </View>
-              <Switch
-                trackColor={{ false: c.line, true: c.accent }}
-                thumbColor="#ffffff"
-                {...({ activeThumbColor: '#ffffff', activeTrackColor: c.accent } as object)}
-                // RN's iOS Switch sets alignSelf: 'flex-start' itself, which beats the row's alignItems: 'center'.
-                style={{ alignSelf: 'center' }}
+              <SystemSwitch
                 value={on}
                 disabled={off}
                 onValueChange={(v) => turn(a, v)}
@@ -155,28 +153,21 @@ export function AiSwitches({ scope, blocked, name }: { scope: Scope; blocked?: (
               />
             </View>
             {on && (
-              <View style={s.terms} role="radiogroup" aria-label={`「${AI_ACTION_LABEL[a]}」を許可する期間`}>
-                {terms.map((t) => {
-                  const picked = t === term;
-                  const label = picked && t === 'hour' && raw && typeof raw === 'object' ? `${hhmm(raw.until)}まで` : TERM_LABEL[t];
-                  return (
-                    <Pressable
-                      key={t}
-                      role="radio"
-                      aria-checked={picked}
-                      aria-label={`${AI_ACTION_LABEL[a]}：${TERM_LABEL[t]}`}
-                      onPress={() => setAiSwitch(scope, a, valueOf(t))}
-                      style={[s.term, picked && s.termPicked]}>
-                      <Text style={[s.termText, picked && s.termTextPicked]}>{label}</Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
+              <ChoiceSegments
+                ariaLabel={`「${AI_ACTION_LABEL[a]}」を許可する期間`}
+                value={term}
+                onChange={(t) => setAiSwitch(scope, a, valueOf(t))}
+                options={terms.map((t) => ({
+                  value: t,
+                  label: t === term && t === 'hour' && raw && typeof raw === 'object' ? `${hhmm(raw.until)}まで` : TERM_LABEL[t],
+                  ariaLabel: `${AI_ACTION_LABEL[a]}：${TERM_LABEL[t]}`,
+                }))}
+              />
             )}
           </View>
         );
       })}
-      <Modal transparent visible={confirmAutosend} onRequestClose={() => setConfirmAutosend(false)}>
+      <DialogLayer visible={confirmAutosend} onRequestClose={() => setConfirmAutosend(false)}>
         <Dialog
           title="「確認なしで送る」をオンにしますか？"
           text={`AIが確認の画面を出さずに、あなたの名前で${name ? `${name}に` : ''}メッセージを送れるようになります。ただし、写真や動画、ファイル、音声、リンクを含むメッセージや、お金の話に見えるメッセージは、オンにしても送る前に確認の画面が出ます。`}
@@ -194,7 +185,7 @@ export function AiSwitches({ scope, blocked, name }: { scope: Scope; blocked?: (
             { label: 'キャンセル', onPress: () => setConfirmAutosend(false) },
           ]}
         />
-      </Modal>
+      </DialogLayer>
     </View>
     </View>
   );
@@ -212,9 +203,4 @@ const styles = (c: Palette) =>
     label: { fontSize: 16, color: c.text },
     why: { fontSize: 12, color: c.muted, marginTop: 2 },
     off: { color: c.muted },
-    terms: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingBottom: 12 },
-    term: { minHeight: 40, paddingHorizontal: 12, borderRadius: 20, borderWidth: 1, borderColor: c.line, alignItems: 'center', justifyContent: 'center' },
-    termPicked: { backgroundColor: c.accent, borderColor: c.accent },
-    termText: { fontSize: 13, color: c.text },
-    termTextPicked: { color: '#ffffff', fontWeight: '600' },
   });

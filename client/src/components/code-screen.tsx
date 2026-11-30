@@ -7,8 +7,9 @@ import { useInsets } from '@/lib/insets';
 /**
  * A recovery code, full screen, until the person says they kept it. The account's first code (right after
  * 「アカウントを作成」) and the code shown before a logout that cannot log back in with a passkey.
+ * `inSheet`: it sits in an iPhone page sheet, which has no status bar above it.
  */
-export function CodeScreen({ code, onKept }: { code: string; onKept: () => void }) {
+export function CodeScreen({ code, onKept, inSheet = false }: { code: string; onKept: () => void; inSheet?: boolean }) {
   const c = usePalette();
   const s = styles(c);
   const insets = useInsets();
@@ -24,7 +25,7 @@ export function CodeScreen({ code, onKept }: { code: string; onKept: () => void 
   }
 
   return (
-    <View style={[s.page, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
+    <View style={[s.page, { paddingTop: inSheet ? 0 : insets.top, paddingBottom: insets.bottom }]}>
       <ScrollView contentContainerStyle={s.body}>
         <Text style={s.code} selectable testID="recovery-code">
           {code}
