@@ -145,5 +145,54 @@ check('deleting again is 404', (await call('DELETE', id, { sk: alice })).status 
 for (const x of more) await call('DELETE', x, { sk: alice });
 check('ids that are not 64 hex characters are not backups', !(await (await fetch(`${HTTP}/backup/xyz`)).text()).startsWith('{'));
 
+// Wrapped recovery codes: /wrap/<id>, signed by the backup's signing key, tied to a backup of that key.
+{
+  const wcall = async (method, wid, { sk, body = '', headers = {} } = {}) => {
+    const url = `${HTTP}/wrap/${wid}`;
+    const h = { 'Content-Type': 'application/json', 'X-Test-Ip': '10.7.9.1', ...headers };
+    if (sk) h.Authorization = await nip98(sk, method, url, body);
+    return fetch(url, { method, headers: h, body: method === 'GET' ? undefined : body });
+  };
+  const wblob = JSON.stringify({ v: 1, iv: 'aaaa', ct: 'w'.repeat(100) });
+  const owner = generateSecretKey();
+  const stranger = generateSecretKey();
+  const bid = newId();
+  const wid = newId();
+  check('a wrap cannot be stored before its backup exists (409)', (await wcall('PUT', wid, { sk: owner, body: wblob })).status === 409);
+  check('the backup is stored', (await call('PUT', bid, { sk: owner, body: blob, headers: { 'X-Test-Ip': '10.7.9.1' } })).status === 204);
+  check('GET of an unknown wrap is 404', (await wcall('GET', newId())).status === 404);
+  check('a wrap PUT without a signature is refused', (await wcall('PUT', wid, { body: wblob })).status === 401);
+  check('the backup key stores a wrap', (await wcall('PUT', wid, { sk: owner, body: wblob })).status === 204);
+  const wgot = await wcall('GET', wid);
+  check('anyone with the id gets the wrap back, without logging in', wgot.status === 200 && (await wgot.text()) === wblob);
+  check('the backup key overwrites it', (await wcall('PUT', wid, { sk: owner, body: wblob.replace('aaaa', 'bbbb') })).status === 204);
+  check('a key without a backup cannot write a wrap (409)', (await wcall('PUT', newId(), { sk: stranger, body: wblob })).status === 409);
+  check('a wrap over 4 KB is refused', (await wcall('PUT', newId(), { sk: owner, body: 'x'.repeat(4 * 1024 + 1) })).status === 413);
+  check('another key cannot delete it', (await wcall('DELETE', wid, { sk: stranger })).status === 403);
+  // A second backup signer may take over a slot (the id comes from a passkey output only its holder can make).
+  const second = generateSecretKey();
+  const bid2 = newId();
+  check('a second backup is stored', (await call('PUT', bid2, { sk: second, body: blob, headers: { 'X-Test-Ip': '10.7.9.1' } })).status === 204);
+  check('a signer with its own backup takes over the slot', (await wcall('PUT', wid, { sk: second, body: wblob.replace('aaaa', 'cccc') })).status === 204);
+  check('…and the old signer can no longer delete it', (await wcall('DELETE', wid, { sk: owner })).status === 403);
+  check('…the new content is returned', (await (await wcall('GET', wid)).text()).includes('cccc'));
+  // At most 10 wraps per key.
+  const ids = Array.from({ length: 10 }, newId);
+  let okCount = 0;
+  for (const i of ids) if ((await wcall('PUT', i, { sk: owner, body: wblob })).status === 204) okCount++;
+  check('ten wraps are stored for one key', okCount === 10);
+  check('an eleventh wrap is refused (429)', (await wcall('PUT', newId(), { sk: owner, body: wblob })).status === 429);
+  check('overwriting an existing wrap still works at the limit', (await wcall('PUT', ids[0], { sk: owner, body: wblob })).status === 204);
+  check('the owner deletes one wrap', (await wcall('DELETE', ids[9], { sk: owner })).status === 204);
+  check('deleting the backup deletes the key\'s wraps', await (async () => {
+    const r = await call('DELETE', bid, { sk: owner });
+    const gone = (await wcall('GET', ids[0])).status === 404;
+    return r.status === 204 && gone;
+  })());
+  check('…but the other key\'s wrap stays', (await wcall('GET', wid)).status === 200);
+  await call('DELETE', bid2, { sk: second });
+  check('deleting the second backup deletes its wrap', (await wcall('GET', wid)).status === 404);
+}
+
 console.log(failures ? `${failures} failed` : 'all passed');
 process.exit(failures ? 1 : 0);

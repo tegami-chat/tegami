@@ -36,6 +36,11 @@
 // until the person deletes it (no 30-day limit). It cannot read the backup or find one
 // without the code.
 //
+// Wrapped recovery codes: PUT /wrap/<id> stores the recovery code encrypted with a key that only a
+// passkey can make; GET /wrap/<id> returns it to anyone with the id (the id also comes from the passkey);
+// DELETE removes it. Writing and deleting need a NIP-98 signature by the backup's signing key, and a
+// wrap is accepted only while a backup signed by that key exists. Deleting the backup deletes its wraps.
+//
 // Registration (members.ts): only registered keys may write or upload (and make a new recovery backup). POST /register
 // (NIP-98) registers a key with an invite code or a Cloudflare Turnstile token, or just
 // reports its state, and returns its own invite code when it may invite. Envelopes from keys
@@ -183,6 +188,11 @@ const MAX_BACKUP_BYTES = 64 * 1024;
 // code, so a key never needs more than one; this stops one key from filling many ids.
 const MAX_BACKUPS_PER_KEY = 1;
 const BACKUP_PATH = /^\/backup\/([0-9a-f]{64})$/;
+// Wrapped recovery codes: the recovery code encrypted on the device with a key from a passkey, so the passkey
+// can log in again. One per passkey, each tied to the backup's signing key, at most this many per key.
+const WRAP_PATH = /^\/wrap\/([0-9a-f]{64})$/;
+const MAX_WRAPS_PER_KEY = 10;
+const MAX_WRAP_BYTES = 4 * 1024;
 // Stamps: kept until the person removes them (not deleted after 30 days like photos).
 const STAMP_PATH = /^\/stamp\/([0-9a-f]{64})$/;
 const MAX_STAMP_BYTES = 512 * 1024;
@@ -384,6 +394,8 @@ const INFO = {
     push: 'For notifications: a device push address and the key it belongs to, until turned off. In memory only: when a key that the person has not written to today last rang them, so a stranger cannot keep a phone ringing.',
     backups:
       'Recovery backups: an id derived from the recovery code, the ciphertext, a signing key also derived from the code (not the account key), when it was first and last uploaded. Kept until the person deletes it. A new backup also carries a second signature by the account key, checked when it is made and not kept.',
+    wraps:
+      'Wrapped recovery codes: an id derived from a passkey, the recovery code encrypted with a key only that passkey can make (the relay cannot read it), the same signing key as the backup it belongs to, and when it was last uploaded. At most 10 per backup. Deleted together with the backup.',
     limits:
       'In memory only, for at most a day: how many bytes of envelopes each key and each invite tree saved today, how many new backups each invite tree made and how many new keys joined it today, how many times each network address (and its /48 and /32 block for IPv6) asked for something, how many envelopes each key and address read, and which keys the person wrote to today.',
     turn: 'Nothing. Short-lived call relay (TURN) credentials are made per request and not kept.',
@@ -421,7 +433,7 @@ export default {
       headers.set('X-Tegami-IP', clientIp(req, env));
       return env.RELAY.get(env.RELAY.idFromName('main')).fetch(new Request(req, { headers }));
     }
-    if (BACKUP_PATH.test(url.pathname) && ['GET', 'PUT', 'DELETE'].includes(req.method)) {
+    if ((BACKUP_PATH.test(url.pathname) || WRAP_PATH.test(url.pathname)) && ['GET', 'PUT', 'DELETE'].includes(req.method)) {
       const headers = new Headers(req.headers);
       headers.set('X-Tegami-IP', clientIp(req, env));
       return env.RELAY.get(env.RELAY.idFromName('main')).fetch(new Request(req, { headers }));
@@ -554,6 +566,9 @@ export class Relay extends DurableObject<Env> {
     } catch {
       /* already there */
     }
+    // Wrapped recovery codes (encrypted on the device with a passkey key). Not touched by the 30-day clean-up.
+    this.sql.exec('CREATE TABLE IF NOT EXISTS wraps (id TEXT PRIMARY KEY, pubkey TEXT, data TEXT, updated_at INTEGER)');
+    this.sql.exec('CREATE INDEX IF NOT EXISTS wraps_pubkey ON wraps (pubkey)');
     // Stamps (encrypted on the device): which key keeps which stamp, so a key's stamps can be
     // counted and the file deleted when nobody keeps it. Not touched by the 30-day clean-up.
     this.sql.exec('CREATE TABLE IF NOT EXISTS stamps (sha TEXT, pubkey TEXT, size INTEGER, created_at INTEGER, PRIMARY KEY (sha, pubkey))');
@@ -607,6 +622,8 @@ export class Relay extends DurableObject<Env> {
     if (path === '/account') return this.accountRoute(req, ip);
     const backup = path.match(BACKUP_PATH);
     if (backup) return this.backupRoute(req, ip, backup[1]);
+    const wrap = path.match(WRAP_PATH);
+    if (wrap) return this.wrapRoute(req, ip, wrap[1]);
     if (path === '/crash') return this.crash(req, ip);
     if (path === '/stats') {
       return Response.json(
@@ -1045,6 +1062,8 @@ export class Relay extends DurableObject<Env> {
     if (req.method === 'DELETE') {
       if (!owner) return fail(404, 'not found');
       this.sql.exec('DELETE FROM backups WHERE id = ?', id);
+      // The wraps hold this backup's recovery code: without the backup they open nothing.
+      this.sql.exec('DELETE FROM wraps WHERE pubkey = ?', pubkey);
       return new Response(null, { status: 204, headers: CORS });
     }
     if (!body) return fail(400, 'invalid: empty backup');
@@ -1084,6 +1103,53 @@ export class Relay extends DurableObject<Env> {
     );
     return new Response(null, { status: 204, headers: CORS });
   }
+  wrapWriteRate = new IpBuckets(60, 0.1); // per address: 60 at once, then one every 10 seconds
+  wrapReadRate = new IpBuckets(30, 0.2); // per address: 30 at once, then one every 5 seconds
+
+  /** GET returns a wrapped recovery code to anyone with its id; PUT and DELETE need the backup's signing key (NIP-98). */
+  async wrapRoute(req: Request, ip: string, id: string): Promise<Response> {
+    const fail = (status: number, why: string) => new Response(why, { status, headers: CORS });
+    if (req.method === 'GET') {
+      if (!this.wrapReadRate.take(ip)) return fail(429, 'rate-limited');
+      const row = this.sql.exec('SELECT data FROM wraps WHERE id = ?', id).toArray()[0];
+      if (!row) return fail(404, 'not found');
+      return new Response(row.data as string, { headers: { ...CORS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
+    }
+    if (!this.wrapWriteRate.take(ip)) return fail(429, 'rate-limited');
+    if (Number(req.headers.get('Content-Length') ?? 0) > MAX_WRAP_BYTES) return fail(413, 'too large: wraps up to 4 KB');
+    const body = await req.text();
+    if (new TextEncoder().encode(body).length > MAX_WRAP_BYTES) return fail(413, 'too large: wraps up to 4 KB');
+    const local = /^http:\/\/(localhost|127\.0\.0\.1):\d+\/wrap\/([0-9a-f]{64})$/;
+    const signedFor = (u: string) => u === `https://relay.tegami.chat/wrap/${id}` || (this.devLocal && local.exec(u)?.[2] === id);
+    const pubkey = await nip98(req, body, signedFor);
+    if (!pubkey) return fail(401, 'auth-required: sign the request (NIP-98)');
+    const owner = this.sql.exec('SELECT pubkey FROM wraps WHERE id = ?', id).toArray()[0]?.pubkey as string | undefined;
+    if (req.method === 'DELETE') {
+      if (!owner) return fail(404, 'not found');
+      if (owner !== pubkey) return fail(403, 'restricted: this wrap belongs to another key');
+      this.sql.exec('DELETE FROM wraps WHERE id = ?', id);
+      return new Response(null, { status: 204, headers: CORS });
+    }
+    if (!body) return fail(400, 'invalid: empty wrap');
+    // A wrap only makes sense next to a backup signed by the same key.
+    const backed = this.sql.exec('SELECT 1 AS x FROM backups WHERE pubkey = ?', pubkey).toArray().length > 0;
+    if (!backed) return fail(409, 'conflict: no backup for this key');
+    // The id comes from a passkey output only the passkey's holder can compute, so a different backup signer may
+    // take over the slot (the passkey now belongs to a new recovery code). Only deleting is owner-only.
+    if (owner !== pubkey) {
+      const held = this.sql.exec('SELECT COUNT(*) AS n FROM wraps WHERE pubkey = ?', pubkey).one().n as number;
+      if (held >= MAX_WRAPS_PER_KEY) return fail(429, 'rate-limited: too many wraps for this key');
+    }
+    this.sql.exec(
+      'INSERT INTO wraps (id, pubkey, data, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET pubkey = excluded.pubkey, data = excluded.data, updated_at = excluded.updated_at',
+      id,
+      pubkey,
+      body,
+      now(),
+    );
+    return new Response(null, { status: 204, headers: CORS });
+  }
+
   pushRate = new IpBuckets(30, 0.1); // registering: per address, 30 at once, then one every 10 seconds
   lastPush = new Map<string, number>();
 
