@@ -2065,6 +2065,55 @@ async function main() {
       for (const u of [a, a2, b, c]) await u.context.close();
     });
 
+    await test('Recovery code: chats from before the restore come back (a message from the friend and the sender copy of my own)', async () => {
+      const a = await person(browser, 'あすか');
+      const b = await person(browser, 'ばんり');
+      await befriend(b, a);
+      await befriend(a, b);
+      await a.page.getByPlaceholder('メッセージ').fill('Aから前の手紙');
+      await button(a.page, '送る').click();
+      await waitText(a.page, 'Aから前の手紙');
+      await b.page.goto(`${ORIGIN}/chat/${a.hex}`);
+      await waitText(b.page, 'Aから前の手紙');
+      await b.page.getByPlaceholder('メッセージ').fill('Bから前の手紙');
+      await button(b.page, '送る').click();
+      await waitText(b.page, 'Bから前の手紙');
+      await a.page.goto(`${ORIGIN}/chat/${b.hex}`);
+      await waitText(a.page, 'Bから前の手紙');
+
+      await a.page.goto(ORIGIN + '/settings/account');
+      await button(a.page, '復旧コードを作る').click();
+      await waitText(a.page, 'このコードを見られるのは今だけです');
+      const code = (await a.page.getByTestId('recovery-code').innerText()).trim();
+      await button(a.page, '保管しました').click();
+
+      const r = await newUser(browser, { prf: false });
+      await button(r.page, '復旧コードを使う').click();
+      await r.page.getByPlaceholder('復旧コード').fill(code);
+      await button(r.page, '復旧する').click();
+      await waitText(r.page, 'あすかさんのアカウントを受け取りました');
+      await button(r.page, 'この端末で使う').click();
+      await button(r.page, 'パスキーを使わずに始める').click();
+      await waitOpen(r.page);
+      await r.page.goto(`${ORIGIN}/chat/${b.hex}`);
+      await r.page.getByPlaceholder('メッセージ').waitFor();
+      const seen = async (s) => {
+        try {
+          await r.page.waitForFunction((t) => document.body.innerText.includes(t), s, { timeout: 20000 });
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      const fromFriend = await seen('Bから前の手紙');
+      const mine = await seen('Aから前の手紙');
+      const stored = await r.page.evaluate(() => JSON.parse(__tegamiStore.getItem('tegami.messages') || '[]').map((m) => m.text));
+      console.log(`        restored: friend's message ${fromFriend}, own sender copy ${mine}; stored: ${JSON.stringify(stored)}`);
+      assert(fromFriend, `the friend's message did not come back (stored: ${JSON.stringify(stored)})`);
+      assert(mine, `my own sent message (sender copy) did not come back (stored: ${JSON.stringify(stored)})`);
+      for (const u of [a, b, r]) await u.context.close();
+    });
+
     await test('Outbox: written while the relay is down, kept through a reload, delivered exactly once when it is back; 削除する removes one', async () => {
       const a = await person(browser, 'あさ');
       const b = await person(browser, 'ばん');
