@@ -1506,8 +1506,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       save(k('vault'), v);
       setVault(v);
       setSecret(sk);
-      // A passkey made before the account had a name (or chosen at login) gets the name now.
-      void renamePasskey(v.userId, myNameRef.current || moved?.myName || '');
+      // A passkey chosen at login or made for a moved account gets that account's name now. Not myNameRef:
+      // while another account is open here (adding an account), it still holds that other account's name.
+      void renamePasskey(v.userId, moved?.myName ?? '');
     },
     [adopt, forgetRecovery, beginAccount],
   );
