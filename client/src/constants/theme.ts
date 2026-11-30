@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { useColorScheme } from 'react-native';
+import { Appearance, Platform, useColorScheme } from 'react-native';
 
 // Forest green with a Nostr purple accent (decided 2026-11-13, option A). The tones come from
 // Material Color Utilities (Material Design 3, seed #1d6b4b), so text and backgrounds keep
@@ -58,11 +58,21 @@ function readMode(): Mode | null {
 }
 let chosen: Mode | null = readMode();
 
+// iPhone and Android: the system's own parts (the navigation bar's title, the search bar, the tab
+// bar, the settings list, alerts) draw in the system's light or dark, not in Tegami's palette. Tell
+// the system the person's choice, or the device's own setting when there is none, so they match.
+function tellSystem(mode: Mode | null) {
+  if (Platform.OS === 'web') return;
+  Appearance.setColorScheme(mode ?? 'unspecified');
+}
+tellSystem(chosen);
+
 export function setMode(next: Mode) {
   chosen = next;
   try {
     globalThis.localStorage?.setItem(MODE_KEY, next);
   } catch {}
+  tellSystem(next);
   modeListeners.forEach((l) => l());
 }
 

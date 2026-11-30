@@ -25,7 +25,8 @@ export default function TabsLayout() {
           sf={{ default: 'bubble.left.and.bubble.right', selected: 'bubble.left.and.bubble.right.fill' }}
           md="chat_bubble"
         />
-        <NativeTabs.Trigger.Badge hidden={unreadAll === 0}>{unreadAll > 99 ? '99+' : String(unreadAll)}</NativeTabs.Trigger.Badge>
+        {/* No badge at all when nothing is unread: the bar drew "0" for a hidden one. */}
+        {unreadAll > 0 && <NativeTabs.Trigger.Badge>{unreadAll > 99 ? '99+' : String(unreadAll)}</NativeTabs.Trigger.Badge>}
       </NativeTabs.Trigger>
       <NativeTabs.Trigger name="(friends)">
         <NativeTabs.Trigger.Label>友だち</NativeTabs.Trigger.Label>

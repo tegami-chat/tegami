@@ -20,11 +20,13 @@ export function TabStack({ title, alwaysHeader = false }: { title: string; alway
         headerShown: alwaysHeader || !wide,
         title,
         // iPhone: the system's large title that collapses as the list scrolls, and the system's own bar
-        // look (Liquid Glass on iOS 26); a colored bar would replace it. Android keeps the plain bar.
+        // look (Liquid Glass on iOS 26), which shows the screen behind it (Tegami's background on the
+        // lists, the system's grouped background on the settings list); a colored bar would stand
+        // apart from the settings list. Its colors follow the light or dark that theme.ts tells the
+        // system. Android keeps the plain bar.
         ...(Platform.OS === 'ios'
-          ? { headerLargeTitleEnabled: true, headerLargeTitleShadowVisible: false, headerLargeStyle: { backgroundColor: c.background } }
-          : { headerStyle: { backgroundColor: c.background }, headerShadowVisible: false }),
-        headerTintColor: c.text,
+          ? { headerLargeTitleEnabled: true, headerLargeTitleShadowVisible: false }
+          : { headerStyle: { backgroundColor: c.background }, headerShadowVisible: false, headerTintColor: c.text }),
         contentStyle: { backgroundColor: c.background },
       }}
     />
