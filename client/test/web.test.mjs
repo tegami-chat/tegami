@@ -2208,13 +2208,16 @@ async function main() {
       await waitText(a.page, 'Bから前の手紙');
 
       await a.page.goto(ORIGIN + '/settings/account');
-      await button(a.page, '復旧コードを作る').click();
+      // An account may already have a code from the start (then the button says コードを更新).
+      const make = a.page.getByRole('button', { name: /^(復旧コードを作る|コードを更新)$/ });
+      await make.first().waitFor();
+      await make.first().click();
       await waitText(a.page, 'このコードを見られるのは今だけです');
       const code = (await a.page.getByTestId('recovery-code').innerText()).trim();
       await button(a.page, '保管しました').click();
 
       const r = await newUser(browser, { prf: false });
-      await button(r.page, '復旧コードを使う').click();
+      await button(r.page, '復旧コードを入力').click();
       await r.page.getByPlaceholder('復旧コード').fill(code);
       await button(r.page, '復旧する').click();
       await waitText(r.page, 'あすかさんのアカウントを受け取りました');
