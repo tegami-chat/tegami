@@ -1,5 +1,4 @@
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
-import SegmentedControl from '@react-native-segmented-control/segmented-control';
 import { Link, router, usePathname, type Href } from 'expo-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { FlatList, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
@@ -10,10 +9,9 @@ import { useAiAliveWatch } from '@/components/ai-online';
 import { Badge, ChatRow } from '@/components/chat-row';
 import { Dialog } from '@/components/dialog';
 import { MenuSheet } from '@/components/menu-sheet';
-import { Palette, useMode, usePalette } from '@/constants/theme';
+import { Palette, usePalette } from '@/constants/theme';
 import { readyAccounts, useAccounts, useNewMarks } from '@/lib/accounts';
 import { useCall } from '@/lib/calls';
-import { tapSelect } from '@/lib/haptics';
 import { FEEDBACK_NAME, FEEDBACK_PUBKEY, closeFeedback, isFeedback, useFeedbackOpened } from '@/lib/feedback';
 import { aiFeaturesShown } from '@/lib/features';
 import { usePhoneKeySaved } from '@/lib/phone-ai/ask';
@@ -35,18 +33,15 @@ function openPeer(pathname: string): string | undefined {
 }
 
 /**
- * The chats and the friends. On a phone it is the whole first screen, with a switch between the
- * two lists at the top. In the desktop layout it is the list column: the rail switches the list,
+ * The chats and the friends. On a phone each is a tab of its own (the `tab` prop says which). In the desktop layout it is the list column: the rail switches the list,
  * the open chat is marked, Alt+↑ and Alt+↓ move to the chat above or below, and Ctrl+K searches.
  */
-export function ChatList({ wide = false }: { wide?: boolean }) {
+export function ChatList({ wide = false, tab: phoneTab = 'chats' }: { wide?: boolean; tab?: 'chats' | 'friends' }) {
   const c = usePalette();
-  const mode = useMode();
   const s = styles(c);
   const { myName, myAvatar, contacts, groups, messages, unread, blocked, removeContact, deleteChat, block, aiWidenedAt } = useTegami();
   useAiAliveWatch();
   const { startCall } = useCall();
-  const [phoneTab, setTab] = useState<'chats' | 'friends'>('chats');
   const railTab = useListTab();
   const tab = wide ? railTab : phoneTab;
   const pathname = usePathname();
@@ -148,39 +143,11 @@ export function ChatList({ wide = false }: { wide?: boolean }) {
             </Link>
           )}
         </View>
-      ) : Platform.OS !== 'web' ? (
-        // The phone apps: the system's segmented control, with a tap when it moves.
-        <View style={s.segmentRow}>
-          <SegmentedControl
-            values={['トーク', '友だち']}
-            selectedIndex={phoneTab === 'chats' ? 0 : 1}
-            appearance={mode}
-            onChange={(e) => {
-              tapSelect();
-              setTab(e.nativeEvent.selectedSegmentIndex === 0 ? 'chats' : 'friends');
-            }}
-          />
-        </View>
-      ) : (
-      <View style={s.topSwitch}>
-        <Pressable
-          role="button"
-          style={[s.switchButton, tab === 'chats' && s.switchButtonActive]}
-          onPress={() => setTab('chats')}>
-          <Text style={[s.switchText, tab === 'chats' && s.switchTextActive]}>トーク</Text>
-        </Pressable>
-        <Pressable
-          role="button"
-          style={[s.switchButton, tab === 'friends' && s.switchButtonActive]}
-          onPress={() => setTab('friends')}>
-          <Text style={[s.switchText, tab === 'friends' && s.switchTextActive]}>友だち</Text>
-        </Pressable>
-      </View>
-      )}
+      ) : null}
 
       {tab === 'friends' ? (
         <ScrollView style={s.fill} contentContainerStyle={s.friendsList}>
-          <Pressable style={({ hovered }: PressState) => [s.friendRow, hovered && s.hovered]} role="button" onPress={() => router.push('/settings')}>
+          <Pressable style={({ hovered }: PressState) => [s.friendRow, hovered && s.hovered]} role="button" onPress={() => router.navigate('/settings' as Href)}>
             <Avatar name={myName || '自分'} file={myAvatar} size={40} />
             <View style={s.friendBody}>
               <Text style={s.friendName} numberOfLines={1}>
@@ -505,27 +472,6 @@ const styles = (c: Palette) =>
     accountButton: { minHeight: 44, flexShrink: 1, flexDirection: 'row', alignItems: 'center', gap: 8 },
     columnTitle: { fontSize: 20, fontWeight: '700', color: c.text },
     headerButton: { minHeight: 44, minWidth: 44, paddingHorizontal: 10, paddingVertical: 4, alignItems: 'center', justifyContent: 'center' },
-    segmentRow: { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 8 },
-    topSwitch: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      alignSelf: 'flex-start',
-      marginHorizontal: 16,
-      marginTop: 4,
-      marginBottom: 4,
-      gap: 4,
-    },
-    switchButton: {
-      minHeight: 44,
-      paddingHorizontal: 14,
-      paddingVertical: 8,
-      borderRadius: 999,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    switchButtonActive: { backgroundColor: c.surface, borderWidth: 1, borderColor: c.line },
-    switchText: { fontSize: 16, fontWeight: '600', color: c.muted },
-    switchTextActive: { color: c.text },
     friendsList: { paddingBottom: 32 },
     hovered: { backgroundColor: c.hover },
     selectedRow: { backgroundColor: c.selected },

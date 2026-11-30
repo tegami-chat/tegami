@@ -59,7 +59,7 @@ async function person(name) {
   await page.goto(ORIGIN + '/');
   await button(page, 'はじめる').click();
   await button(page, 'パスキーを使わずに始める').click();
-  await page.waitForSelector('[aria-label="友だち追加"]', { timeout: 15000 });
+  await page.waitForSelector('[aria-label="友だち追加"], [role="tab"]', { timeout: 15000 });
   await page.goto(ORIGIN + '/add');
   await waitText(page, 'マイQRコード');
   await page.getByPlaceholder('自分の名前').fill(name);
@@ -97,7 +97,7 @@ try {
   await send(b, 'ありがとう、18時でお願い');
   await send(c, '週末の予定どうする？');
   await a.page.goto(ORIGIN + '/');
-  await a.page.waitForSelector('[aria-label="友だち追加"]');
+  await a.page.waitForSelector('[aria-label="友だち追加"], [role="tab"]');
   await waitText(a.page, 'テストB');
   await shot(a.page, 'list');
   await a.page.getByText('テストB', { exact: true }).first().click();
@@ -106,8 +106,8 @@ try {
   await button(a.page, 'メニュー').click().catch(() => {});
   await shot(a.page, 'chat-info');
   await a.page.goto(ORIGIN + '/');
-  await a.page.waitForSelector('[aria-label="友だち追加"]');
-  await button(a.page, '友だち').click();
+  await a.page.waitForSelector('[aria-label="友だち追加"], [role="tab"]');
+  await a.page.getByRole('tab', { name: /^友だち/ }).or(button(a.page, '友だち')).first().click();
   await shot(a.page, 'friends');
   await a.page.goto(ORIGIN + '/settings');
   await waitText(a.page, 'アカウント');

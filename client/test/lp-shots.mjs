@@ -68,7 +68,7 @@ async function person(name) {
   await page.goto(ORIGIN + '/');
   await button(page, 'はじめる').click();
   await button(page, 'パスキーを使わずに始める').click();
-  await page.waitForSelector('[aria-label="友だち追加"]', { timeout: 15000 });
+  await page.waitForSelector('[aria-label="友だち追加"], [role="tab"]', { timeout: 15000 });
   await page.goto(ORIGIN + '/add');
   await waitText(page, 'マイQRコード');
   await page.getByPlaceholder('自分の名前').fill(name);
@@ -202,7 +202,7 @@ try {
 
   // A group, and its owner calls the AI: the other members are asked.
   await a.page.goto(`${ORIGIN}/`);
-  await button(a.page, '友だち').click();
+  await a.page.getByRole('tab', { name: /^友だち/ }).or(button(a.page, '友だち')).first().click();
   await a.page.getByText('グループを作る').click();
   await a.page.getByPlaceholder('グループの名前').fill('週末の予定');
   await a.page.getByRole('checkbox', { name: 'テストB' }).click();

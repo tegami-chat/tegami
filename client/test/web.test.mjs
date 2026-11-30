@@ -241,9 +241,13 @@ const gotoOpen = async (page, path, expect) => {
   if ((await page.evaluate(() => document.body.innerText)).includes('ロックを解除')) await page.getByRole('button', { name: 'ロックを解除', exact: true }).click();
   await page.waitForFunction((e) => document.body.innerText.includes(e), expect, { timeout: 15000 });
 };
-/** Opens settings: the header link on a phone, the gear on the rail on a desktop (both are buttons named 設定). */
+/** A tab of the phone's bottom bar (トーク, 友だち, 設定). */
+const tabBtn = (page, name) => page.getByRole('tab', { name: new RegExp('^' + name) });
+/** Shows the chat list or the friends list: the bottom bar's tab on a phone, the rail's button on a desktop. */
+const goList = (page, name) => (NARROW ? tabBtn(page, name).click() : button(page, name).first().click());
+/** Opens settings: the bottom bar's tab on a phone, the gear on the rail on a desktop. */
 const openSettings = async (page, part) => {
-  await button(page, '設定').click();
+  await (NARROW ? tabBtn(page, '設定') : button(page, '設定')).click();
   // A row of the top list (the rail on a wide screen has buttons of its own: the page's is last).
   if (part) await page.getByRole('button', { name: part, exact: true }).last().click();
 };
@@ -257,7 +261,7 @@ async function waitOpen(page) {
   const isOpen = () =>
     page.evaluate(() => {
       const t = document.body.innerText;
-      return !!document.querySelector('[aria-label="友だち追加"]') && !t.includes('アカウントを作成') && !t.includes('ロックを解除');
+      return !!document.querySelector('[aria-label="友だち追加"], [role="tab"]') && !t.includes('アカウントを作成') && !t.includes('ロックを解除');
     });
   const kept = page.getByRole('button', { name: '保管しました', exact: true });
   for (const end = Date.now() + 15000; Date.now() < end; ) {
@@ -583,7 +587,7 @@ async function main() {
         assert(!(await text(p)).includes('自分のAIとして追加'), 'the pairing switch is shown');
         // Chat list, a chat with a person, a chat with an AI, and the chat's info: no way into AI.
         await p.goto(NOAI_ORIGIN + '/');
-        await p.waitForFunction(() => !!document.querySelector('[aria-label="友だち追加"]'), null, { timeout: 15000 });
+        await p.waitForFunction(() => !!document.querySelector('[aria-label="友だち追加"], [role="tab"]'), null, { timeout: 15000 });
         const onList = (await aiWords()).filter((w) => w !== 'AIの');
         assert(onList.length === 0, `AI on the chat list: ${onList}`);
         for (const [hex, isPerson] of [[personHex, true], [aiHex, false]]) {
@@ -611,7 +615,7 @@ async function main() {
         for (const path of ['/ai', '/ai/phone', '/ai/log', '/ai/phone-chat', `/ai/friend/${personHex}`, `/ai/ai/${aiHex}`, `/ai-about/${aiHex}`]) {
           await p.goto(NOAI_ORIGIN + path);
           try {
-            await p.waitForFunction(() => location.pathname === '/' && !!document.querySelector('[aria-label="友だち追加"]'), null, { timeout: 10000 });
+            await p.waitForFunction(() => location.pathname === '/' && !!document.querySelector('[aria-label="友だち追加"], [role="tab"]'), null, { timeout: 10000 });
           } catch {
             throw new Error(`${path} did not lead back to the list (now ${new URL(p.url()).pathname})`);
           }
@@ -639,7 +643,7 @@ async function main() {
       await waitText(u.page, '名前を入れてください');
       await u.page.getByPlaceholder('相手に表示される名前').fill('テスト太郎');
       await button(u.page, '決める').click();
-      await u.page.waitForFunction(() => !!document.querySelector('[aria-label="友だち追加"]'), null, { timeout: 15000 });
+      await u.page.waitForFunction(() => !!document.querySelector('[aria-label="友だち追加"], [role="tab"]'), null, { timeout: 15000 });
       await u.page.goto(ORIGIN + '/settings/profile');
       await u.page.waitForFunction(() => [...document.querySelectorAll('input')].some((i) => i.value === 'テスト太郎'), null, { timeout: 15000 });
       assert(!(await text(u.page)).includes('名前を入れてください'), 'asked again');
@@ -1229,14 +1233,14 @@ async function main() {
       // A2 adds C as a friend: A, still open, gets C too.
       await befriend(a2, c);
       await a.page.goto(ORIGIN + '/');
-      await button(a.page, '友だち').click();
+      await goList(a.page, '友だち');
       await waitText(a.page, 'しー');
       const contactsOf = (p) => p.evaluate(() => JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').map((x) => x.name || x.profileName).sort().join(','));
       assert((await contactsOf(a.page)) === 'しー,びー', `A's friends: ${await contactsOf(a.page)}`);
 
       // A2 makes a group with B and C: it shows on A.
       await a2.page.goto(ORIGIN + '/');
-      await button(a2.page, '友だち').click();
+      await goList(a2.page, '友だち');
       await a2.page.getByText('グループを作る').click();
       await a2.page.getByPlaceholder('グループの名前').fill('いつもの三人');
       await a2.page.getByRole('checkbox', { name: 'びー' }).click();
@@ -1379,7 +1383,7 @@ async function main() {
       await befriend(c, a);
 
       await a.page.goto(ORIGIN + '/');
-      await button(a.page, '友だち').click();
+      await goList(a.page, '友だち');
       await a.page.getByText('グループを作る').click();
       await a.page.getByPlaceholder('グループの名前').fill('家族');
       assert(await button(a.page, '作る').isDisabled(), 'can create a group with nobody picked');
@@ -2048,7 +2052,7 @@ async function main() {
       await waitText(u.page, 'パスワード管理アプリか紙に保管してください');
       const code = (await u.page.getByTestId('recovery-code').innerText()).trim();
       assert(/^([2-9A-HJ-NP-Z]{4}-){6}[2-9A-HJ-NP-Z]{4}$/.test(code), `code format: ${code}`);
-      assert((await u.page.locator('[aria-label="友だち追加"]').count()) === 0, 'the app is behind the code screen');
+      assert((await u.page.locator('[aria-label="友だち追加"], [role="tab"]').count()) === 0, 'the app is behind the code screen');
       // The code is not kept in the clear.
       assert(!Object.values(await storage(u.page)).some((v) => v.includes(code.replace(/-/g, ''))), 'the code is in storage in the clear');
       await u.page.reload();
@@ -2691,7 +2695,7 @@ async function main() {
       await befriend(b, a);
       await befriend(c, a);
       await a.page.goto(ORIGIN + '/');
-      await button(a.page, '友だち').click();
+      await goList(a.page, '友だち');
       await a.page.getByText('グループを作る').click();
       await a.page.getByPlaceholder('グループの名前').fill('家族');
       await a.page.getByRole('checkbox', { name: 'ぶんた' }).click();
@@ -4123,7 +4127,7 @@ async function main() {
       await setPerms(a.page, { all: { read: true } });
 
       await a.page.goto(ORIGIN + '/');
-      await button(a.page, '友だち').click();
+      await goList(a.page, '友だち');
       await a.page.getByText('グループを作る').click();
       await a.page.getByPlaceholder('グループの名前').fill('家族');
       await a.page.getByRole('checkbox', { name: 'テストB' }).click();
@@ -4455,11 +4459,11 @@ async function main() {
         const i = document.querySelector('[data-testid="avatar-img"]');
         return i && i.tagName === 'IMG' && i.complete && i.naturalWidth === 256 && i.naturalHeight === 256;
       }, null, { timeout: 15000 });
-      await button(b.page, '友だち').click();
+      await goList(b.page, '友だち');
       await waitText(b.page, '友だち（1）');
       await b.page.getByTestId('avatar-img').first().waitFor({ timeout: 15000 });
       await shot(b.page, 'friends-tab', '友だちタブの一覧（自分の行と友だちのアイコン）');
-      await button(b.page, 'トーク').click();
+      await goList(b.page, 'トーク');
       await b.page.getByTestId('avatar-img').first().waitFor({ timeout: 15000 });
 
       const avatar = await b.page.evaluate(() => JSON.parse(__tegamiStore.getItem('tegami.contacts'))[0]?.avatar);
@@ -4520,6 +4524,7 @@ async function main() {
       const u = await person(browser, 'あゆみ');
       await u.page.goto(ORIGIN + '/');
       await waitOpen(u.page);
+      if (NARROW) await tabBtn(u.page, '友だち').click();
       await button(u.page, '友だち追加').click();
       await waitText(u.page, 'マイQRコード');
       const qr = u.page.getByTestId('invite-qr');
@@ -4630,7 +4635,7 @@ async function main() {
 
       await a.page.goto(ORIGIN + '/');
       await waitOpen(a.page);
-      await button(a.page, '友だち').click();
+      await goList(a.page, '友だち');
       await waitText(a.page, '友だち（1）');
       await waitText(a.page, 'ばんり');
       await a.page.getByText('ばんり').first().click({ button: 'right' });
@@ -4641,7 +4646,7 @@ async function main() {
       await waitText(a.page, '友だち（0）');
       await noText(a.page, 'ばんり', 500);
 
-      await button(a.page, 'トーク').click();
+      await goList(a.page, 'トーク');
       assert(!(await text(a.page)).includes('ばんり'), 'deleted friend still in chat list');
       await b.page.getByPlaceholder('メッセージ').fill('もう一度こんにちは');
       await button(b.page, '送る').click();
@@ -4661,7 +4666,7 @@ async function main() {
       await befriend(c, a);
 
       await a.page.goto(ORIGIN + '/');
-      await button(a.page, '友だち').click();
+      await goList(a.page, '友だち');
       await a.page.getByText('グループを作る').click();
       await a.page.getByPlaceholder('グループの名前').fill('家族');
       await a.page.getByRole('checkbox', { name: 'ばんり' }).click();
@@ -4677,7 +4682,7 @@ async function main() {
       await waitOpen(a.page);
       await waitText(a.page, 'ばんりからの手紙');
 
-      await button(a.page, '友だち').click();
+      await goList(a.page, '友だち');
       await waitText(a.page, '友だち（2）');
       await waitText(a.page, 'グループ（1）');
       const ft = await text(a.page);
@@ -4701,7 +4706,7 @@ async function main() {
       await noText(a.page, 'ちえ', 500);
 
       // Long press (right click) on a chat row opens the chat menu sheet; 削除 asks and deletes the chat.
-      await button(a.page, 'トーク').click();
+      await goList(a.page, 'トーク');
       await waitText(a.page, 'ばんりからの手紙');
       await a.page.getByText('ばんり').first().click({ button: 'right' });
       await button(a.page, '閉じる').waitFor({ timeout: 5000 });
@@ -5727,6 +5732,7 @@ async function main() {
       const u = await newUser(browser);
       await button(u.page, 'アカウントを作成').click();
       await waitOpen(u.page);
+      if (NARROW) await tabBtn(u.page, '友だち').click();
       await button(u.page, '友だち追加').click();
       await waitText(u.page, 'マイQRコード');
       const hex = nip19.decode((await text(u.page)).match(/https:\/\/app\.tegami\.chat\/i#\S+/)[0].match(/npub1[0-9a-z]+/)[0]).data;

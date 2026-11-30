@@ -95,10 +95,9 @@ function Shell() {
             : { headerBackButtonDisplayMode: 'minimal' as const }),
           contentStyle: { backgroundColor: c.background },
         }}>
-        <Stack.Screen name="index" options={{ title: 'Tegami', headerLeft: () => null }} />
+        <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen name="add" options={{ title: '友だち追加', ...top }} />
         <Stack.Screen name="group" options={{ title: 'グループを作る', ...top }} />
-        <Stack.Screen name="settings/index" options={{ title: '設定', ...top }} />
         <Stack.Screen name="settings/profile" options={{ title: 'プロフィール' }} />
         <Stack.Screen name="settings/account" options={{ title: 'アカウント' }} />
         <Stack.Screen name="settings/export-key" options={{ title: '秘密鍵を書き出す' }} />
