@@ -1,7 +1,8 @@
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
-import { Tabs, router, type Href } from 'expo-router';
+import { router, type Href } from 'expo-router';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { TabHeader } from '@/components/tab-stack';
 import { accountName } from '@/components/account-list';
 import { Badge } from '@/components/chat-row';
 import { ChatList } from '@/components/chat-list';
@@ -32,7 +33,7 @@ export default function Home() {
 
   return (
     <View style={s.fill}>
-      <Tabs.Screen
+      <TabHeader
         options={{
           ...(current
             ? {

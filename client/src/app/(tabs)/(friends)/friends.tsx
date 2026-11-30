@@ -1,8 +1,9 @@
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
-import { Link, Redirect, Tabs } from 'expo-router';
+import { Link, Redirect } from 'expo-router';
 import { useEffect } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
+import { TabHeader } from '@/components/tab-stack';
 import { ChatList } from '@/components/chat-list';
 import { Palette, usePalette } from '@/constants/theme';
 import { setListTab, useWide } from '@/lib/layout';
@@ -20,7 +21,7 @@ export default function Friends() {
 
   return (
     <View style={s.fill}>
-      <Tabs.Screen
+      <TabHeader
         options={{
           headerRight: () => (
             <Link href="/add" asChild>

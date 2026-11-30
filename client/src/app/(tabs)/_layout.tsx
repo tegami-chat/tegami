@@ -1,23 +1,16 @@
-import MaterialIcons from '@expo/vector-icons/MaterialIcons';
-import { Tabs } from 'expo-router';
-import { Text, type ColorValue } from 'react-native';
+import { NativeTabs } from 'expo-router/unstable-native-tabs';
 
 import { usePalette } from '@/constants/theme';
 import { useWide } from '@/lib/layout';
 import { useTegami } from '@/lib/tegami';
 
-/** The label drawn by hand: the browser's own label box is 9px high and cuts the text off. */
-const label =
-  (name: string) =>
-  ({ color }: { color: ColorValue }) => <Text style={{ color, fontSize: 11, lineHeight: 14 }}>{name}</Text>;
-
 /**
- * The phone's three tabs: トーク, 友だち, 設定. Everything else (a chat, the settings pages, adding a
- * friend) is pushed over them by the root stack, so the bar is hidden there.
- * JS tabs rather than the native bar: the headers, the unread badge and hiding the bar on a wide
- * window are all plain options here, and the web needs the same bar anyway.
- * The desktop layout has its own rail, so there the bar is hidden and only the settings page
- * keeps a header.
+ * The phone's three tabs: トーク, 友だち, 設定, on the system's own tab bar (UITabBar on iPhone,
+ * with the iOS 26 glass look; Material's navigation bar on Android). Each tab holds a stack of its
+ * own for the navigation bar (`(home)`, `(friends)` and `(settings)` `_layout.tsx`). Everything else
+ * (a chat, the settings pages, adding a friend) is pushed over them by the root stack, so the bar is
+ * hidden there. The browser has its own file, `_layout.web.tsx`.
+ * The desktop layout has its own rail, so there the bar is hidden.
  */
 export default function TabsLayout() {
   const c = usePalette();
@@ -25,52 +18,23 @@ export default function TabsLayout() {
   const { unread } = useTegami();
   const unreadAll = Object.values(unread).reduce((n, x) => n + x, 0);
   return (
-    <Tabs
-      screenOptions={{
-        headerShown: !wide,
-        headerStyle: { backgroundColor: c.background },
-        headerTintColor: c.text,
-        headerShadowVisible: false,
-        sceneStyle: { backgroundColor: c.background },
-        tabBarActiveTintColor: c.accent,
-        tabBarInactiveTintColor: c.muted,
-        tabBarStyle: wide
-          ? { display: 'none' }
-          : {
-              backgroundColor: c.background,
-              borderTopColor: c.line,
-            },
-        tabBarBadgeStyle: { backgroundColor: c.accent, color: c.onAccent },
-      }}>
-      <Tabs.Screen
-        name="index"
-        options={{
-          title: 'Tegami',
-          tabBarLabel: label('トーク'),
-          tabBarAccessibilityLabel: 'トーク',
-          tabBarBadge: unreadAll > 0 ? (unreadAll > 99 ? '99+' : unreadAll) : undefined,
-          tabBarIcon: ({ color, size }) => <MaterialIcons name="chat-bubble" size={size} color={color} />,
-        }}
-      />
-      <Tabs.Screen
-        name="friends"
-        options={{
-          title: '友だち',
-          tabBarLabel: label('友だち'),
-          tabBarAccessibilityLabel: '友だち',
-          tabBarIcon: ({ color, size }) => <MaterialIcons name="people" size={size} color={color} />,
-        }}
-      />
-      <Tabs.Screen
-        name="settings"
-        options={{
-          title: '設定',
-          tabBarLabel: label('設定'),
-          tabBarAccessibilityLabel: '設定',
-          headerShown: true,
-          tabBarIcon: ({ color, size }) => <MaterialIcons name="settings" size={size} color={color} />,
-        }}
-      />
-    </Tabs>
+    <NativeTabs hidden={wide} tintColor={c.accent} badgeBackgroundColor={c.accent}>
+      <NativeTabs.Trigger name="(home)">
+        <NativeTabs.Trigger.Label>トーク</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Icon
+          sf={{ default: 'bubble.left.and.bubble.right', selected: 'bubble.left.and.bubble.right.fill' }}
+          md="chat_bubble"
+        />
+        <NativeTabs.Trigger.Badge hidden={unreadAll === 0}>{unreadAll > 99 ? '99+' : String(unreadAll)}</NativeTabs.Trigger.Badge>
+      </NativeTabs.Trigger>
+      <NativeTabs.Trigger name="(friends)">
+        <NativeTabs.Trigger.Label>友だち</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Icon sf={{ default: 'person.2', selected: 'person.2.fill' }} md="group" />
+      </NativeTabs.Trigger>
+      <NativeTabs.Trigger name="(settings)">
+        <NativeTabs.Trigger.Label>設定</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Icon sf={{ default: 'gearshape', selected: 'gearshape.fill' }} md="settings" />
+      </NativeTabs.Trigger>
+    </NativeTabs>
   );
 }
