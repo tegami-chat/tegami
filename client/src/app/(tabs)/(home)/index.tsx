@@ -33,6 +33,8 @@ export default function Home() {
             ...(current ? { title: accountName(current) } : {}),
             headerSearchBarOptions: {
               placeholder: '検索',
+              // Always shown under the large title, not hidden until the list is pulled down.
+              hideWhenScrolling: false,
               onChangeText: (e: { nativeEvent: { text: string } }) => setQuery(e.nativeEvent.text),
               onCancelButtonPress: () => setQuery(''),
               onClose: () => setQuery(''),

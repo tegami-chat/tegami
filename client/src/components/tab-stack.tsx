@@ -10,8 +10,10 @@ import { useWide } from '@/lib/layout';
  * so the tab keeps its title and buttons while the system tab bar sits below. The pages opened
  * from a tab (a chat, the settings pages) belong to the root stack and cover the tab bar.
  * The desktop layout has its own rail, so there only `alwaysHeader` keeps the bar (the settings page).
+ * `solidHeader` (iPhone) gives the bar an opaque background: the settings list is a SwiftUI Form that UIKit
+ * cannot track, so a glass bar would let its rows scroll under the title; an opaque one clips them instead.
  */
-export function TabStack({ title, alwaysHeader = false }: { title: string; alwaysHeader?: boolean }) {
+export function TabStack({ title, alwaysHeader = false, solidHeader = false }: { title: string; alwaysHeader?: boolean; solidHeader?: boolean }) {
   const c = usePalette();
   const wide = useWide();
   return (
@@ -25,7 +27,11 @@ export function TabStack({ title, alwaysHeader = false }: { title: string; alway
         // apart from the settings list. Its colors follow the light or dark that theme.ts tells the
         // system. Android keeps the plain bar.
         ...(Platform.OS === 'ios'
-          ? { headerLargeTitleEnabled: true, headerLargeTitleShadowVisible: false }
+          ? {
+              headerLargeTitleEnabled: true,
+              headerLargeTitleShadowVisible: false,
+              ...(solidHeader ? { headerTransparent: false, headerStyle: { backgroundColor: c.background } } : {}),
+            }
           : { headerStyle: { backgroundColor: c.background }, headerShadowVisible: false, headerTintColor: c.text }),
         contentStyle: { backgroundColor: c.background },
       }}

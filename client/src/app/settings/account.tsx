@@ -236,14 +236,12 @@ export default function AccountSettings() {
 
   return (
     <SettingsPage after={dialogs}>
-      <SettingsSection title="この端末のアカウント">
+      <SettingsSection
+        title="この端末のアカウント"
+        footer={`${protectedByPasskey ? 'パスキーで守っています' : Platform.OS === 'web' ? '秘密鍵はこのブラウザの中だけに保存しています' : '秘密鍵はこの端末の中だけに保存しています'}。`}>
         <CustomRow>
           <AccountList flat={Platform.OS === 'ios'} />
         </CustomRow>
-      </SettingsSection>
-
-      <SettingsSection title="アカウントの守り方">
-        <TextRow>{protectedByPasskey ? 'パスキーで守っています' : (Platform.OS === 'web' ? '秘密鍵はこのブラウザの中だけに保存しています' : '秘密鍵はこの端末の中だけに保存しています')}</TextRow>
       </SettingsSection>
 
       <SettingsSection title="ほかの端末" footer={transferFailed && 'リンクを作れませんでした。通信を確認して、もう一度試してください。'}>
@@ -298,14 +296,14 @@ export default function AccountSettings() {
         ) : (
           <ActionRow label="復旧コードを作る" onPress={makeCode} disabled={recoveryBusy} />
         )}
-      </SettingsSection>
-
-      <SettingsSection>
         <LinkRow label="秘密鍵を書き出す" onPress={() => router.push('/settings/export-key')} />
       </SettingsSection>
 
-      <SettingsSection title="アカウントの削除" footer={deleteFailed && failed('アカウントを削除')}>
+      <SettingsSection>
         <ActionRow label="ログアウト" danger onPress={startLogout} disabled={deleting || logoutBusy} />
+      </SettingsSection>
+
+      <SettingsSection footer={deleteFailed && failed('アカウントを削除')}>
         <ActionRow label={deleting ? '削除しています' : 'アカウントを削除'} danger onPress={() => setConfirm('everywhere')} disabled={deleting} />
       </SettingsSection>
     </SettingsPage>

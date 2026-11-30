@@ -3,7 +3,7 @@
 // Form hosted in the screen, a Section for each block, and the system's own Toggle, Picker, Button
 // and Label for the rows. https://docs.expo.dev/versions/v57.0.0/sdk/ui/swift-ui/form/
 import { Button, Form, HStack, Host, Image, Label, Picker, RNHostView, Section, Spacer, Text, Toggle } from '@expo/ui/swift-ui';
-import { accessibilityIdentifier, accessibilityLabel, buttonStyle, disabled, foregroundStyle, labelsHidden, lineLimit, pickerStyle, tag } from '@expo/ui/swift-ui/modifiers';
+import { accessibilityIdentifier, accessibilityLabel, background, buttonStyle, disabled, foregroundStyle, labelsHidden, lineLimit, pickerStyle, scrollContentBackground, tag, tint } from '@expo/ui/swift-ui/modifiers';
 import { type ReactElement, type ReactNode } from 'react';
 import { View } from 'react-native';
 
@@ -26,7 +26,8 @@ export function SettingsPage({ children, after }: { children: ReactNode; after?:
   return (
     <View style={{ flex: 1, backgroundColor: c.background }}>
       <Host style={{ flex: 1 }} colorScheme={mode}>
-        <Form>{children}</Form>
+        {/* Tegami's own background behind the list, so it matches the talk and friends tabs and the header above it (the rows keep the system's cells). */}
+        <Form modifiers={[scrollContentBackground('hidden'), background(c.background)]}>{children}</Form>
       </Host>
       {after}
     </View>
@@ -89,7 +90,9 @@ export function SwitchRow({ label, value, onChange, disabled: off, symbol }: Swi
 
 /** A row that does something right away: a button row, red when it destroys something. */
 export function ActionRow({ label, onPress, danger, disabled: off }: ActionRowProps) {
-  return <Button label={label} role={danger ? 'destructive' : undefined} onPress={onPress} modifiers={[disabled(!!off)]} />;
+  const c = usePalette();
+  // The accent color, not the system blue; a destructive button stays red through its role.
+  return <Button label={label} role={danger ? 'destructive' : undefined} onPress={onPress} modifiers={[disabled(!!off), ...(danger ? [] : [tint(c.accent)])]} />;
 }
 
 /** A row that only shows a value (no screen behind it). */
@@ -148,5 +151,6 @@ export function PickerRow({ label, options, value, onChange, testID }: PickerRow
 
 /** A button row of the list. */
 export function InlineAction({ label, onPress, danger, disabled: off, testID }: InlineActionProps) {
-  return <Button label={label} role={danger ? 'destructive' : undefined} onPress={onPress} modifiers={[disabled(!!off), ...(testID ? [accessibilityIdentifier(testID)] : [])]} />;
+  const c = usePalette();
+  return <Button label={label} role={danger ? 'destructive' : undefined} onPress={onPress} modifiers={[disabled(!!off), ...(danger ? [] : [tint(c.accent)]), ...(testID ? [accessibilityIdentifier(testID)] : [])]} />;
 }

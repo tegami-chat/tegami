@@ -192,7 +192,7 @@ export function ChatList({
                 onPress={() => openChat(contact.pubkey)}
                 onLongPress={() => setFriendMenu(contact)}
                 {...webMenu}>
-                <Avatar name={displayName(contact)} file={contact.avatar} size={36} />
+                <Avatar name={displayName(contact)} file={contact.avatar} size={40} />
                 <View style={s.friendBody}>
                   <Text style={s.friendName} numberOfLines={1}>
                     {displayName(contact)}
@@ -217,7 +217,7 @@ export function ChatList({
               style={({ hovered }: PressState) => [s.friendRow, hovered && s.hovered, wide && selected === g.id && s.selectedRow]}
               role="button"
               onPress={() => openChat(g.id)}>
-              <Avatar name="◎" file={g.avatar} size={36} />
+              <Avatar name="◎" file={g.avatar} size={40} />
               <View style={s.friendBody}>
                 <Text style={s.friendName} numberOfLines={1}>
                   {chatName(g.id, contacts, groups)}
@@ -301,14 +301,14 @@ export function ChatList({
                 <>
                   {phoneAi && (
                     <Pressable
-                      style={({ hovered }: PressState) => [s.friendRow, hovered && s.hovered, wide && pathname.startsWith('/ai/phone-chat') && s.selectedRow]}
+                      style={({ hovered }: PressState) => [s.aiRow, hovered && s.hovered, wide && pathname.startsWith('/ai/phone-chat') && s.selectedRow]}
                       role="button"
                       testID="phone-ai-row"
                       onPress={() => router.push('/ai/phone-chat' as Href)}>
                       <View style={s.aiIcon}>
-                        <MaterialIcons name="smart-toy" size={22} color={c.muted} />
+                        <MaterialIcons name="smart-toy" size={22} color={c.onAccent} />
                       </View>
-                      <View style={s.friendBody}>
+                      <View style={s.aiBody}>
                         <Text style={s.friendName}>AI</Text>
                       </View>
                     </Pressable>
@@ -544,7 +544,10 @@ const styles = (c: Palette) =>
       borderBottomColor: c.line,
       paddingVertical: 6,
     },
-    aiIcon: { width: 36, height: 36, borderRadius: 18, backgroundColor: c.surface, borderWidth: 1, borderColor: c.line, alignItems: 'center', justifyContent: 'center' },
+    // The phone-AI row is laid out like a chat row (chat-row.tsx): same padding, avatar size and height.
+    aiRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 12, gap: 12 },
+    aiBody: { flex: 1, minHeight: 39, justifyContent: 'center', borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.line, paddingBottom: 12 },
+    aiIcon: { width: 36, height: 36, borderRadius: 18, backgroundColor: c.accent, alignItems: 'center', justifyContent: 'center' },
     friendName: { fontSize: 16, fontWeight: '600', color: c.text },
     friendModel: { fontSize: 13, fontWeight: '400', color: c.muted },
     strangers: {

@@ -72,17 +72,16 @@ export default function Settings() {
       </SettingsSection>
 
       <SettingsSection>
-        <LinkRow icon="key" symbol="key" label="アカウント" value={protectedByPasskey ? 'パスキー' : Platform.OS === 'web' ? 'このブラウザ' : 'この端末'} onPress={() => go('/settings/account')} />
+        <LinkRow icon="key" symbol="person.crop.circle" label="アカウント" value={protectedByPasskey ? 'パスキー' : Platform.OS === 'web' ? 'このブラウザ' : 'この端末'} onPress={() => go('/settings/account')} />
         <LinkRow icon="shield" symbol="hand.raised" label="プライバシー" value={blocked.length ? `ブロック ${blocked.length}人` : undefined} onPress={() => go('/settings/privacy')} />
         {aiFeaturesShown && <LinkRow icon="smart-toy" symbol="sparkles" label="AI" value={aiState} testID="ai-permissions-state" onPress={() => go('/ai')} />}
-        {aiFeaturesShown && <LinkRow icon="phone-iphone" symbol="iphone" label="AIのAPIキー" value={phoneKeySaved ? '設定済み' : undefined} onPress={() => go('/ai/phone')} />}
+        {aiFeaturesShown && <LinkRow icon="phone-iphone" symbol="key" label="AIのAPIキー" value={phoneKeySaved ? '設定済み' : undefined} onPress={() => go('/ai/phone')} />}
       </SettingsSection>
 
       <SettingsSection
         footer={[
           Platform.OS === 'web' && push === 'needs-home-screen' && 'iPhoneでは、Safariの共有ボタンから「ホーム画面に追加」を選び、ホーム画面のTegamiから開くと通知を使えます。',
           push === 'unsupported' && Platform.OS === 'web' && 'このブラウザでは通知を使えません。',
-          Platform.OS !== 'web' && '通知は、iPhoneのアプリではまだ使えません。',
           Platform.OS === 'web' && push === 'denied' && '通知が許可されていません。ブラウザか端末の設定で、Tegamiの通知を許可してください。',
           Platform.OS === 'web' && pushFailed && '通知を設定できませんでした。通信を確認して、もう一度試してください。',
         ]}>
