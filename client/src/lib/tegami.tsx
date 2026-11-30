@@ -125,7 +125,7 @@ import {
   takeRestoredKeys,
 } from './recovery';
 import { backupIsMine, restoreWithPasskey, slotFor, wrapCode } from './passkey-login';
-import { type Ceremony, PasskeyUnsupportedError, createPasskey, evaluateBoth, passkeysAvailable, seal, unlockVault, type Vault } from './vault';
+import { type Ceremony, PasskeyUnsupportedError, createPasskey, evaluateBoth, passkeysAvailable, renamePasskey, seal, unlockVaultWithHandle, type Vault } from './vault';
 import { canVerifyOwner, verifyOwner } from './export-auth';
 import { exportEncryptedKey as sealKey } from './key-export';
 import { TURNSTILE_SITEKEY, askRelay, forgetInviteCode, keptInviteCode, type Registration } from './register';
@@ -646,6 +646,8 @@ export function inviteFromQr(text: string): string | null {
 export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const [secret, setSecret] = useState<Uint8Array | null>(null);
   const [vault, setVault] = useState<Vault | null>(null);
+  const vaultRef = useRef<Vault | null>(null);
+  vaultRef.current = vault;
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [groups, setGroups] = useState<Group[]>([]);
   const [blocked, setBlocked] = useState<string[]>([]);
@@ -1468,7 +1470,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       // Logging in with an existing passkey seals the key with that passkey; otherwise a new passkey is made
       // (named after the account when it is known).
       const c = login ?? (await createPasskey(moved?.myName));
-      const v = await seal(sk as Uint8Array<ArrayBuffer>, c.prf1, c.credentialId);
+      const v = await seal(sk as Uint8Array<ArrayBuffer>, c.prf1, c.credentialId, c.userId);
       const restored = takeRestoredKeys();
       // A new passkey's wrapped copy of the current recovery code, so this passkey can log in later.
       let wrap: { id: string; body: string } | undefined;
@@ -1504,6 +1506,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       save(k('vault'), v);
       setVault(v);
       setSecret(sk);
+      // A passkey made before the account had a name (or chosen at login) gets the name now.
+      void renamePasskey(v.userId, myNameRef.current || moved?.myName || '');
     },
     [adopt, forgetRecovery, beginAccount],
   );
@@ -1548,11 +1552,27 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
 
   const unlock = useCallback(async () => {
     if (!vault) return;
-    const sk = await unlockVault(vault);
+    const { secret: sk, userId } = await unlockVaultWithHandle(vault);
+    // A vault from before user handles were kept learns its passkey's handle here (the encrypted parts stay as they are).
+    const current = userId && !vault.userId ? { ...vault, userId } : vault;
+    if (current !== vault) {
+      save(k('vault'), current);
+      setVault(current);
+    }
     // What the passkey protects is read now, before anything can save (see loadPrivate).
     await loadPrivate(sk);
     setSecret(sk);
+    void renamePasskey(current.userId, myNameRef.current);
   }, [vault, loadPrivate]);
+
+  // A ceremony that returns the passkey's user handle teaches an older vault its handle.
+  const learnHandle = useCallback((c: Ceremony) => {
+    const cur = vaultRef.current;
+    if (!c.userId || !cur || cur.userId || cur.credentialId !== c.credentialId) return;
+    const v = { ...cur, userId: c.userId };
+    save(k('vault'), v);
+    setVault(v);
+  }, []);
 
   const setCrashReportsOn = useCallback((on: boolean) => {
     save('tegami.crashReports', on);
@@ -1575,6 +1595,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         contactsRef.current.map((c) => c.pubkey),
         myAvatarRef.current,
       ).catch(() => {});
+      void renamePasskey(vaultRef.current?.userId, myNameRef.current);
     }, 1500);
     return () => clearTimeout(timer);
   }, [secret, loaded, myName]);
@@ -3284,11 +3305,12 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     if (!vault || !passkeysAvailable()) return null;
     try {
       const c = await evaluateBoth(vault.credentialId);
+      learnHandle(c);
       return c.prf2 ? await slotFor(c.prf2) : null;
     } catch {
       return null;
     }
-  }, [vault]);
+  }, [vault, learnHandle]);
 
   const makeRecoveryCode = useCallback(async () => {
     if (!secret) throw new Error('not open');
@@ -3399,6 +3421,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     let c: Ceremony;
     try {
       c = await evaluateBoth(vault.credentialId);
+      learnHandle(c);
     } catch (e) {
       // This passkey does not give the second value: logging in with it will not work. A cancel is not that.
       if (e instanceof PasskeyUnsupportedError) return 'cannot';
@@ -3407,7 +3430,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     // The wrapped code must open, and the backup it opens must hold this very account.
     const r = await restoreWithPasskey(c.prf2);
     return r.ok && backupIsMine(r.bundle, me) ? 'ok' : 'cannot';
-  }, [secret, me, vault, enqueue, finishPending]);
+  }, [secret, me, vault, enqueue, finishPending, learnHandle]);
 
   const codeForLogout = useCallback(async () => {
     if (!secret) throw new Error('not open');

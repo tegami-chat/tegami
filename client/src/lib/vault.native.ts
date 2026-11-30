@@ -15,6 +15,7 @@ export type Vault = {
   credentialId: string; // base64url
   iv: string; // base64url
   ciphertext: string; // base64url
+  userId?: string; // the passkey's user handle, base64url (the same as vault.ts)
 };
 
 export class PasskeyUnsupportedError extends Error {}
@@ -46,11 +47,11 @@ async function aesKeyFromPrf(prf: BufferSource) {
   );
 }
 
-export async function seal(secret: Uint8Array<ArrayBuffer>, prf: BufferSource, credentialId: string): Promise<Vault> {
+export async function seal(secret: Uint8Array<ArrayBuffer>, prf: BufferSource, credentialId: string, userId?: string): Promise<Vault> {
   const key = await aesKeyFromPrf(prf);
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, secret);
-  return { v: 1, credentialId, iv: toB64u(iv), ciphertext: toB64u(ct) };
+  return { v: 1, credentialId, iv: toB64u(iv), ciphertext: toB64u(ct), ...(userId ? { userId } : {}) };
 }
 
 export async function open(vault: Vault, prf: BufferSource): Promise<Uint8Array> {
@@ -64,20 +65,27 @@ export function passkeysAvailable() {
 }
 
 /** What one passkey ceremony gives (the same as vault.ts). */
-export type Ceremony = { credentialId: string; prf1: ArrayBuffer; prf2?: ArrayBuffer };
+export type Ceremony = { credentialId: string; prf1: ArrayBuffer; prf2?: ArrayBuffer; userId?: string };
 
 export async function evaluateBoth(_credentialId?: string): Promise<Ceremony> {
   throw new PasskeyUnsupportedError('passkeys are not built into the app yet');
 }
 
-export async function createPasskey(_displayName = 'Tegami'): Promise<Ceremony> {
+export async function createPasskey(_displayName = ''): Promise<Ceremony> {
   throw new PasskeyUnsupportedError('passkeys are not built into the app yet');
 }
 
-export async function createVault(_secret: Uint8Array<ArrayBuffer>, _displayName = 'Tegami'): Promise<Vault> {
+export async function createVault(_secret: Uint8Array<ArrayBuffer>, _displayName = ''): Promise<Vault> {
   throw new PasskeyUnsupportedError('passkeys are not built into the app yet');
 }
 
 export async function unlockVault(_vault: Vault): Promise<Uint8Array> {
   throw new PasskeyUnsupportedError('passkeys are not built into the app yet');
 }
+
+export async function unlockVaultWithHandle(_vault: Vault): Promise<{ secret: Uint8Array; userId?: string }> {
+  throw new PasskeyUnsupportedError('passkeys are not built into the app yet');
+}
+
+/** Nothing to rename until the app has passkeys. */
+export async function renamePasskey(_userId: string | undefined, _name: string): Promise<void> {}

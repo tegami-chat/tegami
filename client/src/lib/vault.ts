@@ -14,6 +14,7 @@ export type Vault = {
   credentialId: string; // base64url
   iv: string; // base64url
   ciphertext: string; // base64url
+  userId?: string; // the passkey's user handle, base64url (used to rename the passkey; absent on older vaults)
 };
 
 export class PasskeyUnsupportedError extends Error {}
@@ -50,11 +51,11 @@ async function aesKeyFromPrf(prf: BufferSource) {
   );
 }
 
-export async function seal(secret: Uint8Array<ArrayBuffer>, prf: BufferSource, credentialId: string): Promise<Vault> {
+export async function seal(secret: Uint8Array<ArrayBuffer>, prf: BufferSource, credentialId: string, userId?: string): Promise<Vault> {
   const key = await aesKeyFromPrf(prf);
   const iv = random(12);
   const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, secret);
-  return { v: 1, credentialId, iv: toB64u(iv), ciphertext: toB64u(ct) };
+  return { v: 1, credentialId, iv: toB64u(iv), ciphertext: toB64u(ct), ...(userId ? { userId } : {}) };
 }
 
 export async function open(vault: Vault, prf: BufferSource): Promise<Uint8Array> {
@@ -75,9 +76,14 @@ const WRAP_SALT = new TextEncoder().encode('tegami/recovery-wrap/v1');
 const PRF_BOTH = { eval: { first: PRF_SALT, second: WRAP_SALT } };
 
 /** What one passkey ceremony gives: which passkey, and its two PRF outputs (the second is missing on some stores). */
-export type Ceremony = { credentialId: string; prf1: ArrayBuffer; prf2?: ArrayBuffer };
+export type Ceremony = { credentialId: string; prf1: ArrayBuffer; prf2?: ArrayBuffer; userId?: string };
 
-async function evaluate(credentialId: string): Promise<ArrayBuffer> {
+function userHandleOf(cred: PublicKeyCredential): string | undefined {
+  const h = (cred.response as AuthenticatorAssertionResponse).userHandle;
+  return h && h.byteLength ? toB64u(h) : undefined;
+}
+
+async function evaluate(credentialId: string): Promise<{ prf: ArrayBuffer; userId?: string }> {
   const cred = (await navigator.credentials.get({
     publicKey: {
       challenge: random(32),
@@ -88,7 +94,8 @@ async function evaluate(credentialId: string): Promise<ArrayBuffer> {
   })) as PublicKeyCredential | null;
   const out = cred && prfOf(cred)?.results?.first;
   if (!out) throw new PasskeyUnsupportedError('PRF result missing');
-  return out;
+  const userId = userHandleOf(cred);
+  return { prf: out, ...(userId ? { userId } : {}) };
 }
 
 export function passkeysAvailable() {
@@ -112,17 +119,29 @@ export async function evaluateBoth(credentialId?: string): Promise<Ceremony> {
   if (!cred) throw new Error('cancelled');
   const r = prfOf(cred)?.results;
   if (!r?.first) throw new PasskeyUnsupportedError('PRF result missing');
-  return { credentialId: toB64u(cred.rawId), prf1: r.first, ...(r.second ? { prf2: r.second } : {}) };
+  const userId = userHandleOf(cred);
+  return { credentialId: toB64u(cred.rawId), prf1: r.first, ...(r.second ? { prf2: r.second } : {}), ...(userId ? { userId } : {}) };
 }
 
-/** Creates a passkey (named after the account when known) and returns its credential id and PRF outputs. */
-export async function createPasskey(displayName = 'Tegami'): Promise<Ceremony> {
+function pad2(n: number) {
+  return String(n).padStart(2, '0');
+}
+
+/** The name of a passkey made before the account has a name: the local date and time, so each one can be told apart. */
+function stampName(d = new Date()) {
+  return `Tegami ${d.getFullYear()}/${pad2(d.getMonth() + 1)}/${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+/** Creates a passkey (named after the account when known, else Tegami and the date and time) and returns its credential id and PRF outputs. */
+export async function createPasskey(displayName = ''): Promise<Ceremony> {
   if (!passkeysAvailable()) throw new PasskeyUnsupportedError('WebAuthn unavailable');
-  const name = displayName.trim() || 'Tegami';
+  const name = displayName.trim() || stampName();
+  const userHandle = random(16);
+  const userId = toB64u(userHandle);
   const cred = (await navigator.credentials.create({
     publicKey: {
       rp: { name: 'Tegami' },
-      user: { id: random(16), name, displayName: name },
+      user: { id: userHandle, name, displayName: name },
       challenge: random(32),
       pubKeyCredParams: [
         { type: 'public-key', alg: -7 },
@@ -137,9 +156,9 @@ export async function createPasskey(displayName = 'Tegami'): Promise<Ceremony> {
   const prf = prfOf(cred);
   if (prf?.enabled === false) throw new PasskeyUnsupportedError('PRF not supported by this passkey');
   // Some platforms return the PRF output at creation, others only on the next use.
-  if (prf?.results?.first) return { credentialId, prf1: prf.results.first, ...(prf.results.second ? { prf2: prf.results.second } : {}) };
+  if (prf?.results?.first) return { credentialId, prf1: prf.results.first, ...(prf.results.second ? { prf2: prf.results.second } : {}), userId };
   try {
-    return await evaluateBoth(credentialId);
+    return { ...(await evaluateBoth(credentialId)), userId };
   } catch (e) {
     // The passkey was created, but using it again failed. Some password manager
     // extensions save a passkey yet cannot offer it back with PRF. A cancel here
@@ -150,12 +169,34 @@ export async function createPasskey(displayName = 'Tegami'): Promise<Ceremony> {
 }
 
 /** Creates a passkey and returns a vault holding `secret`. */
-export async function createVault(secret: Uint8Array<ArrayBuffer>, displayName = 'Tegami'): Promise<Vault> {
+export async function createVault(secret: Uint8Array<ArrayBuffer>, displayName = ''): Promise<Vault> {
   const c = await createPasskey(displayName);
-  return seal(secret, c.prf1, c.credentialId);
+  return seal(secret, c.prf1, c.credentialId, c.userId);
 }
 
 /** Asks for the passkey and returns the Nostr secret key. */
 export async function unlockVault(vault: Vault): Promise<Uint8Array> {
-  return open(vault, await evaluate(vault.credentialId));
+  return open(vault, (await evaluate(vault.credentialId)).prf);
+}
+
+/** Like unlockVault, and also returns the passkey's user handle (base64url) when the passkey gives it. */
+export async function unlockVaultWithHandle(vault: Vault): Promise<{ secret: Uint8Array; userId?: string }> {
+  const r = await evaluate(vault.credentialId);
+  return { secret: await open(vault, r.prf), ...(r.userId ? { userId: r.userId } : {}) };
+}
+
+/**
+ * Renames this account's passkey in the password manager (WebAuthn Signal API), where the browser has it.
+ * Does nothing without the function or the user handle; a failure is ignored.
+ */
+export async function renamePasskey(userId: string | undefined, name: string): Promise<void> {
+  const n = name.trim();
+  if (!userId || !n || typeof PublicKeyCredential === 'undefined') return;
+  const signal = (PublicKeyCredential as unknown as { signalCurrentUserDetails?: (o: object) => Promise<void> }).signalCurrentUserDetails;
+  if (typeof signal !== 'function') return;
+  try {
+    await signal.call(PublicKeyCredential, { rpId: location.hostname, userId, name: n, displayName: n });
+  } catch {
+    // The browser or the password manager did not take it: the passkey keeps the name it has.
+  }
 }

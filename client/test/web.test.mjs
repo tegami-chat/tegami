@@ -660,6 +660,50 @@ async function main() {
       await u.context.close();
     });
 
+    await test('Passkey name: a date-time name at create, the user handle kept in the vault, renamed through the Signal API when my name is set', async () => {
+      const u = await newUser(browser);
+      await u.context.addInitScript(() => {
+        window.__signals = [];
+        PublicKeyCredential.signalCurrentUserDetails = (o) => {
+          window.__signals.push(o);
+          return Promise.resolve();
+        };
+      });
+      await u.page.reload();
+      await button(u.page, 'アカウントを作成').click();
+      await waitOpen(u.page);
+      const creds = (await u.cdp.send('WebAuthn.getCredentials', { authenticatorId: u.authenticatorId })).credentials;
+      assert(creds.length === 1, `passkeys: ${creds.length}`);
+      assert(/^Tegami \d{4}\/\d{2}\/\d{2} \d{2}:\d{2}$/.test(creds[0].userName ?? ''), `userName: ${creds[0].userName}`);
+      const b64u = (b) => b.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      const vault = async () => JSON.parse((await storage(u.page))['tegami.vault']);
+      const handle = b64u(creds[0].userHandle);
+      assert((await vault()).userId === handle, `vault userId ${(await vault()).userId} vs ${handle}`);
+      // No name yet: the passkey keeps its date-time name.
+      assert((await u.page.evaluate(() => window.__signals.length)) === 0, 'renamed without a name');
+      // A name is set: the passkey is renamed 1.5 s later.
+      await u.page.goto(ORIGIN + '/add');
+      await button(u.page, 'ロックを解除').click();
+      await waitOpen(u.page);
+      await waitText(u.page, 'マイQRコード');
+      await u.page.getByPlaceholder('自分の名前').fill('なまえさん');
+      await u.page.waitForFunction(() => window.__signals.some((s) => s.name === 'なまえさん'), null, { timeout: 15000 });
+      const sig = await u.page.evaluate(() => window.__signals.find((s) => s.name === 'なまえさん'));
+      assert(sig.userId === handle && sig.rpId === 'localhost' && sig.displayName === 'なまえさん', `signal: ${JSON.stringify(sig)}`);
+      // An older vault without a handle learns it when unlocked, and the passkey is renamed then too.
+      await u.page.evaluate(() => {
+        const v = JSON.parse(localStorage.getItem('tegami.vault'));
+        delete v.userId;
+        localStorage.setItem('tegami.vault', JSON.stringify(v));
+      });
+      await u.page.reload();
+      await button(u.page, 'ロックを解除').click();
+      await waitOpen(u.page);
+      assert((await vault()).userId === handle, 'the handle was not learned on unlock');
+      await u.page.waitForFunction(() => window.__signals.some((s) => s.name === 'なまえさん'), null, { timeout: 15000 });
+      await u.context.close();
+    });
+
     await test('PRF only on use: asks a second time, then starts', async () => {
       const u = await newUser(browser, { wrap: { stripCreatePrf: 'results' } });
       await button(u.page, 'アカウントを作成').click();
