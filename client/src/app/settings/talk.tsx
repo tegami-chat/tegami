@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Platform } from 'react-native';
 
-import { ActionRow, Group, SettingsPage, SwitchRow } from '@/components/settings-ui';
+import { ActionRow, SettingsPage, SettingsSection, SwitchRow } from '@/components/settings-ui';
 import { shareTextFile } from '@/lib/share-file';
 import { useTegami } from '@/lib/tegami';
 
@@ -28,10 +28,10 @@ export default function TalkSettings() {
 
   return (
     <SettingsPage>
-      <Group>
+      <SettingsSection>
         <SwitchRow label="未読数を表示" value={showUnread} onChange={setShowUnread} />
         <ActionRow label={exported ? '書き出しました' : 'トーク履歴を書き出す'} onPress={exportFile} />
-      </Group>
+      </SettingsSection>
     </SettingsPage>
   );
 }

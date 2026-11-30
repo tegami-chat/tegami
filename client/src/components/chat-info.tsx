@@ -2,7 +2,9 @@ import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import * as ImagePicker from 'expo-image-picker';
 import { Stack, router, type Href } from 'expo-router';
 import { useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+
+import { SystemSwitch } from '@/components/system-switch';
 
 import { ModelTag, OwnerRow } from '@/components/ai-switches';
 import { aiFeaturesShown } from '@/lib/features';
@@ -26,8 +28,9 @@ export function ChatInfo({ peer, onClose, panel = false }: { peer: string | unde
   const c = usePalette();
   const s = styles(c);
   const insets = useInsets();
-  // On the phone apps the system's top bar (with the person's name) replaces Tegami's own.
-  const nativeBar = Platform.OS !== 'web' && !panel;
+  // On the phone apps the system's top bar (with the person's name) is always used: `panel` is only ever
+  // set by the wide browser layout, so only the browser draws Tegami's own bar.
+  const nativeBar = Platform.OS !== 'web';
   const {
     me,
     myName,
@@ -363,11 +366,7 @@ export function ChatInfo({ peer, onClose, panel = false }: { peer: string | unde
             <View style={s.card}>
               <View style={s.linkRow}>
                 <Text style={s.linkText}>自分のAI</Text>
-                <Switch
-                  style={{ alignSelf: 'center' }}
-                  trackColor={{ false: c.line, true: c.accent }}
-                  thumbColor="#ffffff"
-                  {...({ activeThumbColor: '#ffffff', activeTrackColor: c.accent } as object)}
+                <SystemSwitch
                   value={isMyAi(contact)}
                   onValueChange={(on) => (on ? setDialog('myAi') : setMyAi(peer, false))}
                   aria-label="自分のAI"
