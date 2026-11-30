@@ -46,9 +46,15 @@ export const BASELINE_AT = 1;
 
 export type Entry = { at: number; v?: unknown; local?: true };
 export type Ledger = Record<string, Entry>;
-export type Section = 'c' | 'g' | 'b' | 'a' | 'p';
-/** noai: my「自分のメッセージを相手のAIに読ませない」(lib/ai-optout.ts). */
-export type AccountLists = { contacts: Contact[]; groups: Group[]; blocked: string[]; ai: AiPermissions; noai?: boolean };
+export type Section = 'c' | 'g' | 'b' | 'a' | 'p' | 'r';
+/**
+ * noai: my「自分のメッセージを相手のAIに読ませない」(lib/ai-optout.ts).
+ * code: my current recovery code (28 symbols), the one entry "r:code", so that every device of mine can
+ * delete the backup when the account is deleted. It is only ever in the ledger that goes to my own
+ * key and into the link to another device, both encrypted to me.
+ */
+export type AccountLists = { contacts: Contact[]; groups: Group[]; blocked: string[]; ai: AiPermissions; noai?: boolean; code?: string };
+const CODE = /^[2-9A-HJ-NP-Z]{28}$/;
 
 const HEX = /^[0-9a-f]{64}$/;
 /** A Tegami group (`g-<gid>`, groups.ts), whose state comes from signed group changes, not from the ledger. */
@@ -65,6 +71,7 @@ export function flatten(section: Section, lists: AccountLists): Record<string, u
   if (section === 'g') for (const g of lists.groups) if (!isTegamiGroup(g)) out[`g:${g.id}`] = { n: g.name };
   if (section === 'b') for (const p of lists.blocked) out[`b:${p}`] = 1;
   if (section === 'p' && lists.noai) out['p:noai'] = 1;
+  if (section === 'r' && lists.code) out['r:code'] = lists.code;
   if (section === 'a') {
     const ai = lists.ai;
     for (const [a, v] of Object.entries(ai.all)) out[`a:${JSON.stringify(['all', a])}`] = v;
@@ -106,7 +113,11 @@ export function stamp(ledger: Ledger | null, section: Section, lists: AccountLis
   return { ledger: next, changed };
 }
 
-/** Writes every section (before entries from another device are merged into this one). */
+/**
+ * Writes every section (before entries from another device are merged into this one). The code
+ * section 'r' is not here: only the device that makes or turns off a code writes it (see
+ * stampCode in tegami.tsx), so a device that has not heard of the code yet never writes a tombstone over it.
+ */
 export function stampAll(ledger: Ledger | null, lists: AccountLists, at: number): Ledger {
   let next = ledger;
   for (const s of ['c', 'g', 'b', 'a', 'p'] as const) next = stamp(next, s, lists, at).ledger;
@@ -213,7 +224,7 @@ export function cleanEntries(raw: unknown): Ledger {
     if (!Array.isArray(val) || typeof val[0] !== 'number' || !Number.isFinite(val[0]) || val[0] < 0) continue;
     const at = Math.floor(val[0]);
     if (val.length < 2) {
-      if (/^[cbap]:/.test(key) && key.length <= 400) out[key] = { at };
+      if (/^[cbapr]:/.test(key) && key.length <= 400) out[key] = { at };
       continue;
     }
     const v = cleanValue(key, val[1]);
@@ -238,6 +249,7 @@ function cleanValue(key: string, v: unknown): unknown {
   }
   if (key.startsWith('b:')) return HEX.test(id) && v === 1 ? 1 : undefined;
   if (key === 'p:noai') return v === 1 ? 1 : undefined;
+  if (key === 'r:code') return typeof v === 'string' && CODE.test(v) ? v : undefined;
   if (key.startsWith('a:') && key.length <= 400) {
     let path: unknown;
     try {

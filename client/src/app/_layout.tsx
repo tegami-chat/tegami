@@ -8,6 +8,7 @@ import { BackButton } from '@/components/back-button';
 import { AiConfirm } from '@/components/ai-confirm';
 import { AiProposals } from '@/components/ai-proposals';
 import { CallScreen } from '@/components/call-screen';
+import { CodeScreen } from '@/components/code-screen';
 import { DesktopShell } from '@/components/desktop-shell';
 import { Gate } from '@/components/gate';
 import { NameGate, useNameAsked } from '@/components/name-gate';
@@ -57,7 +58,7 @@ function StackBackButton() {
 
 function Shell() {
   const c = usePalette();
-  const { status, registration, myName } = useTegami();
+  const { status, registration, myName, newCode, dismissNewCode } = useTegami();
   const wide = useWide();
   const [nameAsked, markNameAsked] = useNameAsked();
   const path = usePathname();
@@ -69,6 +70,8 @@ function Shell() {
   if (status === 'loading') return null;
   // Every screen stays behind the gate until the account is open.
   if (status !== 'open') return <Gate locked={status === 'locked'} />;
+  // A new account's recovery code comes first: nothing else until the person says they kept it.
+  if (newCode) return <CodeScreen code={newCode} onKept={dismissNewCode} />;
   // Not registered with the relay (no invite code): the Turnstile check first.
   if (registration === 'needed' || registration === 'blocked' || registration === 'deleted') return <RegisterGate />;
   // A new account: ask once for a name (an account moved from another device brings its own).

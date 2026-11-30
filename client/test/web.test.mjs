@@ -234,6 +234,13 @@ const leaks = (page, needle) =>
   }, needle);
 const calls = (page) => page.evaluate(() => window.__calls);
 const button = (page, name) => page.getByRole('button', { name, exact: true });
+/** After a page load of a passkey account: unlocks when the lock screen shows, then waits for the text. */
+const gotoOpen = async (page, path, expect) => {
+  await page.goto(ORIGIN + path);
+  await page.waitForFunction((e) => document.body.innerText.includes('ロックを解除') || document.body.innerText.includes(e), expect, { timeout: 15000 });
+  if ((await page.evaluate(() => document.body.innerText)).includes('ロックを解除')) await page.getByRole('button', { name: 'ロックを解除', exact: true }).click();
+  await page.waitForFunction((e) => document.body.innerText.includes(e), expect, { timeout: 15000 });
+};
 /** Opens settings: the header link on a phone, the gear on the rail on a desktop (both are buttons named 設定). */
 const openSettings = async (page, part) => {
   await button(page, '設定').click();
@@ -250,11 +257,14 @@ async function waitOpen(page) {
   const isOpen = () =>
     page.evaluate(() => {
       const t = document.body.innerText;
-      return !!document.querySelector('[aria-label="友だち追加"]') && !t.includes('はじめる') && !t.includes('ロックを解除');
+      return !!document.querySelector('[aria-label="友だち追加"]') && !t.includes('アカウントを作成') && !t.includes('ロックを解除');
     });
+  const kept = page.getByRole('button', { name: '保管しました', exact: true });
   for (const end = Date.now() + 15000; Date.now() < end; ) {
+    // A new account's recovery code comes first; most tests do not care about it.
+    if (await kept.isVisible().catch(() => false)) await kept.click().catch(() => {});
     // A new account is asked for a name first; most tests do not care about it.
-    if (await skip.isVisible().catch(() => false)) await skip.click().catch(() => {});
+    else if (await skip.isVisible().catch(() => false)) await skip.click().catch(() => {});
     else if (await isOpen().catch(() => false)) return;
     await page.waitForTimeout(100);
   }
@@ -263,6 +273,8 @@ async function waitOpen(page) {
 /** A new account asks for a name first; tests that open an invite link right after starting skip it. */
 async function skipName(page) {
   const skip = page.getByRole('button', { name: 'あとで決める' });
+  const kept = page.getByRole('button', { name: '保管しました', exact: true });
+  if (await kept.waitFor({ state: 'visible', timeout: 3000 }).then(() => true, () => false)) await kept.click();
   await skip.waitFor({ state: 'visible', timeout: 10000 }).catch(() => {});
   if (await skip.isVisible().catch(() => false)) await skip.click();
 }
@@ -292,7 +304,7 @@ async function noRawKey(page) {
 /** Someone who starts without a passkey (fast) and has a name on their invite link. */
 async function person(browser, name) {
   const u = await newUser(browser, { prf: false });
-  await button(u.page, 'はじめる').click();
+  await button(u.page, 'アカウントを作成').click();
   await button(u.page, 'パスキーを使わずに始める').click();
   await waitOpen(u.page);
   await u.page.goto(ORIGIN + '/add');
@@ -622,7 +634,7 @@ async function main() {
 
     await test('Name screen: a new account is asked for a name once, and the name is kept', async () => {
       const u = await newUser(browser, { prf: false });
-      await button(u.page, 'はじめる').click();
+      await button(u.page, 'アカウントを作成').click();
       await button(u.page, 'パスキーを使わずに始める').click();
       await waitText(u.page, '名前を入れてください');
       await u.page.getByPlaceholder('相手に表示される名前').fill('テスト太郎');
@@ -635,7 +647,7 @@ async function main() {
 
     await test('PRF at create: starts with one prompt, reopens with the passkey', async () => {
       const u = await newUser(browser);
-      await button(u.page, 'はじめる').click();
+      await button(u.page, 'アカウントを作成').click();
       await waitOpen(u.page);
       const s = await storage(u.page);
       assert(s['tegami.vault'] && !s['tegami.device'], 'expected a passkey vault only');
@@ -650,7 +662,7 @@ async function main() {
 
     await test('PRF only on use: asks a second time, then starts', async () => {
       const u = await newUser(browser, { wrap: { stripCreatePrf: 'results' } });
-      await button(u.page, 'はじめる').click();
+      await button(u.page, 'アカウントを作成').click();
       await waitOpen(u.page);
       const c = await calls(u.page);
       assert(c.create === 1 && c.get === 1, `prompts: ${JSON.stringify(c)}`);
@@ -660,7 +672,7 @@ async function main() {
 
     await test('No PRF (enabled: false): offers retry and starting without a passkey', async () => {
       const u = await newUser(browser, { prf: false });
-      await button(u.page, 'はじめる').click();
+      await button(u.page, 'アカウントを作成').click();
       await waitText(u.page, 'このパスキーの保存先では、秘密鍵を守れませんでした');
       assert(await button(u.page, '保存先を選び直す').isVisible(), 'no retry button');
       await button(u.page, 'パスキーを使わずに始める').click();
@@ -677,7 +689,7 @@ async function main() {
 
     await test('Password manager without PRF (no result, passkey not offered back): no silent failure', async () => {
       const u = await newUser(browser, { wrap: { stripCreatePrf: 'all', failGet: true } });
-      await button(u.page, 'はじめる').click();
+      await button(u.page, 'アカウントを作成').click();
       await waitText(u.page, 'このパスキーの保存先では、秘密鍵を守れませんでした');
       assert(await button(u.page, '保存先を選び直す').isVisible(), 'no retry button');
       assert(!(await storage(u.page))['tegami.vault'], 'a vault was saved anyway');
@@ -686,7 +698,7 @@ async function main() {
 
     await test('Retry after a failed provider: choosing another store works', async () => {
       const u = await newUser(browser, { wrap: { stripCreatePrf: 'all', failGet: true } });
-      await button(u.page, 'はじめる').click();
+      await button(u.page, 'アカウントを作成').click();
       await waitText(u.page, '保存先を選び直す');
       // The person now picks the browser's own passkey store: lift the imitation.
       await u.page.evaluate(() => (window.__wrap = {}));
@@ -698,16 +710,16 @@ async function main() {
 
     await test('Cancel at create: stays on the start screen without a message', async () => {
       const u = await newUser(browser, { wrap: { failCreate: true } });
-      await button(u.page, 'はじめる').click();
+      await button(u.page, 'アカウントを作成').click();
       await u.page.waitForTimeout(500);
       const t = await text(u.page);
-      assert(t.includes('はじめる') && !t.includes('鍵を守れ') && !t.includes('使えませんでした'), `screen: ${t}`);
+      assert(t.includes('アカウントを作成') && !t.includes('鍵を守れ') && !t.includes('使えませんでした'), `screen: ${t}`);
       await u.context.close();
     });
 
     await test('No WebAuthn: starts without a passkey, no retry offered', async () => {
       const u = await newUser(browser, { wrap: { noWebAuthn: true }, authenticator: false });
-      await button(u.page, 'はじめる').click();
+      await button(u.page, 'アカウントを作成').click();
       await waitText(u.page, 'このブラウザではパスキーを使えません');
       assert(!(await button(u.page, '保存先を選び直す').count()), 'retry shown without WebAuthn');
       await button(u.page, 'パスキーを使わずに始める').click();
@@ -718,7 +730,7 @@ async function main() {
 
     await test('Passkey not found when opening: explains where the passkey is', async () => {
       const u = await newUser(browser);
-      await button(u.page, 'はじめる').click();
+      await button(u.page, 'アカウントを作成').click();
       await waitOpen(u.page);
       await u.page.reload();
       await u.page.evaluate(() => {
@@ -731,7 +743,7 @@ async function main() {
 
     await test('Tampered vault: reports the failure instead of opening', async () => {
       const u = await newUser(browser);
-      await button(u.page, 'はじめる').click();
+      await button(u.page, 'アカウントを作成').click();
       await waitOpen(u.page);
       await u.page.evaluate(() => {
         const v = JSON.parse(localStorage.getItem('tegami.vault'));
@@ -746,7 +758,7 @@ async function main() {
 
     await test('Writing the key out: asks for the passkey again, gives NIP-49 text, drops it on leaving', async () => {
       const u = await newUser(browser);
-      await button(u.page, 'はじめる').click();
+      await button(u.page, 'アカウントを作成').click();
       await waitOpen(u.page);
       await u.page.goto(ORIGIN + '/settings/account');
       await u.page.waitForFunction(() => document.body.innerText.includes('ロックを解除') || document.body.innerText.includes('秘密鍵を書き出す'), null, { timeout: 15000 });
@@ -783,7 +795,7 @@ async function main() {
 
     await test('Locked account: other screens stay behind the gate', async () => {
       const u = await newUser(browser);
-      await button(u.page, 'はじめる').click();
+      await button(u.page, 'アカウントを作成').click();
       await waitOpen(u.page);
       await u.page.goto(ORIGIN + '/add');
       await waitText(u.page, 'ロックを解除');
@@ -860,7 +872,7 @@ async function main() {
 
     await test('Two people: invite link, add, and a message arrives through the relay', async () => {
       const a = await newUser(browser);
-      await button(a.page, 'はじめる').click();
+      await button(a.page, 'アカウントを作成').click();
       await waitOpen(a.page);
       await a.page.goto(ORIGIN + '/add');
       await button(a.page, 'ロックを解除').click();
@@ -869,7 +881,7 @@ async function main() {
       const link = (await text(a.page)).match(/https:\/\/app\.tegami\.chat\/i#\S+/)[0];
       const b = await newUser(browser, { prf: false });
       await b.page.goto(link.replace('https://app.tegami.chat', ORIGIN));
-      await button(b.page, 'はじめる').click();
+      await button(b.page, 'アカウントを作成').click();
       await button(b.page, 'パスキーを使わずに始める').click();
       await skipName(b.page);
       await waitText(b.page, 'マイQRコード');
@@ -892,7 +904,7 @@ async function main() {
     await test('Photo: made smaller, encrypted before upload, shown to the other person', async () => {
       async function person(name) {
         const u = await newUser(browser, { prf: false });
-        await button(u.page, 'はじめる').click();
+        await button(u.page, 'アカウントを作成').click();
         await button(u.page, 'パスキーを使わずに始める').click();
         await waitOpen(u.page);
         await u.page.goto(ORIGIN + '/add');
@@ -954,7 +966,7 @@ async function main() {
 
     await test('Settings: key protection shown, crash reports only when allowed and scrubbed, export has no key', async () => {
       const u = await newUser(browser);
-      await button(u.page, 'はじめる').click();
+      await button(u.page, 'アカウントを作成').click();
       await waitOpen(u.page);
       await openSettings(u.page);
       await waitText(u.page, 'パスキー');
@@ -1029,10 +1041,10 @@ async function main() {
       };
       // A uses a passkey and has a friend B.
       const a = await newUser(browser);
-      await button(a.page, 'はじめる').click();
+      await button(a.page, 'アカウントを作成').click();
       await waitOpen(a.page);
       const b = await newUser(browser, { prf: false });
-      await button(b.page, 'はじめる').click();
+      await button(b.page, 'アカウントを作成').click();
       await button(b.page, 'パスキーを使わずに始める').click();
       await waitOpen(b.page);
       await b.page.goto(ORIGIN + '/add');
@@ -1131,7 +1143,7 @@ async function main() {
       await c.page.goto(ORIGIN + '/link#k=' + 'A'.repeat(43));
       await waitText(c.page, 'このリンクは使えません');
       await button(c.page, '新しく始める').click();
-      await button(c.page, 'はじめる').click();
+      await button(c.page, 'アカウントを作成').click();
       await button(c.page, 'パスキーを使わずに始める').click();
       await waitOpen(c.page);
       for (const u of [a, a2, b, c]) await u.context.close();
@@ -1209,7 +1221,7 @@ async function main() {
     await test('Connection dropped (phone put the browser away): messages still arrive after reconnecting', async () => {
       const make = async (name) => {
         const u = await newUser(browser, { prf: false });
-        await button(u.page, 'はじめる').click();
+        await button(u.page, 'アカウントを作成').click();
         await button(u.page, 'パスキーを使わずに始める').click();
         await waitOpen(u.page);
         await u.page.goto(ORIGIN + '/add');
@@ -1251,7 +1263,7 @@ async function main() {
         PushManager.prototype.getSubscription = async () => null;
       });
       await u.page.reload();
-      await button(u.page, 'はじめる').click();
+      await button(u.page, 'アカウントを作成').click();
       await button(u.page, 'パスキーを使わずに始める').click();
       await waitOpen(u.page);
       assert(await u.page.evaluate(async () => !!(await navigator.serviceWorker.getRegistration('/sw.js'))), 'the service worker is not registered');
@@ -1286,7 +1298,7 @@ async function main() {
       });
       const page = await context.newPage();
       await page.goto(ORIGIN + '/');
-      await button(page, 'はじめる').click();
+      await button(page, 'アカウントを作成').click();
       await button(page, 'パスキーを使わずに始める').click();
       await waitOpen(page);
       await openSettings(page);
@@ -1298,7 +1310,7 @@ async function main() {
       // Each person starts without a passkey (fast) and sets a name.
       async function person(name) {
         const u = await newUser(browser, { prf: false });
-        await button(u.page, 'はじめる').click();
+        await button(u.page, 'アカウントを作成').click();
         await button(u.page, 'パスキーを使わずに始める').click();
         await waitOpen(u.page);
         await u.page.goto(ORIGIN + '/add');
@@ -1799,6 +1811,8 @@ async function main() {
         await page.waitForFunction((e) => document.body.innerText.includes('ロックを解除') || document.body.innerText.includes(e), expect, { timeout: 15000 });
         if ((await text(page)).includes('ロックを解除')) await button(page, 'ロックを解除').click();
       };
+      // Passkey accounts of earlier tests keep a backup from their start: begin with none.
+      await fetch(`http://localhost:${RELAY_PORT}/_backups`, { method: 'DELETE' });
       const backups = async () => (await fetch(`http://localhost:${RELAY_PORT}/_backups`)).json();
       const until = async (cond, what) => {
         for (let i = 0; i < 60; i++) {
@@ -1823,7 +1837,7 @@ async function main() {
       /** Tries a code on a fresh browser. Returns the screen text after trying. */
       const tryCode = async (code, { use = false } = {}) => {
         const u = await newUser(browser, { prf: false });
-        await button(u.page, '復旧コードを使う').click();
+        await button(u.page, '復旧コードを入力').click();
         await u.page.getByPlaceholder('復旧コード').fill(code);
         await button(u.page, '復旧する').click();
         await u.page.waitForFunction(() => /受け取りました|コードが正しくありません/.test(document.body.innerText), null, { timeout: 15000 });
@@ -1834,10 +1848,10 @@ async function main() {
 
       // A (passkey) has a name and a friend B.
       const a = await newUser(browser);
-      await button(a.page, 'はじめる').click();
+      await button(a.page, 'アカウントを作成').click();
       await waitOpen(a.page);
       const b = await newUser(browser, { prf: false });
-      await button(b.page, 'はじめる').click();
+      await button(b.page, 'アカウントを作成').click();
       await button(b.page, 'パスキーを使わずに始める').click();
       await waitOpen(b.page);
       await b.page.goto(ORIGIN + '/add');
@@ -1856,10 +1870,10 @@ async function main() {
       const aNpub = (await text(a.page)).match(/npub1[0-9a-z]+/)[0];
       const aHex = nip19.decode(aNpub).data;
 
-      // Turn recovery on: the code is shown once.
+      // A passkey account has a code from the start (its screen was closed by waitOpen): a new one is shown once.
       await a.page.goto(ORIGIN + '/settings/account');
-      await openIfLocked(a.page, '復旧コードを作る');
-      await button(a.page, '復旧コードを作る').click();
+      await openIfLocked(a.page, 'コードを更新');
+      await button(a.page, 'コードを更新').click();
       await waitText(a.page, 'このコードを見られるのは今だけです');
       const code1 = (await a.page.getByTestId('recovery-code').innerText()).trim();
       assert(/^([2-9A-HJ-NP-Z]{4}-){6}[2-9A-HJ-NP-Z]{4}$/.test(code1), `code format: ${code1}`);
@@ -1951,7 +1965,7 @@ async function main() {
       // Wrong codes fail cleanly and leave the start screen as it was.
       for (const wrong of ['2222-3333-4444-5555-6666-7777-8888', 'hello']) {
         const w = await tryCode(wrong);
-        assert(w.t.includes('コードが正しくありません') && w.t.includes('はじめる'), `wrong code screen: ${w.t.slice(0, 120)}`);
+        assert(w.t.includes('コードが正しくありません') && w.t.includes('アカウントを作成'), `wrong code screen: ${w.t.slice(0, 120)}`);
       }
 
       // A new code: the old one stops working, the new one works.
@@ -1965,10 +1979,11 @@ async function main() {
       assert((await tryCode(code1)).t.includes('コードが正しくありません'), 'the old code still works');
       assert((await tryCode(code2)).t.includes('えーさんのアカウントを受け取りました'), 'the new code does not work');
 
-      // The restored device still has the old code: its next refresh finds the backup gone
-      // and turns recovery off there instead of bringing the old code back.
+      // The restored device had the old code: the new one reaches it with the account's sync (the code
+      // is part of it), so it neither brings the old backup back nor turns recovery off.
       await r.u.page.goto(ORIGIN + '/settings/account');
-      await waitText(r.u.page, '復旧コードを作る');
+      await waitText(r.u.page, 'コードを更新');
+      await r.u.page.waitForTimeout(3000);
       assert((await backups()).length === 1, 'the old code came back');
       assert((await tryCode(code1)).t.includes('コードが正しくありません'), 'the old code works again');
       await r.u.context.close();
@@ -1977,9 +1992,120 @@ async function main() {
       await button(a.page, '保管しました').click();
       await button(a.page, '復旧コードを削除').click();
       await waitText(a.page, '復旧コードを作る');
-      assert((await backups()).length === 0, 'the backup is still on the relay');
+      await until(async () => (await backups()).length === 0, 'the backup is still on the relay');
       assert((await tryCode(code2)).t.includes('コードが正しくありません'), 'the code works after turning off');
       for (const u of [a, b]) await u.context.close();
+    });
+
+    await test('Passkey account: the code screen blocks until 保管しました, and a refresh before that shows it again', async () => {
+      await fetch(`http://localhost:${RELAY_PORT}/_backups`, { method: 'DELETE' });
+      const u = await newUser(browser);
+      await button(u.page, 'アカウントを作成').click();
+      await waitText(u.page, 'パスワード管理アプリか紙に保管してください');
+      const code = (await u.page.getByTestId('recovery-code').innerText()).trim();
+      assert(/^([2-9A-HJ-NP-Z]{4}-){6}[2-9A-HJ-NP-Z]{4}$/.test(code), `code format: ${code}`);
+      assert((await u.page.locator('[aria-label="友だち追加"]').count()) === 0, 'the app is behind the code screen');
+      // The code is not kept in the clear.
+      assert(!Object.values(await storage(u.page)).some((v) => v.includes(code.replace(/-/g, ''))), 'the code is in storage in the clear');
+      await u.page.reload();
+      await button(u.page, 'ロックを解除').click();
+      await waitText(u.page, 'パスワード管理アプリか紙に保管してください');
+      assert((await u.page.getByTestId('recovery-code').innerText()).trim() === code, 'another code after a reload');
+      await button(u.page, '保管しました').click();
+      await waitOpen(u.page);
+      // The backup and the wrapped code are on the relay.
+      for (let i = 0; i < 100; i++) {
+        const b = await (await fetch(`http://localhost:${RELAY_PORT}/_backups`)).json();
+        const w = await (await fetch(`http://localhost:${RELAY_PORT}/_wraps`)).json();
+        if (b.length === 1 && w.length === 1) break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      assert((await (await fetch(`http://localhost:${RELAY_PORT}/_backups`)).json()).length === 1, 'no backup on the relay');
+      assert((await (await fetch(`http://localhost:${RELAY_PORT}/_wraps`)).json()).length === 1, 'no wrapped code on the relay');
+      await u.page.reload();
+      await button(u.page, 'ロックを解除').click();
+      await waitOpen(u.page);
+      assert(!(await text(u.page)).includes('パスワード管理アプリか紙に保管してください'), 'the code screen came back after 保管しました');
+      await u.context.close();
+    });
+
+    await test('Logout and login: with the same passkey the account comes back (name, friend) and no new passkey is made', async () => {
+      await fetch(`http://localhost:${RELAY_PORT}/_backups`, { method: 'DELETE' });
+      const u = await newUser(browser);
+      await button(u.page, 'アカウントを作成').click();
+      await waitOpen(u.page);
+      const friend = await person(browser, 'ともだち');
+      await gotoOpen(u.page, '/add', 'マイQRコード');
+      await u.page.getByPlaceholder('https://app.tegami.chat/i#npub…').fill(friend.link);
+      await button(u.page, '追加').click();
+      await u.page.getByPlaceholder('メッセージ').waitFor();
+      await gotoOpen(u.page, '/add', 'マイQRコード');
+      await u.page.getByPlaceholder('自分の名前').fill('じゅん');
+      const data = async () => (await (await fetch(`http://localhost:${RELAY_PORT}/_backups`)).json())[0]?.data;
+      // The backup follows the name and the friend: wait until it stops changing.
+      let last = '';
+      let same = 0;
+      for (let i = 0; i < 100 && same < 8; i++) {
+        const d = await data();
+        same = d && d === last ? same + 1 : 0;
+        last = d ?? '';
+        await new Promise((r) => setTimeout(r, 300));
+      }
+      const passkeys = async () => (await u.cdp.send('WebAuthn.getCredentials', { authenticatorId: u.authenticatorId })).credentials.length;
+      assert((await passkeys()) === 1, 'setup: one passkey');
+
+      await gotoOpen(u.page, '/settings/account', 'この端末のアカウント');
+      await button(u.page, 'ログアウト').click();
+      await waitText(u.page, 'このパスキーで、またログインできます。30日より前のトークは戻りません。');
+      assert((await text(u.page)).includes('ログアウトしますか？'), 'the happy path title');
+      await u.page.getByTestId('dialog').getByRole('button', { name: 'ログアウト', exact: true }).click();
+      await button(u.page, 'アカウントを作成').waitFor({ timeout: 10000 });
+      assert((await sealedNames(u.page)).length === 0, 'encrypted records left after logout');
+
+      await button(u.page, 'ログイン').click();
+      await waitOpen(u.page);
+      assert(!(await text(u.page)).includes('パスワード管理アプリか紙に保管してください'), 'a code screen after logging in');
+      await waitText(u.page, 'ともだち');
+      await gotoOpen(u.page, '/add', 'マイQRコード');
+      assert((await u.page.getByPlaceholder('自分の名前').inputValue()) === 'じゅん', 'the name did not come back');
+      assert((await passkeys()) === 1, 'logging in made another passkey');
+      // The account is protected by that passkey again.
+      assert(Object.keys(await storage(u.page)).some((k) => k.endsWith('.vault')) && !Object.keys(await storage(u.page)).some((k) => k.endsWith('.device')), 'no passkey vault after logging in');
+      for (const x of [u, friend]) await x.context.close();
+    });
+
+    await test('Logout without a wrapped code: says the passkey cannot log back in, shows the code kept on this device, then logs out', async () => {
+      await fetch(`http://localhost:${RELAY_PORT}/_backups`, { method: 'DELETE' });
+      const u = await newUser(browser);
+      await button(u.page, 'アカウントを作成').click();
+      await waitText(u.page, 'パスワード管理アプリか紙に保管してください');
+      const code = (await u.page.getByTestId('recovery-code').innerText()).trim();
+      await button(u.page, '保管しました').click();
+      await waitOpen(u.page);
+      for (let i = 0; i < 100 && !(await (await fetch(`http://localhost:${RELAY_PORT}/_backups`)).json()).length; i++) await new Promise((r) => setTimeout(r, 100));
+      await fetch(`http://localhost:${RELAY_PORT}/_wraps`, { method: 'DELETE' });
+      await gotoOpen(u.page, '/settings/account', 'この端末のアカウント');
+      await button(u.page, 'ログアウト').click();
+      await waitText(u.page, 'このパスキーでは、またログインできません');
+      assert((await text(u.page)).includes('ログアウトする前に、復旧コードを書き留めてください。'), 'the body');
+      // Cancel: nothing changes.
+      await u.page.getByTestId('dialog').getByRole('button', { name: 'キャンセル', exact: true }).click();
+      assert((await sealedNames(u.page)).length > 0, 'cancel logged out');
+      await button(u.page, 'ログアウト').click();
+      await waitText(u.page, 'このパスキーでは、またログインできません');
+      await button(u.page, '復旧コードを表示').click();
+      await waitText(u.page, 'パスワード管理アプリか紙に保管してください');
+      assert((await u.page.getByTestId('recovery-code').innerText()).trim() === code, 'not the code made at the start');
+      await button(u.page, '保管しました').click();
+      await button(u.page, 'アカウントを作成').waitFor({ timeout: 10000 });
+      // The code kept on paper still brings the account back.
+      const r = await newUser(browser, { prf: false });
+      await button(r.page, '復旧コードを入力').click();
+      await r.page.getByPlaceholder('復旧コード').fill(code);
+      await button(r.page, '復旧する').click();
+      await waitText(r.page, '受け取りました');
+      await u.context.close();
+      await r.context.close();
     });
 
     await test('Unread: counts on the list and the tab, cleared by opening the chat; own messages never count; the switch hides them', async () => {
@@ -2226,7 +2352,7 @@ async function main() {
         const aiLink = cli('init', '--name', 'クロード', '--model', 'Anthropic Claude').match(/https:\/\/app\.tegami\.chat\/i#\S+/)[0];
         const u = await newUser(browser);
         await u.page.goto(aiLink.replace('https://app.tegami.chat', ORIGIN));
-        await button(u.page, 'はじめる').click();
+        await button(u.page, 'アカウントを作成').click();
         await waitText(u.page, 'Anthropic Claude');
         // My link carries my invite code once the relay has answered: the AI registers with it.
         await u.page.waitForFunction(() => /&c=[a-z2-9]+/.test(document.body.innerText), null, { timeout: 10000 });
@@ -2612,7 +2738,7 @@ async function main() {
       await waitText(u.page, '使用中');
       await button(u.page, 'アカウントを追加').click();
       await button(u.page, 'キャンセル').waitFor();
-      await button(u.page, 'はじめる').click();
+      await button(u.page, 'アカウントを作成').click();
       await button(u.page, 'パスキーを使わずに始める').click();
       await waitOpen(u.page);
       let t = await text(u.page);
@@ -2683,7 +2809,7 @@ async function main() {
       // Closing the app while adding: the empty account is gone next time, and the first one opens.
       await u.page.goto(ORIGIN + '/settings/account');
       await button(u.page, 'アカウントを追加').click();
-      await button(u.page, 'はじめる').waitFor();
+      await button(u.page, 'アカウントを作成').waitFor();
       await u.page.evaluate(() => {
         const i = JSON.parse(localStorage.getItem('tegami.accounts'));
         i.current = 'main';
@@ -2713,7 +2839,7 @@ async function main() {
       });
       await u.page.reload();
       const begin = async () => {
-        await button(u.page, 'はじめる').click();
+        await button(u.page, 'アカウントを作成').click();
         await button(u.page, 'パスキーを使わずに始める').click();
         await waitOpen(u.page);
       };
@@ -2785,7 +2911,7 @@ async function main() {
         throw new Error(`no notification ${what}: ${JSON.stringify(await notices())}`);
       };
       const begin = async (name) => {
-        await button(u.page, 'はじめる').click();
+        await button(u.page, 'アカウントを作成').click();
         await button(u.page, 'パスキーを使わずに始める').click();
         await waitOpen(u.page);
         await u.page.goto(ORIGIN + '/settings/profile');
@@ -2924,7 +3050,7 @@ async function main() {
         // C opens A's invite link: registered as invited by A, even though C starts a new account.
         const c = await newUser(browser, { prf: false });
         await c.page.goto(a.link.replace('https://app.tegami.chat', ORIGIN));
-        await button(c.page, 'はじめる').click();
+        await button(c.page, 'アカウントを作成').click();
         await button(c.page, 'パスキーを使わずに始める').click();
         await skipName(c.page);
         await waitText(c.page, 'マイQRコード');
@@ -3208,6 +3334,7 @@ async function main() {
       await p.getByText('閉じる').click().catch(() => {});
 
       // The recovery backup carries them, and follows a change made after the code was made.
+      await fetch(`http://localhost:${RELAY_PORT}/_backups`, { method: 'DELETE' });
       await p.goto(ORIGIN + '/settings/account');
       await button(p, '復旧コードを作る').click();
       await waitText(p, 'このコードを見られるのは今だけです');
@@ -3225,7 +3352,7 @@ async function main() {
       assert(after.all.contacts === true, 'the new switch was not saved');
 
       const r = await newUser(browser, { prf: false });
-      await button(r.page, '復旧コードを使う').click();
+      await button(r.page, '復旧コードを入力').click();
       await r.page.getByPlaceholder('復旧コード').fill(code);
       await button(r.page, '復旧する').click();
       await waitText(r.page, '受け取りました');
@@ -4728,7 +4855,7 @@ async function main() {
       const code = (await a.page.getByTestId('recovery-code').innerText()).trim();
       await button(a.page, '保管しました').click();
       const r = await newUser(browser, { prf: false });
-      await button(r.page, '復旧コードを使う').click();
+      await button(r.page, '復旧コードを入力').click();
       await r.page.getByPlaceholder('復旧コード').fill(code);
       await button(r.page, '復旧する').click();
       await waitText(r.page, 'あゆみさんのアカウントを受け取りました');
@@ -4765,7 +4892,7 @@ async function main() {
       const put = await fetch(url, { method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: `Nostr ${btoa(JSON.stringify(auth))}` }, body });
       assert(put.ok, `old backup upload: ${put.status}`);
       const o = await newUser(browser, { prf: false });
-      await button(o.page, '復旧コードを使う').click();
+      await button(o.page, '復旧コードを入力').click();
       await o.page.getByPlaceholder('復旧コード').fill(oldCode);
       await button(o.page, '復旧する').click();
       await waitText(o.page, 'むかしさんのアカウントを受け取りました');
@@ -5182,7 +5309,7 @@ async function main() {
       await button(page, 'ライト').click();
       assert((await ink()) === 'rgb(23, 29, 25)', `light ink: ${await ink()}`);
       // After starting, the same switch is in the settings.
-      await button(page, 'はじめる').click();
+      await button(page, 'アカウントを作成').click();
       await waitOpen(page);
       await openSettings(page);
       await waitText(page, '画面の色');
@@ -5292,12 +5419,12 @@ async function main() {
       await relaySend(x, wrapTo(x, u.hex, rumorTo(x, u.hex, 'いちさんへの手紙')));
       await u.page.goto(ORIGIN + '/');
       await waitText(u.page, 'いちさんへの手紙');
-      // With one account, the list offers no removing (settings has "この端末から削除").
+      // With one account, the list offers no removing (settings has "ログアウト").
       await openSettings(u.page, 'アカウント');
       await waitText(u.page, '使用中');
       assert((await u.page.getByRole('button', { name: /^この端末から削除（/ }).count()) === 0, 'removing offered in the list with one account');
       await button(u.page, 'アカウントを追加').click();
-      await button(u.page, 'はじめる').click();
+      await button(u.page, 'アカウントを作成').click();
       await button(u.page, 'パスキーを使わずに始める').click();
       await waitOpen(u.page);
       await u.page.goto(ORIGIN + '/add');
@@ -5326,11 +5453,14 @@ async function main() {
       await waitText(u.page, '使用中');
       assert(!(await text(u.page)).includes('いち'), 'the removed account is still listed');
       // The one left is removed from settings: the first screen, with nothing kept.
-      await button(u.page, 'この端末から削除').click();
-      await waitText(u.page, 'をこの端末から削除しますか？');
-      await shot(u.page, 'remove-here-dialog', '設定の「この端末から削除」を押した時の確認');
-      await u.page.getByTestId('dialog').getByRole('button', { name: '削除', exact: true }).click();
-      await button(u.page, 'はじめる').waitFor({ timeout: 10000 });
+      // This one has no passkey to log back in with: the code is shown first, and 保管しました logs out.
+      await button(u.page, 'ログアウト').click();
+      await waitText(u.page, 'このパスキーでは、またログインできません');
+      await shot(u.page, 'remove-here-dialog', '設定の「ログアウト」を押した時の確認（パスキーでまたログインできない時）');
+      await button(u.page, '復旧コードを表示').click();
+      await waitText(u.page, 'パスワード管理アプリか紙に保管してください');
+      await button(u.page, '保管しました').click();
+      await button(u.page, 'アカウントを作成').waitFor({ timeout: 10000 });
       s = await storage(u.page);
       assert(!Object.keys(s).some((k) => k.endsWith('.device') || k.endsWith('.messages') || k.endsWith('.contacts')), `storage left: ${Object.keys(s)}`);
       assert((await sealedNames(u.page)).length === 0, `encrypted records left: ${await sealedNames(u.page)}`);
@@ -5375,7 +5505,7 @@ async function main() {
       await waitText(a.page, 'けすひとのアカウントを削除しますか？');
       await shot(a.page, 'delete-account-dialog', '設定の「アカウントを削除」を押した時の確認（元に戻せない）');
       await a.page.getByTestId('dialog').getByRole('button', { name: '削除', exact: true }).click();
-      await button(a.page, 'はじめる').waitFor({ timeout: 15000 });
+      await button(a.page, 'アカウントを作成').waitFor({ timeout: 15000 });
       const deleted = await (await fetch(`http://localhost:${RELAY_PORT}/_deleted`)).json();
       assert(deleted.includes(hex), 'the relay did not delete the account');
       const members = await (await fetch(`http://localhost:${RELAY_PORT}/_members`)).json();
@@ -5395,7 +5525,7 @@ async function main() {
       await waitText(a2.page, 'このアカウントは削除済みです。この端末からも削除してください。');
       await shot(a2.page, 'deleted-elsewhere', 'ほかの端末でアカウントが削除された時');
       await button(a2.page, 'この端末から削除').click();
-      await button(a2.page, 'はじめる').waitFor({ timeout: 10000 });
+      await button(a2.page, 'アカウントを作成').waitFor({ timeout: 10000 });
       for (const u of [a, a2, b]) await u.context.close();
     });
 
@@ -5548,7 +5678,7 @@ async function main() {
 
     await test('At rest: with a passkey nothing is read before the passkey opens the account, and a save made before then does not erase it', async () => {
       const u = await newUser(browser);
-      await button(u.page, 'はじめる').click();
+      await button(u.page, 'アカウントを作成').click();
       await waitOpen(u.page);
       await button(u.page, '友だち追加').click();
       await waitText(u.page, 'マイQRコード');

@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { Image, Modal, Platform, Pressable, Share, StyleSheet, Text, View } from 'react-native';
 
 import { AccountList } from '@/components/account-list';
+import { CodeScreen } from '@/components/code-screen';
 import { Dialog } from '@/components/dialog';
 import { ActionRow, Group, LinkRow, SettingsPage, settingsStyles } from '@/components/settings-ui';
 import { Palette, usePalette } from '@/constants/theme';
@@ -24,9 +25,16 @@ export default function AccountSettings() {
     me,
     removeFromDevice,
     deleteAccount,
+    prepareLogout,
+    codeForLogout,
   } = useTegami();
   const accountLabel = myName || (me ? shortId(me) : '');
-  const [confirm, setConfirm] = useState<null | 'here' | 'everywhere'>(null);
+  // 'logout' (the person can log back in with this passkey), 'logout-cannot' (they could not: write the code down
+  // first), 'logout-pending' (the first backup is not uploaded yet: not now).
+  const [confirm, setConfirm] = useState<null | 'logout' | 'logout-cannot' | 'logout-pending' | 'everywhere'>(null);
+  const [logoutBusy, setLogoutBusy] = useState(false);
+  // The recovery code shown before such a logout. Pressing 保管しました logs out.
+  const [logoutCode, setLogoutCode] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteFailed, setDeleteFailed] = useState(false);
 
@@ -43,6 +51,32 @@ export default function AccountSettings() {
     setConfirm(null);
     leave();
     await removeFromDevice();
+  }
+
+  // Logging out asks for the passkey first, to check the person can log back in with it.
+  async function startLogout() {
+    setLogoutBusy(true);
+    setRecoveryFailed(null);
+    try {
+      const r = await prepareLogout();
+      setConfirm(r === 'ok' ? 'logout' : r === 'cannot' ? 'logout-cannot' : 'logout-pending');
+    } catch {
+      // The passkey prompt was cancelled: nothing changes.
+    } finally {
+      setLogoutBusy(false);
+    }
+  }
+
+  async function showLogoutCode() {
+    setConfirm(null);
+    setLogoutBusy(true);
+    try {
+      setLogoutCode(await codeForLogout());
+    } catch {
+      setRecoveryFailed('make');
+    } finally {
+      setLogoutBusy(false);
+    }
   }
 
   async function deleteEverywhere() {
@@ -137,16 +171,47 @@ export default function AccountSettings() {
   const until = transfer ? new Date(transfer.expiresAt * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
 
   const dialogs = (
+    <>
+    <Modal visible={!!logoutCode} animationType="slide" onRequestClose={() => {}}>
+      {logoutCode && (
+        <CodeScreen
+          code={logoutCode}
+          onKept={() => {
+            setLogoutCode(null);
+            void removeHere();
+          }}
+        />
+      )}
+    </Modal>
     <Modal transparent visible={!!confirm} onRequestClose={() => setConfirm(null)}>
-      {confirm === 'here' && (
+      {confirm === 'logout' && (
         <Dialog
-          title={`${accountLabel}をこの端末から削除しますか？`}
-          text="この端末のトーク履歴と設定が消えます。ほかの端末も復旧コードも無い時は、このアカウントに二度と戻れません。"
+          title="ログアウトしますか？"
+          text="このパスキーで、またログインできます。30日より前のトークは戻りません。"
           onClose={() => setConfirm(null)}
           buttons={[
             { label: 'キャンセル', variant: 'outlined', onPress: () => setConfirm(null) },
-            { label: '削除', variant: 'danger', onPress: () => void removeHere() },
+            { label: 'ログアウト', variant: 'danger', onPress: () => void removeHere() },
           ]}
+        />
+      )}
+      {confirm === 'logout-cannot' && (
+        <Dialog
+          title="このパスキーでは、またログインできません"
+          text="ログアウトする前に、復旧コードを書き留めてください。"
+          onClose={() => setConfirm(null)}
+          buttons={[
+            { label: '復旧コードを表示', variant: 'danger', onPress: () => void showLogoutCode() },
+            { label: 'キャンセル', variant: 'outlined', onPress: () => setConfirm(null) },
+          ]}
+        />
+      )}
+      {confirm === 'logout-pending' && (
+        <Dialog
+          title="いまはログアウトできません"
+          text="復旧コードを預けられませんでした。時間をおいてやり直してください。"
+          onClose={() => setConfirm(null)}
+          buttons={[{ label: '閉じる', variant: 'outlined', onPress: () => setConfirm(null) }]}
         />
       )}
       {confirm === 'everywhere' && (
@@ -161,6 +226,7 @@ export default function AccountSettings() {
         />
       )}
     </Modal>
+    </>
   );
 
   return (
@@ -229,7 +295,7 @@ export default function AccountSettings() {
 
       <Text style={s.heading}>アカウントの削除</Text>
       <Group>
-        <ActionRow label="この端末から削除" danger onPress={() => setConfirm('here')} disabled={deleting} />
+        <ActionRow label="ログアウト" danger onPress={startLogout} disabled={deleting || logoutBusy} />
         <ActionRow label={deleting ? '削除しています' : 'アカウントを削除'} danger onPress={() => setConfirm('everywhere')} disabled={deleting} />
       </Group>
       {deleteFailed && <Text style={s.note}>アカウントを削除できませんでした。通信を確認して、もう一度試してください。</Text>}

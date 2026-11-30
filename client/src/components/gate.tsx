@@ -12,8 +12,9 @@ import { accounts, accountWithKey, adding, cancelAdd, readyAccounts } from '@/li
 import { useInsets } from '@/lib/insets';
 import { RELAYS, useTegami } from '@/lib/tegami';
 import { restoreFromCode, setRestoredKeys, takeRestoredKeys } from '@/lib/recovery';
+import { restoreWithPasskey } from '@/lib/passkey-login';
 import { arrival, bundleSecret, receiveTransfer, takeLinkKey, transferKey, type Bundle } from '@/lib/transfer';
-import { PasskeyUnsupportedError, passkeysAvailable } from '@/lib/vault';
+import { type Ceremony, PasskeyUnsupportedError, evaluateBoth, passkeysAvailable } from '@/lib/vault';
 
 // A cancelled or timed-out passkey prompt is not an error worth showing.
 function isCancel(e: unknown) {
@@ -88,6 +89,38 @@ export function Gate({ locked }: { locked: boolean }) {
     };
   }, [key]);
 
+  // Logging in with a passkey that already has this account (browser): the passkey that was used, until the account opens.
+  const [loginPasskey, setLoginPasskey] = useState<Ceremony | null>(null);
+  const [loginFailed, setLoginFailed] = useState<null | 'guide' | 'network'>(null);
+
+  async function login() {
+    setBusy(true);
+    setFailed(false);
+    setLoginFailed(null);
+    try {
+      const passkey = await evaluateBoth();
+      const r = await restoreWithPasskey(passkey.prf2);
+      if (!r.ok) {
+        setLoginFailed(r.reason === 'network' ? 'network' : 'guide');
+        return;
+      }
+      setRestoredKeys(r.keys);
+      arrival.moved = true;
+      // An account this device already has: the switch screen below, not a second copy.
+      if (accountWithKey(getPublicKey(bundleSecret(r.bundle)))) {
+        setLoginPasskey(passkey);
+        setMoving({ state: 'ready', bundle: r.bundle });
+        return;
+      }
+      await start(r.bundle, passkey);
+    } catch (e) {
+      if (e instanceof PasskeyUnsupportedError) setLoginFailed('guide');
+      else if (!isCancel(e)) setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function go() {
     setBusy(true);
     setFailed(false);
@@ -99,7 +132,7 @@ export function Gate({ locked }: { locked: boolean }) {
         await startWithoutPasskey(moved);
         return;
       }
-      await (locked ? unlock() : start(moved));
+      await (locked ? unlock() : start(moved, loginPasskey ?? undefined));
     } catch (e) {
       if (e instanceof PasskeyUnsupportedError && !locked) setUnsupported(true);
       else if (!isCancel(e)) setFailed(true);
@@ -181,11 +214,18 @@ export function Gate({ locked }: { locked: boolean }) {
         <>
           {!locked && <Consent />}
           <Pressable style={({ pressed }) => [s.primary, busy && s.busy, pressed && s.pressed]} onPress={go} disabled={busy} role="button">
-            <Text style={s.primaryText}>{locked ? 'ロックを解除' : moved ? (Platform.OS === 'web' ? 'この端末で使う' : '同意してこの端末で使う') : Platform.OS === 'web' ? 'はじめる' : '同意してはじめる'}</Text>
+            <Text style={s.primaryText}>{locked ? 'ロックを解除' : moved ? (Platform.OS === 'web' ? 'この端末で使う' : '同意してこの端末で使う') : Platform.OS === 'web' ? 'アカウントを作成' : '同意してはじめる'}</Text>
           </Pressable>
+          {!locked && !moved && Platform.OS === 'web' && passkeysAvailable() && (
+            <Pressable style={({ pressed }) => [s.outlined, busy && s.busy, pressed && s.pressed]} onPress={login} disabled={busy} role="button">
+              <Text style={s.outlinedText}>ログイン</Text>
+            </Pressable>
+          )}
         </>
       )}
       {failed && <Text style={s.notice}>{'パスキーを使えませんでした。\nもう一度押してください。'}</Text>}
+      {loginFailed === 'guide' && <Text style={s.notice}>このパスキーでは、ログインできませんでした。「復旧コードを入力」から、復旧コードで戻してください。</Text>}
+      {loginFailed === 'network' && <Text style={s.notice}>通信できませんでした。通信を確認して、もう一度試してください。</Text>}
       {missed && (
         <Text style={s.notice}>
           パスワード管理アプリの画面が出た時は、その画面で「ブラウザや端末のパスキーを使う」を選んでください。
@@ -236,7 +276,7 @@ export function Gate({ locked }: { locked: boolean }) {
               <Text style={s.outlinedText}>ほかの端末から受け取る</Text>
             </Pressable>
             <Pressable style={s.quiet} onPress={() => setRestoring('input')} role="button">
-              <Text style={s.quietText}>復旧コードを使う</Text>
+              <Text style={s.quietText}>復旧コードを入力</Text>
             </Pressable>
           </>
         ))}

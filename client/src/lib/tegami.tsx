@@ -105,8 +105,27 @@ import { bundleSecret, cleanStamps, sendTransfer, type Bundle } from './transfer
 import { disablePush, enablePush, refreshPush, replaceSubscription, type PushState } from './push';
 import { SIGNAL_KIND, freshSignal, wrapQuiet, wrapSignal } from './signal';
 import { type Page, catchUp } from './catch-up';
-import { BackupGoneError, type BackupRef, RecoveryError, clearLocal, deleteBackup, deriveKeys, loadLocal, makeCode, putBackup, recoveryOnHere, saveLocal, takeRestoredKeys } from './recovery';
-import { createVault, unlockVault, type Vault } from './vault';
+import {
+  BackupGoneError,
+  type BackupRef,
+  type LocalRecovery,
+  RecoveryError,
+  type RecoveryKeys,
+  clearLocal,
+  deleteBackup,
+  deriveKeys,
+  formatCode,
+  loadLocal,
+  makeCode,
+  putBackup,
+  putWrap,
+  recoveryOnHere,
+  restoreFromCode,
+  saveLocal,
+  takeRestoredKeys,
+} from './recovery';
+import { backupIsMine, restoreWithPasskey, slotFor, wrapCode } from './passkey-login';
+import { type Ceremony, PasskeyUnsupportedError, createPasskey, evaluateBoth, passkeysAvailable, seal, unlockVault, type Vault } from './vault';
 import { canVerifyOwner, verifyOwner } from './export-auth';
 import { exportEncryptedKey as sealKey } from './key-export';
 import { TURNSTILE_SITEKEY, askRelay, forgetInviteCode, keptInviteCode, type Registration } from './register';
@@ -329,7 +348,21 @@ type TegamiState = {
    * Creates a key protected by a new passkey. Throws PasskeyUnsupportedError when not possible.
    * With a bundle (an account moved from another device), uses that key, name and contacts.
    */
-  start: (moved?: Bundle) => Promise<void>;
+  start: (moved?: Bundle, login?: Ceremony) => Promise<void>;
+  /**
+   * The recovery code made with a new account, shown (7 groups of 4) until the person says it is kept.
+   * While it is set, the app shows only the code screen.
+   */
+  newCode: string | null;
+  dismissNewCode: () => void;
+  /**
+   * Before logging out: asks for the passkey and checks the person can log in with it again (the wrapped
+   * code opens, and the backup it opens holds this account). 'cannot': they could not log back in with this
+   * passkey. 'pending': the first backup could not be uploaded, so nothing is safe to log out of yet.
+   */
+  prepareLogout: () => Promise<'ok' | 'cannot' | 'pending'>;
+  /** The recovery code to write down before logging out without a passkey login: this device's code, or a new one. */
+  codeForLogout: () => Promise<string>;
   /** Creates a key kept on this device only (no passkey can protect it). */
   startWithoutPasskey: (moved?: Bundle) => Promise<void>;
   /** Sends this account to another device. Returns a 10-minute link to open there. */
@@ -645,6 +678,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const lastProfileAt = useRef(0);
   const [crashReports, setCrashReportsState] = useState(false);
   const [recoveryOn, setRecoveryOn] = useState(false);
+  const [newCode, setNewCode] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [readAt, setReadAt] = useState<Record<string, number>>({});
   const [setupAt, setSetupAt] = useState(0);
@@ -1363,7 +1397,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   // An account restored with a recovery code keeps recovery on with the same code.
-  const adopt = useCallback(async (moved: Bundle, sk: Uint8Array) => {
+  // restored: the keys of the code the account was restored with. wrap: this device's new passkey's wrapped
+  // code, put on the relay once the backup upload goes through.
+  const adopt = useCallback(async (moved: Bundle, sk: Uint8Array, restored: RecoveryKeys | null, wrap?: { id: string; body: string }) => {
     save(k('myName'), moved.myName);
     save(k('contacts'), moved.contacts);
     save(k('groups'), moved.groups);
@@ -1399,12 +1435,17 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     // Every message of the old device, fetched once the account is open (lib/history.ts).
     if (moved.history?.length) save(k('historyPending'), moved.history);
     else remove(k('historyPending'));
-    const keys = takeRestoredKeys();
-    if (keys) {
-      await saveLocal(sk, { keys, stale: [] });
+    const movedCode = ledgerRef.current?.['r:code']?.v;
+    if (restored) {
+      // With a new passkey's wrapped code to put on the relay, the upload is done again (the create path).
+      await saveLocal(sk, { keys: restored, stale: [], ...(wrap ? { pending: true, wrap } : {}) });
+      setRecoveryOn(true);
+    } else if (typeof movedCode === 'string') {
+      // The link brought my current recovery code (the ledger's r:code): this device keeps the backup up to date too.
+      await saveLocal(sk, { keys: await deriveKeys(movedCode), stale: [], pending: true, ...(wrap ? { wrap } : {}) });
       setRecoveryOn(true);
     } else {
-      // An account moved by link starts without recovery on this device.
+      // An account moved by link without a code starts without recovery on this device.
       clearLocal();
       setRecoveryOn(false);
     }
@@ -1422,13 +1463,43 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   }, [setPending]);
 
   const start = useCallback(
-    async (moved?: Bundle) => {
+    async (moved?: Bundle, login?: Ceremony) => {
       const sk = moved ? bundleSecret(moved) : generateSecretKey();
-      const v = await createVault(sk as Uint8Array<ArrayBuffer>);
+      // Logging in with an existing passkey seals the key with that passkey; otherwise a new passkey is made
+      // (named after the account when it is known).
+      const c = login ?? (await createPasskey(moved?.myName));
+      const v = await seal(sk as Uint8Array<ArrayBuffer>, c.prf1, c.credentialId);
+      const restored = takeRestoredKeys();
+      // A new passkey's wrapped copy of the current recovery code, so this passkey can log in later.
+      let wrap: { id: string; body: string } | undefined;
+      const known = restored?.code ?? ((moved?.sync?.['r:code'] as [number, unknown] | undefined)?.[1] as string | undefined);
+      if (!login && c.prf2 && known) {
+        try {
+          const slot = await slotFor(c.prf2);
+          wrap = { id: slot.slotId, body: await wrapCode(known, slot) };
+        } catch {
+          // Not a code: no wrapped copy.
+        }
+      }
       // Open the encrypted records first: adopt() and the code after it save into them.
       await openAtRest(storageAccount(), sk);
-      if (moved) await adopt(moved, sk);
-      else forgetRecovery();
+      if (moved) await adopt(moved, sk, restored, wrap);
+      else {
+        forgetRecovery();
+        // A new account gets a recovery code at once. The upload waits for the relay to know the account (the
+        // pending flag), and the code is shown until the person says they kept it.
+        const code = makeCode();
+        const keys = await deriveKeys(code);
+        let first: { id: string; body: string } | undefined;
+        if (c.prf2) {
+          const slot = await slotFor(c.prf2);
+          first = { id: slot.slotId, body: await wrapCode(code, slot) };
+        }
+        await saveLocal(sk, { keys, stale: [], pending: true, ...(first ? { wrap: first } : {}) });
+        setRecoveryOn(true);
+        save(k('codeUnsaved'), true);
+        setNewCode(formatCode(keys.code ?? code));
+      }
       beginAccount();
       save(k('vault'), v);
       setVault(v);
@@ -1443,7 +1514,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       if (deviceVaultAvailable()) save(k('device'), await createDeviceVault(sk as Uint8Array<ArrayBuffer>));
       else save(k('account'), { secretHex: bytesToHex(sk) });
       await openAtRest(storageAccount(), sk);
-      if (moved) await adopt(moved, sk);
+      if (moved) await adopt(moved, sk, takeRestoredKeys());
       else forgetRecovery();
       beginAccount();
       setSecret(sk);
@@ -2964,6 +3035,31 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => stampSection('a', { ...listsNow(), ai: aiPermissions }), [aiPermissions, stampSection, listsNow]);
   useEffect(() => stampSection('p', { ...listsNow(), noai: myNoAiState }), [myNoAiState, stampSection, listsNow]);
 
+  /**
+   * Writes my current recovery code (or its removal) into the ledger, so my other devices keep the same code and
+   * any of them can delete the backup. Only the device that makes or turns off a code calls this (and the
+   * start-up check below, when the ledger has no code at all): the 'r' mark is written first so the entry gets
+   * the real time, not the baseline.
+   */
+  const stampCode = useCallback(
+    (code: string | undefined, onlyIfMissing = false) => {
+      if (!loaded || !secret) return;
+      const cur = ledgerRef.current;
+      if (onlyIfMissing && cur?.['r:code']?.v !== undefined) return;
+      const base: Ledger = { ...(cur ?? {}) };
+      if (!base['#r']) base['#r'] = { at: 0, local: true };
+      const r = stamp(base, 'r', { ...listsNow(), ...(code ? { code } : {}) }, Date.now());
+      ledgerRef.current = r.ledger;
+      save(k('sync'), r.ledger);
+      scheduleSync();
+    },
+    [loaded, secret, scheduleSync, listsNow],
+  );
+  const stampCodeRef = useRef(stampCode);
+  stampCodeRef.current = stampCode;
+  // The code a recovery code from my other device brings (see adoptCode below).
+  const adoptCodeRef = useRef<(code: string | undefined) => void>(() => {});
+
   applySyncRef.current = (remote: Ledger) => {
     if (!loaded || !secret) return;
     const current = listsNow();
@@ -3012,6 +3108,10 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         setAiWidenedAt(Math.floor(Date.now() / 1000));
       }
       if (changed.has('p')) takeMyNoAiRef.current(next.noai === true);
+      if (changed.has('r')) {
+        const code = ledger['r:code']?.v;
+        adoptCodeRef.current(typeof code === 'string' ? code : undefined);
+      }
     }
     scheduleSync();
   };
@@ -3081,26 +3181,141 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     [myName, contacts, groups, blocked, aiPermissions, stamps],
   );
 
+  const currentBundleRef = useRef(currentBundle);
+  currentBundleRef.current = currentBundle;
+
+  /** Uploads a backup that is still pending (the create path), then its wrapped code, then forgets the old codes' backups. */
+  const finishPending = useCallback(
+    async (sk: Uint8Array, rec: LocalRecovery) => {
+      const bundle = currentBundleRef.current(sk);
+      await putBackup(rec.keys, bundle, false, sk);
+      if (rec.wrap) await putWrap(rec.keys, rec.wrap.id, rec.wrap.body);
+      const left: BackupRef[] = [];
+      for (const ref of rec.stale) await deleteBackup(ref).catch(() => left.push(ref));
+      await saveLocal(sk, { keys: rec.keys, stale: left });
+      lastUploaded.current = JSON.stringify(bundle);
+      refreshed(true);
+      // Changes made while it was pending go up with the next refresh.
+      setRecoveryRetry((n) => n + 1);
+    },
+    [refreshed],
+  );
+
+  // A new account's first backup, or a code that came from my other device: uploaded as soon as the relay knows
+  // this account (registration), and tried again until it works. The refresh below leaves a pending record alone.
+  const pendingTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => {
+    if (!secret || !recoveryOn || registration !== 'ok') return;
+    let alive = true;
+    const run = () => {
+      clearTimeout(pendingTimer.current);
+      void enqueue(async () => {
+        const rec = await loadLocal(secret);
+        if (rec?.pending) await finishPending(secret, rec);
+      }).catch(() => {
+        if (alive) pendingTimer.current = setTimeout(run, 60_000);
+      });
+    };
+    run();
+    const online = () => run();
+    globalThis.addEventListener?.('online', online);
+    return () => {
+      alive = false;
+      clearTimeout(pendingTimer.current);
+      globalThis.removeEventListener?.('online', online);
+    };
+  }, [secret, recoveryOn, registration, enqueue, finishPending, recoveryRetry]);
+
+  // My code from my other device (or no code: turned off there): this device keeps the same code from now on.
+  // The old code's backup was deleted by the device that made the new one; it is also listed as old here, and
+  // deleting a backup that is already gone does no harm.
+  const adoptCode = useCallback(
+    async (code: string | undefined) => {
+      if (!secret) return;
+      await enqueue(async () => {
+        const rec = await loadLocal(secret);
+        if (!code) {
+          if (rec) {
+            clearLocal();
+            lastUploaded.current = '';
+            setRecoveryOn(false);
+          }
+          return;
+        }
+        if (rec?.keys.code === code) return;
+        const keys = await deriveKeys(code);
+        const stale = [...(rec?.stale ?? []), ...(rec ? [{ id: rec.keys.id, signer: rec.keys.signer }] : [])];
+        await saveLocal(secret, { keys, stale, pending: true });
+        lastUploaded.current = '';
+        setRecoveryOn(true);
+        setRecoveryRetry((n) => n + 1);
+      }).catch(() => {});
+    },
+    [secret, enqueue],
+  );
+  adoptCodeRef.current = (code) => void adoptCode(code);
+
+  // This device's code is in the ledger (a code made before the ledger carried it, or restored from a backup).
+  useEffect(() => {
+    if (!secret || !loaded || !recoveryOn) return;
+    void loadLocal(secret).then((rec) => {
+      if (rec?.keys.code) stampCodeRef.current(rec.keys.code, true);
+    });
+  }, [secret, loaded, recoveryOn]);
+
+  // The code screen of a new account stays until the person says it is kept, also across a reload.
+  useEffect(() => {
+    if (!secret || !loaded || !load<boolean>(k('codeUnsaved'), false)) return;
+    void loadLocal(secret).then((rec) => {
+      if (rec?.keys.code) setNewCode(formatCode(rec.keys.code));
+      else remove(k('codeUnsaved'));
+    });
+  }, [secret, loaded]);
+  const dismissNewCode = useCallback(() => {
+    remove(k('codeUnsaved'));
+    setNewCode(null);
+  }, []);
+
+  /**
+   * Asks for this device's passkey for the second PRF output (the wrapped code). Null when this device has no passkey
+   * vault, the passkey does not give it, or the person cancels: the code is then made without a wrapped copy.
+   */
+  const passkeyWrapSlot = useCallback(async () => {
+    if (!vault || !passkeysAvailable()) return null;
+    try {
+      const c = await evaluateBoth(vault.credentialId);
+      return c.prf2 ? await slotFor(c.prf2) : null;
+    } catch {
+      return null;
+    }
+  }, [vault]);
+
   const makeRecoveryCode = useCallback(async () => {
     if (!secret) throw new Error('not open');
     const code = makeCode();
     const keys = await deriveKeys(code);
+    const slot = await passkeyWrapSlot();
+    const wrapBody = slot ? await wrapCode(code, slot) : null;
     const bundle = currentBundle(secret);
     await enqueue(async () => {
       const old = await loadLocal(secret);
       await putBackup(keys, bundle, false, secret);
       lastUploaded.current = JSON.stringify(bundle);
       const stale = [...(old?.stale ?? []), ...(old ? [old.keys] : [])].map(({ id, signer }) => ({ id, signer }));
-      await saveLocal(secret, { keys, stale });
+      // The wrapped code of this passkey. When it cannot be put, the code still works typed in.
+      let wrapDone = true;
+      if (slot && wrapBody) await putWrap(keys, slot.slotId, wrapBody).catch(() => (wrapDone = false));
+      await saveLocal(secret, { keys, stale, ...(slot && wrapBody && !wrapDone ? { pending: true, wrap: { id: slot.slotId, body: wrapBody } } : {}) });
       setRecoveryOn(true);
       refreshed(true);
+      stampCodeRef.current(keys.code ?? code, false);
       // The old code stops working. If the relay cannot be reached now, the next refresh tries again.
       const left: BackupRef[] = [];
       for (const ref of stale) await deleteBackup(ref).catch(() => left.push(ref));
-      if (left.length !== stale.length) await saveLocal(secret, { keys, stale: left });
+      if (left.length !== stale.length && !(slot && wrapBody && !wrapDone)) await saveLocal(secret, { keys, stale: left });
     });
-    return code;
-  }, [secret, currentBundle, enqueue, refreshed]);
+    return formatCode(keys.code ?? code);
+  }, [secret, currentBundle, enqueue, refreshed, passkeyWrapSlot]);
 
   const exportEncryptedKey = useCallback(
     async (password: string, again: string) => {
@@ -3116,9 +3331,13 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       const rec = await loadLocal(secret);
       if (rec) for (const ref of [rec.keys, ...rec.stale]) await deleteBackup(ref);
       clearLocal();
+      remove(k('codeUnsaved'));
+      setNewCode(null);
       refreshed(true);
       lastUploaded.current = '';
       setRecoveryOn(false);
+      // Tell my other devices (a tombstone on the code), so none of them brings the backup back.
+      stampCodeRef.current(undefined);
     });
   }, [secret, enqueue, refreshed]);
 
@@ -3133,6 +3352,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       void enqueue(async () => {
         const rec = await loadLocal(secret);
         if (!rec) return; // turned off meanwhile
+        // Not uploaded yet: the pending upload above does it (a refresh would meet a backup that is not there and 412).
+        if (rec.pending) return;
         try {
           await putBackup(rec.keys, bundle, true);
         } catch (e) {
@@ -3161,6 +3382,49 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     return () => clearTimeout(t);
   }, [secret, recoveryOn, currentBundle, enqueue, refreshed, recoveryRetry]);
   useEffect(() => () => clearTimeout(retryTimer.current), []);
+
+  // ---------- logging out ----------
+  const prepareLogout = useCallback(async (): Promise<'ok' | 'cannot' | 'pending'> => {
+    if (!secret || !me) return 'cannot';
+    // A backup that never went up cannot bring anyone back: one more try, then the logout waits.
+    const rec = await loadLocal(secret);
+    if (rec?.pending) {
+      const done = await enqueue(() => finishPending(secret, rec)).then(
+        () => true,
+        () => false,
+      );
+      if (!done) return 'pending';
+    }
+    if (!vault || !passkeysAvailable()) return 'cannot';
+    let c: Ceremony;
+    try {
+      c = await evaluateBoth(vault.credentialId);
+    } catch (e) {
+      // This passkey does not give the second value: logging in with it will not work. A cancel is not that.
+      if (e instanceof PasskeyUnsupportedError) return 'cannot';
+      throw e;
+    }
+    // The wrapped code must open, and the backup it opens must hold this very account.
+    const r = await restoreWithPasskey(c.prf2);
+    return r.ok && backupIsMine(r.bundle, me) ? 'ok' : 'cannot';
+  }, [secret, me, vault, enqueue, finishPending]);
+
+  const codeForLogout = useCallback(async () => {
+    if (!secret) throw new Error('not open');
+    const rec = await loadLocal(secret);
+    const code = rec?.keys.code;
+    if (!rec || !code || rec.pending) return makeRecoveryCode();
+    // This device's code: it must still open a backup, or the code on paper would be dead.
+    try {
+      await restoreFromCode(code);
+    } catch (e) {
+      if (!(e instanceof RecoveryError) || e.message !== 'not found') throw e;
+      const bundle = currentBundle(secret);
+      await enqueue(() => putBackup(rec.keys, bundle, false, secret));
+      lastUploaded.current = JSON.stringify(bundle);
+    }
+    return formatCode(code);
+  }, [secret, makeRecoveryCode, enqueue, currentBundle]);
 
   // ---------- removing and deleting the account ----------
   const removeFromDevice = useCallback(
@@ -3192,6 +3456,10 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const value: TegamiState = {
     removeFromDevice,
     deleteAccount,
+    newCode,
+    dismissNewCode,
+    prepareLogout,
+    codeForLogout,
     unread,
     showUnread,
     setShowUnread,

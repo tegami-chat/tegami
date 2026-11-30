@@ -56,7 +56,7 @@ function refused(status: number, res: Response) {
 }
 
 /** id: where the backup lives on the relay. key: AES-GCM key. signer: Nostr secret key that signs uploads and deletes. */
-export type RecoveryKeys = { id: string; key: Uint8Array<ArrayBuffer>; signer: Uint8Array<ArrayBuffer> };
+export type RecoveryKeys = { id: string; key: Uint8Array<ArrayBuffer>; signer: Uint8Array<ArrayBuffer>; code?: string };
 /** What is needed to delete an earlier backup. */
 export type BackupRef = { id: string; signer: Uint8Array<ArrayBuffer> };
 
@@ -79,12 +79,17 @@ export function normalizeCode(input: string): string | null {
 
 const enc = new TextEncoder();
 
-async function hkdf(ikm: BufferSource, salt: string, info: string) {
+export async function hkdf(ikm: BufferSource, salt: string, info: string) {
   const base = await crypto.subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits']);
   return new Uint8Array(await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: enc.encode(salt), info: enc.encode(info) }, base, 256));
 }
 
-const hex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+export const hex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+
+/** The 28 symbols shown as 7 groups of 4. */
+export function formatCode(norm: string): string {
+  return norm.match(/.{1,4}/g)?.join('-') ?? norm;
+}
 
 /**
  * The backup's id and encryption key, from the code.
@@ -105,7 +110,7 @@ export async function deriveKeys(code: string): Promise<RecoveryKeys> {
   // A secp256k1 secret key must be below the curve order; 32 random bytes are above it
   // with a chance of about 1 in 2^128, so this never happens in practice.
   getPublicKey(signer);
-  return { id, key, signer };
+  return { id, key, signer, code: norm };
 }
 
 async function aes(key: Uint8Array<ArrayBuffer>) {
@@ -164,6 +169,25 @@ export async function deleteBackup(ref: BackupRef) {
   if (!res.ok && res.status !== 404) throw new RecoveryError(`relay said ${res.status}`);
 }
 
+/** Puts a wrapped recovery code on the relay (signed by the backup's signer; the relay needs the backup to exist). */
+export async function putWrap(keys: RecoveryKeys, slotId: string, body: string) {
+  const res = await signedFetch('PUT', `/wrap/${slotId}`, body, keys.signer);
+  if (!res.ok) throw refused(res.status, res);
+}
+
+/** Fetches a wrapped code. Null when there is none for this slot. */
+export async function getWrap(slotId: string): Promise<string | null> {
+  let res: Response;
+  try {
+    res = await fetch(`${relayHttp()}/wrap/${slotId}`);
+  } catch (e) {
+    throw new RecoveryError(`network: ${(e as Error)?.message ?? e}`);
+  }
+  if (res.status === 404) return null;
+  if (!res.ok) throw refused(res.status, res);
+  return res.text();
+}
+
 /** On a new device: fetches and opens the backup for this code. */
 export async function restoreFromCode(code: string): Promise<{ bundle: Bundle; keys: RecoveryKeys }> {
   const keys = await deriveKeys(code);
@@ -193,7 +217,14 @@ export function takeRestoredKeys() {
 
 type LocalRecord = { v: 1; iv: string; ct: string };
 /** Ids of earlier backups that still have to be deleted from the relay (it was offline). */
-export type LocalRecovery = { keys: RecoveryKeys; stale: BackupRef[] };
+export type LocalRecovery = {
+  keys: RecoveryKeys;
+  stale: BackupRef[];
+  /** The backup was not uploaded yet (or came from another device): uploads use the create path until one succeeds. */
+  pending?: boolean;
+  /** A wrapped code made at creation, to put on the relay once the backup is there. */
+  wrap?: { id: string; body: string };
+};
 
 async function localKey(secret: Uint8Array) {
   const raw = await hkdf(secret as Uint8Array<ArrayBuffer>, 'tegami/recovery-local/v1', 'local record');
@@ -212,6 +243,9 @@ export async function saveLocal(secret: Uint8Array, rec: LocalRecovery) {
       key: toB64u(rec.keys.key),
       signer: toB64u(rec.keys.signer),
       stale: rec.stale.map((r) => ({ id: r.id, signer: toB64u(r.signer) })),
+      ...(rec.keys.code ? { code: rec.keys.code } : {}),
+      ...(rec.pending ? { pending: true } : {}),
+      ...(rec.wrap ? { wrap: rec.wrap } : {}),
     }),
   );
   const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await localKey(secret), pt);
@@ -223,10 +257,24 @@ export async function loadLocal(secret: Uint8Array): Promise<LocalRecovery | nul
   if (!r) return null;
   try {
     const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64u(r.iv) }, await localKey(secret), fromB64u(r.ct));
-    const o = JSON.parse(new TextDecoder().decode(pt)) as { id: string; key: string; signer: string; stale?: { id: string; signer: string }[] };
+    const o = JSON.parse(new TextDecoder().decode(pt)) as {
+      id: string;
+      key: string;
+      signer: string;
+      stale?: { id: string; signer: string }[];
+      code?: string;
+      pending?: boolean;
+      wrap?: { id: string; body: string };
+    };
     if (!o.signer) return null;
     const stale = (Array.isArray(o.stale) ? o.stale : []).filter((r) => r?.id && r?.signer).map((r) => ({ id: r.id, signer: fromB64u(r.signer) }));
-    return { keys: { id: o.id, key: fromB64u(o.key), signer: fromB64u(o.signer) }, stale };
+    const wrap = o.wrap && typeof o.wrap.id === 'string' && typeof o.wrap.body === 'string' ? { id: o.wrap.id, body: o.wrap.body } : undefined;
+    return {
+      keys: { id: o.id, key: fromB64u(o.key), signer: fromB64u(o.signer), ...(typeof o.code === 'string' ? { code: o.code } : {}) },
+      stale,
+      ...(o.pending ? { pending: true } : {}),
+      ...(wrap ? { wrap } : {}),
+    };
   } catch {
     return null;
   }

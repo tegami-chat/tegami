@@ -63,7 +63,18 @@ export function passkeysAvailable() {
   return false;
 }
 
-export async function createVault(_secret: Uint8Array<ArrayBuffer>): Promise<Vault> {
+/** What one passkey ceremony gives (the same as vault.ts). */
+export type Ceremony = { credentialId: string; prf1: ArrayBuffer; prf2?: ArrayBuffer };
+
+export async function evaluateBoth(_credentialId?: string): Promise<Ceremony> {
+  throw new PasskeyUnsupportedError('passkeys are not built into the app yet');
+}
+
+export async function createPasskey(_displayName = 'Tegami'): Promise<Ceremony> {
+  throw new PasskeyUnsupportedError('passkeys are not built into the app yet');
+}
+
+export async function createVault(_secret: Uint8Array<ArrayBuffer>, _displayName = 'Tegami'): Promise<Vault> {
   throw new PasskeyUnsupportedError('passkeys are not built into the app yet');
 }
 

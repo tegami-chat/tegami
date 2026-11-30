@@ -47,6 +47,7 @@ const stampKeepers = new Map(); // sha256 -> Set of pubkeys
 const pushDevices = []; // { endpoint, pubkey }
 const crashes = [];
 const backups = new Map(); // id -> { pubkey, data }
+const wraps = new Map(); // id -> { pubkey, data }: a recovery code wrapped with a passkey's key
 const MAX_BACKUP_BYTES = 64 * 1024;
 const members = new Map(); // pubkey -> { via, invitedBy, code, banned }
 const codes = new Map(); // code -> pubkey
@@ -380,6 +381,12 @@ const http = createServer((req, res) => {
   if (req.url === '/_backups' && req.method === 'GET') {
     return send(200, JSON.stringify([...backups].map(([id, b]) => ({ id, ...b }))), 'application/json');
   }
+  // DELETE /_backups empties them (and the wrapped codes), so a test starts from an empty relay.
+  if (req.url === '/_backups' && req.method === 'DELETE') {
+    backups.clear();
+    wraps.clear();
+    return send(204);
+  }
   const backup = req.url.match(/^\/backup\/([0-9a-f]{64})$/);
   if (backup && req.method === 'GET') {
     const b = backups.get(backup[1]);
@@ -406,11 +413,59 @@ const http = createServer((req, res) => {
       if (req.method === 'DELETE') {
         if (!old) return send(404, 'not found');
         backups.delete(id);
+        // The wrapped codes of this key open nothing without the backup.
+        for (const [wid, w] of wraps) if (w.pubkey === ev.pubkey) wraps.delete(wid);
         return send(204);
       }
       if (!body) return send(400, 'invalid');
       if (!old && req.headers['if-match'] === '*') return send(412, 'gone');
       backups.set(id, { pubkey: ev.pubkey, data: body });
+      send(204);
+    });
+    return;
+  }
+  // Wrapped recovery codes (logging in with a passkey): like the real relay, GET is open; PUT and DELETE are
+  // signed by the backup's signer, PUT needs that backup to exist, at most 10 per key, 4 KB each.
+  // GET /_wraps lists them for tests.
+  if (req.url === '/_wraps' && req.method === 'GET') {
+    return send(200, JSON.stringify([...wraps].map(([id, w]) => ({ id, pubkey: w.pubkey }))), 'application/json');
+  }
+  if (req.url === '/_wraps' && req.method === 'DELETE') {
+    wraps.clear();
+    return send(204);
+  }
+  const wrap = req.url.match(/^\/wrap\/([0-9a-f]{64})$/);
+  if (wrap && req.method === 'GET') {
+    const w = wraps.get(wrap[1]);
+    return w ? send(200, w.data, 'application/json') : send(404, 'not found');
+  }
+  if (wrap && (req.method === 'PUT' || req.method === 'DELETE')) {
+    const id = wrap[1];
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      if (Buffer.byteLength(body) > 4096) return send(413, 'too large');
+      let ev;
+      try {
+        ev = JSON.parse(Buffer.from((req.headers.authorization ?? '').replace(/^Nostr /, ''), 'base64').toString());
+      } catch {
+        return send(401, 'auth-required');
+      }
+      const tag = (n) => ev?.tags?.find((t) => t[0] === n)?.[1];
+      const hash = createHash('sha256').update(body).digest('hex');
+      const ok = ev?.kind === 27235 && verifyEvent(ev) && tag('u') === `http://localhost:${PORT}/wrap/${id}` && tag('method') === req.method && tag('payload') === hash;
+      if (!ok) return send(401, 'auth-required');
+      const old = wraps.get(id);
+      if (req.method === 'DELETE') {
+        if (!old) return send(404, 'not found');
+        if (old.pubkey !== ev.pubkey) return send(403, 'restricted');
+        wraps.delete(id);
+        return send(204);
+      }
+      if (!body) return send(400, 'invalid');
+      if (![...backups.values()].some((b) => b.pubkey === ev.pubkey)) return send(409, 'no backup for this key');
+      if (old?.pubkey !== ev.pubkey && [...wraps.values()].filter((w) => w.pubkey === ev.pubkey).length >= 10) return send(429, 'too many');
+      wraps.set(id, { pubkey: ev.pubkey, data: body });
       send(204);
     });
     return;
