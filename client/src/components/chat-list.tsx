@@ -36,7 +36,16 @@ function openPeer(pathname: string): string | undefined {
  * The chats and the friends. On a phone each is a tab of its own (the `tab` prop says which). In the desktop layout it is the list column: the rail switches the list,
  * the open chat is marked, Alt+↑ and Alt+↓ move to the chat above or below, and Ctrl+K searches.
  */
-export function ChatList({ wide = false, tab: phoneTab = 'chats' }: { wide?: boolean; tab?: 'chats' | 'friends' }) {
+export function ChatList({
+  wide = false,
+  tab: phoneTab = 'chats',
+  query: nativeQuery = '',
+}: {
+  wide?: boolean;
+  tab?: 'chats' | 'friends';
+  /** iPhone and Android: what the header's system search bar holds (the list has no search field of its own there). */
+  query?: string;
+}) {
   const c = usePalette();
   const s = styles(c);
   const { myName, myAvatar, contacts, groups, messages, unread, blocked, removeContact, deleteChat, block, aiWidenedAt } = useTegami();
@@ -76,9 +85,17 @@ export function ChatList({ wide = false, tab: phoneTab = 'chats' }: { wide?: boo
   const unknown = strangers(contacts, messages, groups, blocked);
   const unknownUnread = unknown.reduce((n, r) => n + (unread[r.peer] ?? 0), 0);
 
-  const [query, setQuery] = useState('');
+  // The browser draws its own search field; iPhone and Android take the text from the header's search bar.
+  const native = Platform.OS !== 'web';
+  const [fieldQuery, setQuery] = useState('');
+  const query = native ? nativeQuery : fieldQuery;
+  // The large title collapses along with the list that is the screen's first child (iPhone).
+  const scrollInset = Platform.OS === 'ios' ? ({ contentInsetAdjustmentBehavior: 'automatic' } as const) : {};
   const searching = query.trim().length > 0;
   const found = useMemo(() => (searching ? searchMessages(messages, query) : []), [searching, messages, query]);
+  // The friends tab narrows its friends and groups by name while the header's search bar holds text.
+  const shownFriends = native && searching ? friends.filter((x) => matchesName(displayName(x), query)) : friends;
+  const shownGroups = native && searching ? groups.filter((g) => matchesName(chatName(g.id, contacts, groups), query)) : groups;
   const foundChats = searching ? rows.filter((r) => matchesName(r.name, query)) : [];
   type Result = { key: string; heading?: string; chat?: (typeof rows)[number]; message?: Message };
   const results: Result[] = [
@@ -120,7 +137,7 @@ export function ChatList({ wide = false, tab: phoneTab = 'chats' }: { wide?: boo
   useEffect(() => onFocusSearch(() => searchField.current?.focus()), []);
 
   return (
-    <View style={s.fill}>
+    <View style={s.fill} collapsable={false}>
       {wide ? (
         <View style={s.columnHead}>
           {account ? (
@@ -146,7 +163,7 @@ export function ChatList({ wide = false, tab: phoneTab = 'chats' }: { wide?: boo
       ) : null}
 
       {tab === 'friends' ? (
-        <ScrollView style={s.fill} contentContainerStyle={s.friendsList}>
+        <ScrollView style={s.fill} contentContainerStyle={s.friendsList} keyboardShouldPersistTaps="handled" {...scrollInset}>
           <Pressable style={({ hovered }: PressState) => [s.friendRow, hovered && s.hovered]} role="button" onPress={() => router.navigate('/settings' as Href)}>
             <Avatar name={myName || '自分'} file={myAvatar} size={40} />
             <View style={s.friendBody}>
@@ -156,8 +173,8 @@ export function ChatList({ wide = false, tab: phoneTab = 'chats' }: { wide?: boo
             </View>
           </Pressable>
 
-          <Text style={s.sectionHeading}>{`友だち（${friends.length}）`}</Text>
-          {friends.map((contact) => {
+          <Text style={s.sectionHeading}>{`友だち（${shownFriends.length}）`}</Text>
+          {shownFriends.map((contact) => {
             const webMenu =
               Platform.OS === 'web'
                 ? {
@@ -187,14 +204,14 @@ export function ChatList({ wide = false, tab: phoneTab = 'chats' }: { wide?: boo
           })}
 
           <View style={s.sectionHeaderRow}>
-            <Text style={s.sectionHeadingInline}>{`グループ（${groups.length}）`}</Text>
+            <Text style={s.sectionHeadingInline}>{`グループ（${shownGroups.length}）`}</Text>
             <Link href="/group" asChild>
               <Pressable role="button" style={s.sectionAction}>
                 <Text style={s.sectionActionText}>グループを作る</Text>
               </Pressable>
             </Link>
           </View>
-          {groups.map((g) => (
+          {shownGroups.map((g) => (
             <Pressable
               key={g.id}
               style={({ hovered }: PressState) => [s.friendRow, hovered && s.hovered, wide && selected === g.id && s.selectedRow]}
@@ -211,6 +228,7 @@ export function ChatList({ wide = false, tab: phoneTab = 'chats' }: { wide?: boo
         </ScrollView>
       ) : (
         <>
+          {!native && (
           <View style={s.searchBar}>
             <TextInput
               ref={searchField}
@@ -228,11 +246,13 @@ export function ChatList({ wide = false, tab: phoneTab = 'chats' }: { wide?: boo
               </Pressable>
             )}
           </View>
+          )}
           {searching ? (
             <FlatList
               data={results}
               keyExtractor={(r) => r.key}
               keyboardShouldPersistTaps="handled"
+              {...scrollInset}
               ListEmptyComponent={<Text style={s.empty}>検索結果はありません</Text>}
               renderItem={({ item }) => {
                 if (item.heading) return <Text style={s.heading}>{item.heading}</Text>;
@@ -276,6 +296,7 @@ export function ChatList({ wide = false, tab: phoneTab = 'chats' }: { wide?: boo
             <FlatList
               data={rows}
               keyExtractor={(r) => r.room}
+              {...scrollInset}
               ListHeaderComponent={
                 <>
                   {phoneAi && (

@@ -1,5 +1,6 @@
 import { Stack } from 'expo-router';
 import type { ComponentProps } from 'react';
+import { Platform } from 'react-native';
 
 import { usePalette } from '@/constants/theme';
 import { useWide } from '@/lib/layout';
@@ -18,9 +19,12 @@ export function TabStack({ title, alwaysHeader = false }: { title: string; alway
       screenOptions={{
         headerShown: alwaysHeader || !wide,
         title,
-        headerStyle: { backgroundColor: c.background },
+        // iPhone: the system's large title that collapses as the list scrolls, and the system's own bar
+        // look (Liquid Glass on iOS 26); a colored bar would replace it. Android keeps the plain bar.
+        ...(Platform.OS === 'ios'
+          ? { headerLargeTitleEnabled: true, headerLargeTitleShadowVisible: false, headerLargeStyle: { backgroundColor: c.background } }
+          : { headerStyle: { backgroundColor: c.background }, headerShadowVisible: false }),
         headerTintColor: c.text,
-        headerShadowVisible: false,
         contentStyle: { backgroundColor: c.background },
       }}
     />

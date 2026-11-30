@@ -1,6 +1,7 @@
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
-import { router, type Href } from 'expo-router';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { router, Stack, type Href } from 'expo-router';
+import { useMemo, useState } from 'react';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { TabHeader } from '@/components/tab-stack';
 import { accountName } from '@/components/account-list';
@@ -14,13 +15,47 @@ export default function Home() {
   const c = usePalette();
   const s = styles(c);
   const wide = useWide();
+  const native = Platform.OS !== 'web';
+  // The system's search bar in the header (iPhone and Android) fills this; the list filters by it.
+  const [query, setQuery] = useState('');
 
-  // With more than one account here, the title says which one is open and switches.
+  // With more than one account here, the large title says which one is open, and a header button switches.
   const index = useAccounts();
   const current = readyAccounts(index).length > 1 ? index.list.find((a) => a.id === index.current) : undefined;
-  // What arrived for the other accounts (told by notifications), next to the title.
+  // What arrived for the other accounts (told by notifications), as the badge of that button.
   const marks = useNewMarks();
   const others = index.list.reduce((n, a) => n + (a.id !== index.current && a.pubkey ? (marks[a.pubkey] ?? 0) : 0), 0);
+
+  const options = useMemo(
+    () =>
+      native
+        ? {
+            ...(current ? { title: accountName(current) } : {}),
+            headerSearchBarOptions: {
+              placeholder: '検索',
+              onChangeText: (e: { nativeEvent: { text: string } }) => setQuery(e.nativeEvent.text),
+              onCancelButtonPress: () => setQuery(''),
+              onClose: () => setQuery(''),
+            },
+          }
+        : {
+            // The browser has no native bar: the title says which account is open and switches.
+            ...(current
+              ? {
+                  headerTitle: () => (
+                    <Pressable role="button" onPress={() => router.push('/accounts' as Href)} style={s.titleButton}>
+                      <Text style={s.title} numberOfLines={1}>
+                        {accountName(current)} ▾
+                      </Text>
+                      {others > 0 && <Badge count={others} />}
+                    </Pressable>
+                  ),
+                }
+              : {}),
+          },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [native, current, others, c.text],
+  );
 
   // Desktop: the list is the column on the left, so nothing is open here yet.
   if (wide) {
@@ -31,33 +66,26 @@ export default function Home() {
     );
   }
 
+  // The list is the screen's first child, so the large title collapses as it scrolls.
   return (
-    <View style={s.fill}>
-      <TabHeader
-        options={{
-          ...(current
-            ? {
-                headerTitle: () => (
-                  <Pressable role="button" onPress={() => router.push('/accounts' as Href)} style={s.titleButton}>
-                    <Text style={s.title} numberOfLines={1}>
-                      {accountName(current)} ▾
-                    </Text>
-                    {others > 0 && <Badge count={others} />}
-                  </Pressable>
-                ),
-              }
-            : {}),
-        }}
-      />
-      <ChatList />
-    </View>
+    <>
+      <TabHeader options={options} />
+      {native && current && (
+        <Stack.Toolbar placement="left">
+          <Stack.Toolbar.Button accessibilityLabel="アカウントを切り替える" onPress={() => router.push('/accounts' as Href)}>
+            <Stack.Toolbar.Icon sf="person.crop.circle" />
+            {others > 0 && <Stack.Toolbar.Badge>{String(others)}</Stack.Toolbar.Badge>}
+          </Stack.Toolbar.Button>
+        </Stack.Toolbar>
+      )}
+      <ChatList query={query} />
+    </>
   );
 }
 
 const styles = (c: Palette) =>
   StyleSheet.create({
-    fill: { flex: 1, backgroundColor: c.background },
-    empty: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: c.background },
     titleButton: { minHeight: 44, paddingVertical: 4, maxWidth: 260, flexDirection: 'row', alignItems: 'center', gap: 8 },
     title: { fontSize: 17, fontWeight: '600', color: c.text },
+    empty: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: c.background },
   });
