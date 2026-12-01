@@ -33,6 +33,8 @@ export function decodeQrImage(image: { data: Uint8ClampedArray; width: number; h
   return hit?.data ?? null;
 }
 
+let ownCodeAsked: Promise<string> | null = null;
+
 if (typeof window !== 'undefined') {
   const w = window as unknown as Record<string, unknown>;
   w.inviteFromQr = inviteFromQr;
@@ -101,7 +103,21 @@ export default function Add() {
   // A link with a one-time pairing code (tegami-agent pair) makes the AI my own AI, which may
   // ask this app for things in my name. On only when I read the QR code on my own computer
   // with the camera or a picture of it; a link that was pasted or opened starts off.
+  // The desktop app is the one exception: the link it opened itself for "connect in Tegami"
+  // (its code matches the one the app remembers) starts on. Nothing in the address can do that.
   const [asMine, setAsMine] = useState(false);
+  useEffect(() => {
+    const own = (window as { tegamiDesktop?: { ownPairCode?: () => Promise<string> } }).tegamiDesktop?.ownPairCode;
+    const code = pairCodeOf(opened);
+    if (Platform.OS !== 'web' || !own || !code) return;
+    let alive = true;
+    // Asked once per page (the app gives the code only once, and an effect may run twice).
+    ownCodeAsked ??= own();
+    void ownCodeAsked.then((mine) => alive && mine === code && setAsMine(true), () => {});
+    return () => {
+      alive = false;
+    };
+  }, [opened]);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   const peer = parsePubkey(invite);
