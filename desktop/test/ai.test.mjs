@@ -5,7 +5,7 @@
 // Run: node test/ai.test.mjs        REAL=1 also makes a friend of the Claude Code and the Codex
 // on this PC and asks each once (it costs a little: two short questions).
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -20,6 +20,7 @@ const ECHO = join(ROOT, '..', 'agent', 'test', 'echo.mjs');
 const RELAY_PORT = Number(process.env.RELAY_PORT || 7466);
 const WEB_PORT = Number(process.env.WEB_PORT || 8826);
 const electronPath = createRequire(import.meta.url)('electron');
+const jsQR = createRequire(join(CLIENT, 'package.json'))('jsqr');
 const AGENTS = mkdtempSync(join(tmpdir(), 'tegami-ai-'));
 const SHOTS = process.env.SHOTS;
 
@@ -72,7 +73,7 @@ async function main() {
     await until(async () => (page = app.windows().find((w) => w.url().startsWith('file://') && w.url().endsWith('ai/index.html'))), 'the AI screen did not open');
     await page.waitForSelector('#nameInput');
     const shot = async (name) => SHOTS && (await page.screenshot({ path: join(SHOTS, `${name}.png`) }));
-    const status = (name) => page.locator('.card', { hasText: name });
+    const status = (name) => page.locator('.card[data-id]', { hasText: name });
     const make = async (name, run) => {
       await page.locator('input[value="command"]').check();
       await page.fill('[data-field=run]', run);
@@ -220,6 +221,91 @@ async function main() {
       assert((await status('Ichi').locator('[data-status]').getAttribute('data-status')) === 'running', 'the other one stopped');
     });
 
+    await test('"Tegamiでつなぐ": the window opens the link, and only the window gets its one-time code, once', async () => {
+      const main = await app.firstWindow();
+      await status('Ichi').locator('[data-act=connect]').click();
+      await until(() => main.url().includes('/i#'), 'the window did not open the link');
+      const code = /[#&]p=([a-z2-7]{16})/.exec(main.url())?.[1];
+      assert(code, `no code in ${main.url()}`);
+      assert((await main.evaluate(() => window.tegamiDesktop.ownPairCode())) === code, 'the window did not get the code');
+      assert((await main.evaluate(() => window.tegamiDesktop.ownPairCode())) === '', 'the code was given twice');
+      assert((await page.evaluate(() => typeof window.tegamiDesktop)) === 'undefined', 'the AI screen can ask for the code');
+    });
+
+    await test('"スマホで読み取る": a QR code of the connecting link (a data: URL) with a note, valid once', async () => {
+      await status('Ichi').locator('[data-act=qr]').click();
+      const img = page.locator('[data-qr] img');
+      await img.waitFor();
+      assert((await img.getAttribute('src')).startsWith('data:image/svg+xml;base64,'), 'not a data: URL');
+      await until(() => img.evaluate((i) => i.complete && i.naturalWidth > 0), 'the image did not load (blocked?)');
+      assert(/10分間、1回だけ/.test(await page.locator('[data-qr]').innerText()), 'no note');
+      assert(existsSync(join(AGENTS, 'ichi', 'pair.json')), 'no pairing code was made');
+      // Read the code back like a phone: it must hold the invite link with the one-time code.
+      const px = await img.evaluate((i) => {
+        const c = document.createElement('canvas');
+        c.width = i.naturalWidth;
+        c.height = i.naturalHeight;
+        const g = c.getContext('2d');
+        g.drawImage(i, 0, 0);
+        return { data: Array.from(g.getImageData(0, 0, c.width, c.height).data), width: c.width, height: c.height };
+      });
+      const hit = jsQR(Uint8ClampedArray.from(px.data), px.width, px.height);
+      assert(hit && /#npub1.*&p=[a-z2-7]{16}$/.test(hit.data), `decoded: ${hit?.data}`);
+      await shot('05_QR');
+    });
+
+    await test('old Task Scheduler tasks: one notice naming them; nothing is removed until the button; then the app runs the friend', async () => {
+      await app.evaluate(() => {
+        const st = globalThis.__tegami;
+        st.tasks = ['ichi'];
+        st.calls = [];
+        st.run = async (file, args) => {
+          st.calls.push([file, ...args].join(' '));
+          if (file === 'schtasks' && args[0] === '/query') return { ok: true, out: st.tasks.map((i) => `"\\Tegami agent ${i}","N/A","Ready"\r\n`).join('') + '"\\Microsoft\\Other","N/A","Ready"\r\n' };
+          if (file === 'schtasks' && args[0] === '/delete') st.tasks = [];
+          return { ok: true, out: '' };
+        };
+      });
+      const notice = page.locator('[data-old-tasks]');
+      await notice.waitFor();
+      assert(/ichi/.test(await notice.innerText()), await notice.innerText());
+      assert(!/Microsoft|Other/.test(await notice.innerText()), 'a task of someone else is named');
+      await status('Ichi').locator('[data-act=stop]').click();
+      await until(async () => (await status('Ichi').locator('[data-status]').getAttribute('data-status')) === 'stopped', 'Ichi did not stop');
+      await wait(2500);
+      assert(!(await app.evaluate(() => globalThis.__tegami.calls.some((c) => /\/delete|\/end/.test(c)))), 'a task was removed without the button');
+      await shot('06_古い自動起動');
+      await page.click('[data-act=remove-old-tasks]');
+      await notice.waitFor({ state: 'detached' });
+      const calls = await app.evaluate(() => globalThis.__tegami.calls);
+      assert(calls.includes('schtasks /end /tn Tegami agent ichi') && calls.includes('schtasks /delete /tn Tegami agent ichi /f'), calls.join(' | '));
+      await until(async () => (await status('Ichi').locator('[data-status]').getAttribute('data-status')) === 'running', 'the app did not run Ichi after the old task went');
+    });
+
+    await test('a gateway in trouble: one notification per episode; again after it was stopped', async () => {
+      const count = () => app.evaluate(() => (globalThis.__tegami.trouble ?? []).length);
+      await app.evaluate(() => {
+        const g = globalThis.__tegami.gateways;
+        g.emit('change', 'ichi', 'trouble');
+        g.emit('change', 'ichi', 'trouble');
+      });
+      assert((await count()) === 1, `notified ${await count()} times`);
+      const note = await app.evaluate(() => globalThis.__tegami.trouble[0]);
+      assert(note.title === '「Ichi」のAIが起動できません' && /AIの友だち/.test(note.body), JSON.stringify(note));
+      await app.evaluate(() => {
+        const g = globalThis.__tegami.gateways;
+        g.emit('change', 'ichi', 'stopped');
+        g.emit('change', 'ichi', 'trouble');
+      });
+      assert((await count()) === 2, `notified ${await count()} times after a stop`);
+    });
+
+    await test('the log says the sign-in ran out: the row shows "ログインが切れた"', async () => {
+      assert(!(await status('Ichi').locator('.status.out').count()), 'signed out before the log says so');
+      appendFileSync(join(AGENTS, 'ichi', 'watch.log'), '\nAPI Error: 401 OAuth session expired. Please run /login\n');
+      await status('Ichi').locator('.status.out').filter({ hasText: 'ログインが切れた' }).waitFor();
+    });
+
     if (process.env.REAL) {
       await test('REAL: Claude Code and Codex on this PC, each made a friend and asked once', async () => {
         for (const [kind, name] of [['claude-code', 'RealClaude'], ['codex', 'RealCodex']]) {
@@ -243,7 +329,7 @@ async function main() {
 
     await test('quitting stops every gateway (no lock left behind)', async () => {
       const pidFile = join(AGENTS, 'ichi', 'watch.pid');
-      assert(existsSync(pidFile), 'no lock before quitting');
+      await until(() => existsSync(pidFile), 'no lock before quitting', 10000); // the process takes it a moment after the app started it
       await app.close();
       await until(() => !existsSync(pidFile), 'the lock stayed after quitting', 10000);
     });

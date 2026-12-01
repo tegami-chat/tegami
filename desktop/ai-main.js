@@ -6,19 +6,41 @@
 // (opening the AI's tools, say). The AI settings stay on this computer. Only this screen's own
 // window may call these handlers (the sender is checked), and it cannot reach the internet.
 
+const fs = require('node:fs');
 const path = require('node:path');
 
 const KINDS = new Set(['claude-code', 'codex', 'ollama', 'anthropic', 'openai', 'gemini', 'openrouter', 'command']);
 const INSTALL_PAGES = { 'claude-code': 'https://docs.claude.com/en/docs/claude-code/setup', codex: 'https://github.com/openai/codex' };
 const ID = /^[a-z0-9][a-z0-9-]*$/;
 const JA = (app) => app.getLocale().startsWith('ja');
+/** What a gateway's log says when the AI's own sign-in has run out (Claude Code, Codex). */
+const SIGNED_OUT = /OAuth session expired|Not logged in|Please run \/login/i;
+
+/** True when the last lines of a log say the sign-in ran out. Only the tail is read. */
+function loggedOutInLog(file) {
+  if (!file) return false;
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+    const size = fs.fstatSync(fd).size;
+    const len = Math.min(size, 4096);
+    const buf = Buffer.alloc(len);
+    fs.readSync(fd, buf, 0, len, size - len);
+    return SIGNED_OUT.test(buf.toString('utf8').trimEnd().split('\n').slice(-8).join('\n'));
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
 
 /**
  * deps: electron objects (app, BrowserWindow, dialog, ipcMain, session, shell), gateways (gateways.js),
- * agent() -> Promise of { friends, discover } (the agent's modules, loaded when first needed),
- * openLink(link) opens a connecting link in Tegami's own window, seen (the test hooks, or null).
+ * agent() -> Promise of { friends, discover, qr } (the agent's modules, loaded when first needed),
+ * openLink(link) opens a connecting link in Tegami's own window, oldTasks (old-tasks.js), logFor(id)
+ * the log file of a friend, seen (the test hooks, or null).
  */
-function setupAi({ app, BrowserWindow, dialog, ipcMain, session, shell, gateways, agent, openLink, seen }) {
+function setupAi({ app, BrowserWindow, dialog, ipcMain, session, shell, gateways, agent, oldTasks, logFor, openLink, seen }) {
   let win = null;
   let found = { at: 0, list: [] };
 
@@ -52,7 +74,9 @@ function setupAi({ app, BrowserWindow, dialog, ipcMain, session, shell, gateways
     const status = gateways.snapshot();
     return friends.listFriends().map((f) => {
       const ai = list.find((a) => a.id === f.backend);
-      return { ...f, status: status[f.id] ?? 'stopped', login: ai?.found && ai.loggedIn === false ? 'out' : 'ok' };
+      // Signed out: the sign-in check says so, or the gateway's log says its session ran out.
+      const out = (ai?.found && ai.loggedIn === false) || loggedOutInLog(logFor?.(f.id));
+      return { ...f, status: status[f.id] ?? 'stopped', login: out ? 'out' : 'ok' };
     });
   }
 
@@ -124,6 +148,30 @@ function setupAi({ app, BrowserWindow, dialog, ipcMain, session, shell, gateways
     return {};
   }));
 
+  // The QR code of the connecting link, for people who use Tegami only on the phone. It is drawn here
+  // (agent/qr.mjs) and handed over as a data: URL; nothing is loaded from the internet.
+  ipcMain.handle('ai:qr', guard(async (arg) => {
+    const id = idOf(arg);
+    const mods = await agent();
+    const { link, expires } = mods.friends.pairLink(id);
+    gateways.start(id); // the gateway answers the code the phone sends back
+    return { src: `data:image/svg+xml;base64,${Buffer.from(mods.qr.qrSvg(link)).toString('base64')}`, expires };
+  }));
+
+  // Old Task Scheduler registrations: listed for the notice; removed only by its button.
+  let oldSeen = { at: 0, ids: [] };
+  ipcMain.handle('ai:oldtasks', guard(async () => {
+    if (Date.now() - oldSeen.at > (seen ? 0 : 20_000)) oldSeen = { at: Date.now(), ids: await oldTasks.list() };
+    return { ids: oldSeen.ids };
+  }));
+  ipcMain.handle('ai:oldtasks-remove', guard(async () => {
+    const result = await oldTasks.remove();
+    oldSeen = { at: 0, ids: [] };
+    // The gateways of the app take over: every friend meant to run with the PC starts now (one that runs is left alone).
+    for (const f of (await agent()).friends.listFriends()) if (f.autostart) gateways.start(f.id);
+    return result;
+  }));
+
   ipcMain.handle('ai:try', guard(async (arg) => {
     const text = await (await agent()).friends.tryFriend(idOf(arg), 'こんにちは');
     return { text: String(text).slice(0, 2000) };
@@ -180,7 +228,7 @@ function setupAi({ app, BrowserWindow, dialog, ipcMain, session, shell, gateways
     }
     // Its own session: no cookies of the web app, and nothing but files of this app can load.
     const ses = session.fromPartition('tegami-ai-screen');
-    ses.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !details.url.startsWith('file://') && !details.url.startsWith('devtools://') }));
+    ses.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !details.url.startsWith('file://') && !details.url.startsWith('devtools://') && !details.url.startsWith('data:image/') }));
     win = new BrowserWindow({
       width: 780,
       height: 760,

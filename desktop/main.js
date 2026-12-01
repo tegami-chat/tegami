@@ -15,6 +15,7 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { Gateways } = require('./gateways');
 const { setupAi } = require('./ai-main');
+const { makeOldTasks, realRun } = require('./old-tasks');
 
 const APP_URL = new URL(process.env.TEGAMI_URL || 'https://app.tegami.chat/');
 const ORIGIN = APP_URL.origin;
@@ -35,6 +36,8 @@ const T = {
       other: JA() ? '別の場所で動いている' : 'running somewhere else',
     })[s] ?? s,
   newMessage: () => (JA() ? '新しいメッセージがあります' : 'You have a new message'),
+  troubleTitle: (name) => (JA() ? `「${name}」のAIが起動できません` : `The AI "${name}" cannot start`),
+  troubleBody: () => (JA() ? '「AIの友だち」の画面を開いて、確かめてください。' : 'Open the AI friends screen to see why.'),
 };
 
 /** Permissions the web app uses: camera and microphone for calls, notifications, copy. */
@@ -48,6 +51,9 @@ let gateways = null;
 let ai = null;
 let agentNow = null; // the agent's modules once loaded
 let quitStopped = false;
+/** The pairing code of the link this shell opened itself (a one-time code of the AI friend's own gateway), for 10 minutes. */
+let ownPair = null;
+const troubled = new Set(); // AI friends that already told about their trouble (once per episode)
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -143,6 +149,14 @@ function start() {
     win.hide();
   });
 
+  // Only the Tegami window may ask. The answer is given once: the code of the link the shell opened, if it is still fresh.
+  ipcMain.handle('desktop:own-pair-code', (e) => {
+    if (e.sender !== win?.webContents || !sameOrigin(e.senderFrame?.url)) throw new Error('refused');
+    const code = ownPair && ownPair.until > Date.now() ? ownPair.code : '';
+    ownPair = null;
+    return code;
+  });
+
   makeTray();
   win.loadURL(APP_URL.href);
   void startAi();
@@ -155,7 +169,7 @@ const agentsRoot = () => process.env.TEGAMI_AGENTS_ROOT || path.join(os.homedir(
 let agentMods = null;
 /** The agent's modules (ES modules, loaded the first time they are needed). */
 function agent() {
-  agentMods ??= Promise.all(['friends.mjs', 'discover.mjs'].map((f) => import(pathToFileURL(path.join(agentDir(), f)).href))).then(([friends, discover]) => ({ friends, discover }));
+  agentMods ??= Promise.all(['friends.mjs', 'discover.mjs', 'qr.mjs'].map((f) => import(pathToFileURL(path.join(agentDir(), f)).href))).then(([friends, discover, qr]) => ({ friends, discover, qr }));
   return agentMods;
 }
 
@@ -172,9 +186,20 @@ async function startAi() {
     },
     logFor: (id) => path.join(agentsRoot(), id, 'watch.log'),
   });
-  gateways.on('change', () => refreshTray());
+  gateways.on('change', (id, status) => {
+    refreshTray();
+    watchTrouble(id, status);
+  });
+  // Tests stand in for Task Scheduler (seen.run); without a stand-in they see no old tasks.
+  const oldTasks = makeOldTasks({
+    run: (file, args) => (seen ? (seen.run ?? (async () => ({ ok: true, out: '' })))(file, args) : realRun(file, args)),
+    agentsRoot: agentsRoot(),
+    isOurs: (id) => ['running', 'waiting', 'trouble'].includes(gateways.statusOf(id)),
+    platform: seen ? 'win32' : process.platform,
+  });
   ai = setupAi({
-    app, BrowserWindow, dialog, ipcMain, session, shell, gateways, agent,
+    app, BrowserWindow, dialog, ipcMain, session, shell, gateways, agent, oldTasks,
+    logFor: (id) => path.join(agentsRoot(), id, 'watch.log'),
     openLink: openConnectLink,
     seen,
   });
@@ -187,6 +212,27 @@ async function startAi() {
   refreshTray();
 }
 
+/**
+ * One desktop notification when a gateway keeps failing to start; clicking it opens the AI screen.
+ * Once per episode: the friend can tell again after it was stopped or removed, or ran a minute without falling.
+ */
+function watchTrouble(id, status) {
+  if (status === 'running') {
+    setTimeout(() => gateways?.statusOf(id) === 'running' && troubled.delete(id), 60_000).unref();
+  } else if (status === 'stopped' || status === 'removed' || status === 'other') {
+    troubled.delete(id);
+  } else if (status === 'trouble' && !troubled.has(id)) {
+    troubled.add(id);
+    const name = friendList().find((f) => f.id === id)?.name ?? id;
+    if (seen) (seen.trouble ??= []).push({ id, title: T.troubleTitle(name), body: T.troubleBody() }); // tests count it instead of showing it
+    else if (Notification.isSupported()) {
+      const note = new Notification({ title: T.troubleTitle(name), body: T.troubleBody(), icon: path.join(__dirname, 'build', 'icon.png') });
+      note.on('click', () => ai?.open());
+      note.show();
+    }
+  }
+}
+
 /** Opens the link that connects an AI friend in Tegami's own window (it is signed in to Tegami already). */
 function openConnectLink(link) {
   const hash = String(link).split('#')[1];
@@ -194,6 +240,9 @@ function openConnectLink(link) {
   const url = new URL(APP_URL.href);
   url.pathname = '/i';
   url.hash = hash;
+  // Remember the one-time code of this link only: the page asks for it to start "my own AI" on (a pasted link never is).
+  const code = /(?:^|&)p=([a-z2-7]{16})(?:&|$)/.exec(hash)?.[1];
+  ownPair = code ? { code, until: Date.now() + 10 * 60_000 } : null;
   win.loadURL(url.href);
   show();
 }

@@ -47,6 +47,11 @@
         keepDays: '残す日数',
         daily: '1人に1日に返す通数',
         saved: '保存しました',
+        qr: 'スマホで読み取る',
+        qrNote: '10分間、1回だけ使えます。スマホのTegamiで「友だち追加」を開き、QRコードスキャンで読み取ってください。',
+        oldTasks: (names) => `古い自動起動が残っています（Windowsのタスクスケジューラ）：${names}。このアプリがAIを動かすので、二重にならないよう外します。`,
+        oldButton: '古い自動起動を外して、このアプリで動かす',
+        oldFailed: (names) => `外せなかったもの：${names}`,
       }
     : {
         title: 'AI friends',
@@ -91,6 +96,11 @@
         keepDays: 'Days to keep',
         daily: 'Replies a day to one person',
         saved: 'Saved',
+        qr: 'Scan with phone',
+        qrNote: 'Valid for 10 minutes, one use. In Tegami on your phone, open Add friend and scan this code.',
+        oldTasks: (names) => `Old automatic startups are still set up (Windows Task Scheduler): ${names}. This app runs the AI now, so they are removed to avoid running it twice.`,
+        oldButton: 'Remove the old startup and run it in this app',
+        oldFailed: (names) => `Could not remove: ${names}`,
       };
   const KEYED = [
     ['anthropic', 'Anthropic API'],
@@ -120,6 +130,8 @@
   // ---------- the AI friends made ----------
 
   const notes = new Map(); // id -> { text, error }
+  const qrs = new Map(); // id -> { src, at } (the QR code of the connecting link, valid 10 minutes)
+  const QR_MS = 10 * 60_000;
   let busy = false;
 
   async function act(fn) {
@@ -226,6 +238,19 @@
         el('button', { text: S.detail, 'data-act': 'detail', onclick: () => toggleDetail(f.id) }),
         el('button', { text: S.connect, 'data-act': 'connect', onclick: () => act(async () => void (await api.connect({ id: f.id }))) }),
         el('button', {
+          text: S.qr,
+          'data-act': 'qr',
+          onclick: () =>
+            act(async () => {
+              const r = await api.qr({ id: f.id });
+              if (r.ok) {
+                qrs.set(f.id, { src: r.src, at: Date.now() });
+                notes.delete(f.id);
+              } else notes.set(f.id, { text: r.error, error: true });
+            }),
+        }),
+        f.login === 'out' && (f.backend === 'claude-code' || f.backend === 'codex') && el('button', { text: S.login, 'data-act': 'login', onclick: () => act(async () => void (await api.login({ kind: f.backend }))) }),
+        el('button', {
           text: S.tryOnce,
           'data-act': 'try',
           onclick: () =>
@@ -255,8 +280,35 @@
         text(S.auto),
       ),
       note && el('div', { class: `note${note.error ? ' error' : ''}`, 'data-note': '', text: note.text }),
+      qrs.has(f.id) && el('div', { class: 'qr', 'data-qr': '' }, el('img', { src: qrs.get(f.id).src, alt: 'QR', width: '220', height: '220' }), el('div', { class: 'note', text: S.qrNote })),
       opened.has(f.id) && panels.get(f.id),
     );
+  }
+
+  // The old Task Scheduler registrations: one line naming them, and the button that removes them (nothing is removed without it).
+  let oldIds = [];
+  let oldFailed = [];
+  function renderNotice() {
+    $('notice').replaceChildren(
+      ...(oldIds.length
+        ? [
+            el(
+              'div',
+              { class: 'card', 'data-old-tasks': oldIds.join(',') },
+              el('div', { class: 'note', text: S.oldTasks(oldIds.join(ja ? '、' : ', ')) }),
+              el('div', { class: 'row' }, el('button', { class: 'primary', text: S.oldButton, 'data-act': 'remove-old-tasks', onclick: removeOld })),
+              oldFailed.length && el('div', { class: 'note error', text: S.oldFailed(oldFailed.join(ja ? '、' : ', ')) }),
+            ),
+          ]
+        : []),
+    );
+  }
+  function removeOld() {
+    return act(async () => {
+      const r = await api.removeOldTasks();
+      oldFailed = r.ok ? r.failed : [];
+      oldIds = [];
+    });
   }
 
   let friends = [];
@@ -271,10 +323,14 @@
     const r = await api.friends();
     if (!r.ok) return;
     friends = r.list;
+    for (const [id, q] of qrs) if (Date.now() - q.at > QR_MS) qrs.delete(id);
+    const old = await api.oldTasks();
+    if (old.ok) oldIds = old.ids;
     // Not drawn again when nothing shown has changed (the heartbeat time changes every minute).
-    const sign = JSON.stringify([r.list.map(({ alive, ...rest }) => rest), [...notes.entries()], [...opened]]);
+    const sign = JSON.stringify([r.list.map(({ alive, ...rest }) => rest), [...notes.entries()], [...opened], [...qrs.keys()], oldIds, oldFailed]);
     if (sign === drawn) return;
     drawn = sign;
+    renderNotice();
     render();
   }
 

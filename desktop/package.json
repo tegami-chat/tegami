@@ -10,7 +10,7 @@
   "private": true,
   "scripts": {
     "start": "electron .",
-    "test": "node test/desktop.test.mjs && node test/gateways.test.mjs && node test/ai.test.mjs",
+    "test": "node test/desktop.test.mjs && node test/gateways.test.mjs && node test/old-tasks.test.mjs && node test/ai.test.mjs",
     "dist:win": "electron-builder --win",
     "dist:mac": "electron-builder --mac"
   },
@@ -23,7 +23,7 @@
     "appId": "chat.tegami.desktop",
     "productName": "Tegami",
     "copyright": "Tegami contributors",
-    "files": ["main.js", "preload.js", "gateways.js", "ai-main.js", "ai-preload.js", "ai/**", "build/icon.png", "package.json"],
+    "files": ["main.js", "preload.js", "gateways.js", "old-tasks.js", "ai-main.js", "ai-preload.js", "ai/**", "build/icon.png", "package.json"],
     "extraResources": [{ "from": "../agent", "to": "agent", "filter": ["*.mjs", "package.json"] }],
     "directories": { "output": "dist", "buildResources": "build" },
     "win": {
