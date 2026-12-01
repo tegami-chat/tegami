@@ -86,7 +86,7 @@ async function main() {
     };
 
     await test('the first screen of the web app opens in the window', async () => {
-      await page.getByText('はじめる', { exact: true }).waitFor({ timeout: 20000 });
+      await page.getByText('アカウントを作成', { exact: true }).waitFor({ timeout: 20000 });
       assert(page.url().startsWith(ORIGIN), `url ${page.url()}`);
       const title = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle());
       assert(title === 'Tegami', `window title ${title}`);
@@ -196,11 +196,11 @@ async function main() {
 
     // Opt-in (PASSKEY=1): it opens the real Windows Hello window, which a person has to cancel.
     // Electron cannot close that window itself, and quitting while it is open hangs until it closes.
-    if (process.env.PASSKEY) await test('the passkey prompt opens from "はじめる" (a person cancels the Windows Hello window)', async () => {
+    if (process.env.PASSKEY) await test('the passkey prompt opens from "アカウントを作成" (a person cancels the Windows Hello window)', async () => {
       // Clicking starts navigator.credentials.create with PRF. Windows shows its own
       // Windows Hello window, outside the page; the test only checks the page is waiting.
       await page.reload(); // the blocked link above leaves Playwright waiting for a navigation
-      await page.getByText('はじめる', { exact: true }).click();
+      await page.getByText('アカウントを作成', { exact: true }).click();
       await wait(Number(process.env.PASSKEY_WAIT || 2500)); // PASSKEY_WAIT=60000 leaves time to look at the Windows Hello window
       await shot('02_はじめるを押した後');
     });
