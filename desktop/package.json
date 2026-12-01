@@ -24,7 +24,7 @@
     "productName": "Tegami",
     "copyright": "Tegami contributors",
     "files": ["main.js", "preload.js", "gateways.js", "old-tasks.js", "ai-main.js", "ai-preload.js", "ai/**", "build/icon.png", "package.json"],
-    "extraResources": [{ "from": "../agent", "to": "agent", "filter": ["*.mjs", "package.json"] }],
+    "extraResources": [{ "from": "../agent", "to": "agent", "filter": ["*.mjs", "package.json"] }, { "from": "../agent/node_modules", "to": "agent/node_modules" }],
     "directories": { "output": "dist", "buildResources": "build" },
     "win": {
       "target": [{ "target": "nsis", "arch": ["x64", "arm64"] }],
