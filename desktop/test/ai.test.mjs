@@ -1,12 +1,11 @@
-// The AI friends screen and the gateways in the real Electron app. The app opens a blank local
-// page (not app.tegami.chat), its gateways connect to the development relay of ../client, and
+// The AI friends screen and the gateways in the real Electron app. The web app's place shows a blank
+// page (a bundled folder with one file, answered as app.tegami.chat), its gateways connect to the development relay of ../client, and
 // every AI friend lives in a temporary folder (TEGAMI_AGENTS_ROOT): the AI friends on this PC
 // and the Task Scheduler are not touched. The stand-in AI is a command (agent/test/echo.mjs).
 // Run: node test/ai.test.mjs        REAL=1 also makes a friend of the Claude Code and the Codex
 // on this PC and asks each once (it costs a little: two short questions).
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -18,10 +17,12 @@ const ROOT = join(HERE, '..');
 const CLIENT = join(ROOT, '..', 'client');
 const ECHO = join(ROOT, '..', 'agent', 'test', 'echo.mjs');
 const RELAY_PORT = Number(process.env.RELAY_PORT || 7466);
-const WEB_PORT = Number(process.env.WEB_PORT || 8826);
 const electronPath = createRequire(import.meta.url)('electron');
 const jsQR = createRequire(join(CLIENT, 'package.json'))('jsqr');
 const AGENTS = mkdtempSync(join(tmpdir(), 'tegami-ai-'));
+const WEB = mkdtempSync(join(tmpdir(), 'tegami-ai-web-'));
+const USER_DATA = mkdtempSync(join(tmpdir(), 'tegami-ai-ud-')); // a profile of its own: an installed Tegami may be open
+const ORIGIN = 'https://app.tegami.chat';
 const SHOTS = process.env.SHOTS;
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -51,15 +52,11 @@ async function test(name, fn) {
 async function main() {
   const relay = spawn(process.execPath, ['dev/relay.mjs'], { cwd: CLIENT, env: { ...process.env, PORT: String(RELAY_PORT) }, stdio: 'ignore' });
   await until(async () => (await fetch(`http://localhost:${RELAY_PORT}/`).catch(() => null))?.ok, 'relay did not start', 10000);
-  const web = createServer((req, res) => {
-    res.writeHead(200, { 'content-type': 'text/html' });
-    res.end('<!doctype html><title>Tegami</title><body>blank');
-  });
-  await new Promise((r) => web.listen(WEB_PORT, r));
+  writeFileSync(join(WEB, 'index.html'), '<!doctype html><title>Tegami</title><body>blank');
   const app = await _electron.launch({
     executablePath: electronPath,
-    args: [ROOT, '--hidden'],
-    env: { ...process.env, TEGAMI_URL: `http://localhost:${WEB_PORT}/`, TEGAMI_TEST: '1', TEGAMI_AGENTS_ROOT: AGENTS, TEGAMI_RELAYS: `ws://localhost:${RELAY_PORT}` },
+    args: [ROOT, '--hidden', `--user-data-dir=${USER_DATA}`],
+    env: { ...process.env, TEGAMI_WEB_DIR: WEB, TEGAMI_TEST: '1', TEGAMI_AGENTS_ROOT: AGENTS, TEGAMI_RELAYS: `ws://localhost:${RELAY_PORT}` },
   });
   try {
     await app.firstWindow();
@@ -67,8 +64,17 @@ async function main() {
       globalThis.__opened = [];
       shell.openExternal = async (u) => void globalThis.__opened.push(u);
     });
-    await until(() => app.evaluate(() => !!globalThis.__tegami.openAi), 'the AI screen was not set up');
-    await app.evaluate(() => globalThis.__tegami.openAi());
+    const webPage = () => app.windows().find((w) => w.url().startsWith(ORIGIN));
+    const railPage = () => app.windows().find((w) => /rail[/]index[.]html$/.test(w.url()));
+    const sel = () => app.evaluate(() => globalThis.__tegami.selected());
+    const select = (which) => app.evaluate((_, w) => globalThis.__tegami.select(w), which);
+    const railCount = async () => ((await railPage().locator('#count').isVisible()) ? Number(await railPage().locator('#count').innerText()) : 0);
+    await until(() => app.evaluate(() => !!globalThis.__tegami.gateways), 'the AI screen was not set up');
+    await until(() => webPage() && railPage(), 'the window did not open');
+    assert((await sel()) === 'chats', 'the window does not start on the chats');
+    // The app starts hidden in the tray (--hidden); the tray item shows it with the AI screen.
+    await app.evaluate(() => globalThis.__tegami.menu().items.find((i) => i.label === 'AIの友だち…').click());
+    assert((await sel()) === 'ai', 'the tray item did not select the AI screen');
     let page = null;
     await until(async () => (page = app.windows().find((w) => w.url().startsWith('file://') && w.url().endsWith('ai/index.html'))), 'the AI screen did not open');
     await page.waitForSelector('#nameInput');
@@ -96,7 +102,7 @@ async function main() {
     await test('the screen cannot reach the internet or call the app from a page of the web', async () => {
       const r = await page.evaluate(() => fetch('https://example.com/').then(() => 'reached', () => 'blocked'));
       assert(r === 'blocked', `fetch ${r}`);
-      const main = await app.firstWindow();
+      const main = webPage();
       const tegamiAi = await main.evaluate(() => typeof window.tegamiAi);
       assert(tegamiAi === 'undefined', `the web window has tegamiAi: ${tegamiAi}`);
     });
@@ -109,6 +115,11 @@ async function main() {
       await until(async () => (await page.locator('.card[data-id]').count()) === 2, 'two cards');
       for (const n of ['Ichi', 'Ni']) await until(async () => (await status(n).locator('[data-status]').getAttribute('data-status')) === 'running', `${n} is not running`);
       await shot('02_2人');
+    });
+
+    await test('the rail shows how many AI friends run (2), with no warning mark', async () => {
+      await until(async () => (await railCount()) === 2, `rail count ${await railCount()}`);
+      assert(!(await railPage().locator('#warn').isVisible()), 'a warning mark with nothing wrong');
     });
 
     await test('each gateway runs as its own process, writes its log and listens at the relay', async () => {
@@ -181,10 +192,12 @@ async function main() {
     await test('stop one: it stops, the other keeps running, and it can start again', async () => {
       await status('Ichi').locator('[data-act=stop]').click();
       await until(async () => (await status('Ichi').locator('[data-status]').getAttribute('data-status')) === 'stopped', 'Ichi did not stop');
+      await until(async () => (await railCount()) === 1, `the rail count did not follow the stop: ${await railCount()}`);
       assert(!existsSync(join(AGENTS, 'ichi', 'watch.pid')), 'the lock was kept');
       assert((await status('Ni').locator('[data-status]').getAttribute('data-status')) === 'running', 'Ni stopped too');
       await status('Ichi').locator('[data-act=start]').click();
       await until(async () => (await status('Ichi').locator('[data-status]').getAttribute('data-status')) === 'running', 'Ichi did not start again');
+      await until(async () => (await railCount()) === 2, `the rail count did not follow the start: ${await railCount()}`);
     });
 
     await test('the tray menu lists each AI friend with its state', async () => {
@@ -222,7 +235,7 @@ async function main() {
     });
 
     await test('"Tegamiでつなぐ": the window opens the link, and only the window gets its one-time code, once', async () => {
-      const main = await app.firstWindow();
+      const main = webPage();
       await status('Ichi').locator('[data-act=connect]').click();
       await until(() => main.url().includes('/i#'), 'the window did not open the link');
       const code = /[#&]p=([a-z2-7]{16})/.exec(main.url())?.[1];
@@ -230,6 +243,8 @@ async function main() {
       assert((await main.evaluate(() => window.tegamiDesktop.ownPairCode())) === code, 'the window did not get the code');
       assert((await main.evaluate(() => window.tegamiDesktop.ownPairCode())) === '', 'the code was given twice');
       assert((await page.evaluate(() => typeof window.tegamiDesktop)) === 'undefined', 'the AI screen can ask for the code');
+      assert((await sel()) === 'chats', 'the link did not bring the chats forward');
+      await select('ai');
     });
 
     await test('"スマホで読み取る": a QR code of the connecting link (a data: URL) with a note, valid once', async () => {
@@ -300,10 +315,36 @@ async function main() {
       assert((await count()) === 2, `notified ${await count()} times after a stop`);
     });
 
+    await test('the tray item "AIの友だち…" brings the window with the AI screen; the trouble notification does the same', async () => {
+      const clickTray = (label) => app.evaluate((_, l) => globalThis.__tegami.menu().items.find((i) => i.label === l).click(), label);
+      await select('chats');
+      await until(async () => (await railPage().locator('[aria-pressed=true]').getAttribute('data-item')) === 'chats', 'the rail did not follow');
+      await clickTray('AIの友だち…');
+      assert((await sel()) === 'ai', 'the tray item did not select the AI screen');
+      await until(async () => (await railPage().locator('[aria-pressed=true]').getAttribute('data-item')) === 'ai', 'the rail did not follow');
+      assert(await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0].isVisible()), 'the window was not shown');
+      await select('chats');
+      await app.evaluate(() => globalThis.__tegami.trouble.at(-1).click());
+      assert((await sel()) === 'ai', 'the trouble notification did not select the AI screen');
+    });
+
+    await test('the AI side refuses the web view and the rail (only the AI screen may call)', async () => {
+      const r = await app.evaluate(async ({ ipcMain }) => {
+        const v = globalThis.__tegami.views();
+        const call = (sender, url) => Promise.resolve().then(() => ipcMain._invokeHandlers.get('ai:friends')({ sender, senderFrame: { url } }, {})).then((x) => (x.ok ? 'allowed' : 'error'), (e) => e.message);
+        return { web: await call(v.web.webContents, 'https://app.tegami.chat/'), webFile: await call(v.web.webContents, 'file:///x/ai/index.html'), rail: await call(v.rail.webContents, 'file:///x/rail/index.html'), ai: await call(v.ai.webContents, 'file:///x/ai/index.html'), aiWeb: await call(v.ai.webContents, 'https://app.tegami.chat/') };
+      });
+      assert(r.web === 'refused' && r.webFile === 'refused' && r.rail === 'refused' && r.aiWeb === 'refused' && r.ai === 'allowed', JSON.stringify(r));
+    });
+
     await test('the log says the sign-in ran out: the row shows "ログインが切れた"', async () => {
       assert(!(await status('Ichi').locator('.status.out').count()), 'signed out before the log says so');
       appendFileSync(join(AGENTS, 'ichi', 'watch.log'), '\nAPI Error: 401 OAuth session expired. Please run /login\n');
       await status('Ichi').locator('.status.out').filter({ hasText: 'ログインが切れた' }).waitFor();
+      // The rail shows a warning mark (it looks again when the AI screen is brought forward).
+      await select('chats');
+      await select('ai');
+      await railPage().locator('#warn').waitFor({ state: 'visible', timeout: 5000 });
     });
 
     if (process.env.REAL) {
@@ -335,9 +376,10 @@ async function main() {
     });
   } finally {
     await app.close().catch(() => {});
-    web.close();
     relay.kill();
     rmSync(AGENTS, { recursive: true, force: true });
+    rmSync(WEB, { recursive: true, force: true });
+    rmSync(USER_DATA, { recursive: true, force: true });
   }
   const failed = results.filter((r) => !r).length;
   console.log(failed ? `\n${failed} failed` : '\nall passed');

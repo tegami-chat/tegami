@@ -1,23 +1,28 @@
 // Tegami for Windows and Mac: a small Electron shell around the web app.
 //
-// The window opens https://app.tegami.chat itself instead of a bundled copy of the web app.
-// Passkeys are tied to the page's origin (the WebAuthn RP ID), so a bundled copy served from
-// file:// or a custom scheme could not open accounts made in the browser, and the web app's
-// own updates, CSP and /i invite links keep working unchanged.
+// The web app ships inside the app (web/, built from ../client) and is shown at the address
+// https://app.tegami.chat: the shell answers every request to that host from those files, so
+// nothing is fetched from that server (web-serve.js). The address stays because passkeys are tied to
+// the page's origin (the WebAuthn RP ID) and the data stored for that origin keeps working.
+// The web app talks to relay.tegami.chat only, and that goes through unchanged.
+//
+// One window: a narrow rail on the left ("Chats", "AI friends") and, on the right, two views that
+// both stay alive: the web app and the AI friends screen (ai/). Only one is visible.
 //
 // Electron has no Web Push (Chromium's push service is a Google service that Electron does not
 // ship), so the shell keeps the page running in the tray and turns the unread count the page
 // already puts in its title, "(3) Tegami", into a desktop notification and a taskbar badge.
 
-const { app, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImage, session, shell, utilityProcess } = require('electron');
+const { app, BaseWindow, Menu, Notification, Tray, WebContentsView, dialog, ipcMain, nativeImage, net, session, shell, utilityProcess } = require('electron');
 const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { Gateways } = require('./gateways');
-const { setupAi } = require('./ai-main');
+const { setupAi, makeAiView } = require('./ai-main');
+const { makeWebHandler, readHeaders } = require('./web-serve');
 const { makeOldTasks, realRun } = require('./old-tasks');
 
-const APP_URL = new URL(process.env.TEGAMI_URL || 'https://app.tegami.chat/');
+const APP_URL = new URL('https://app.tegami.chat/');
 const ORIGIN = APP_URL.origin;
 const JA = () => app.getLocale().startsWith('ja');
 const T = {
@@ -43,12 +48,18 @@ const T = {
 /** Permissions the web app uses: camera and microphone for calls, notifications, copy. */
 const ALLOWED = new Set(['media', 'notifications', 'clipboard-sanitized-write', 'fullscreen']);
 
+const RAIL_WIDTH = 76;
 let win = null;
+let web = null; // the view of the web app
+let aiView = null; // the view of the AI friends screen
+let rail = null; // the view of the left rail
+let selected = 'chats'; // which of the two right views shows: 'chats' or 'ai'
+let railInfo = { running: 0, trouble: false };
 let tray = null;
 let quitting = false;
 let unread = 0;
 let gateways = null;
-let ai = null;
+let aiApi = null; // the AI screen's side (ai-main.js)
 let agentNow = null; // the agent's modules once loaded
 let quitStopped = false;
 /** The pairing code of the link this shell opened itself (a one-time code of the AI friend's own gateway), for 10 minutes. */
@@ -97,17 +108,21 @@ function start() {
 
   Menu.setApplicationMenu(process.platform === 'darwin' ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }]) : null);
 
-  win = new BrowserWindow({
+  installWeb(ses);
+
+  win = new BaseWindow({
     width: 1200,
     height: 800,
-    minWidth: 360,
+    minWidth: 440,
     minHeight: 480,
     title: 'Tegami',
     // Started at login: stay in the tray until opened.
     show: !process.argv.includes('--hidden'),
     icon: path.join(__dirname, 'build', 'icon.png'),
     backgroundColor: '#f5fbf4',
-    autoHideMenuBar: true,
+  });
+
+  web = new WebContentsView({
     webPreferences: {
       session: ses,
       preload: path.join(__dirname, 'preload.js'),
@@ -119,8 +134,17 @@ function start() {
       spellcheck: false,
     },
   });
+  aiView = makeAiView({ WebContentsView, session });
+  rail = makeRail();
+  for (const v of [web, aiView, rail]) {
+    v.setBackgroundColor('#f5fbf4');
+    win.contentView.addChildView(v);
+  }
+  aiView.setVisible(false);
+  layout();
+  for (const e of ['resize', 'maximize', 'unmaximize', 'restore', 'enter-full-screen', 'leave-full-screen']) win.on(e, layout);
 
-  const wc = win.webContents;
+  const wc = web.webContents;
   // Links to other sites open in the default browser; the window only ever shows Tegami.
   wc.setWindowOpenHandler(({ url }) => {
     if (!sameOrigin(url)) openOutside(url);
@@ -134,9 +158,9 @@ function start() {
   });
   wc.on('will-attach-webview', (e) => e.preventDefault());
 
-  win.on('page-title-updated', (e, title) => {
+  // The window keeps the title 'Tegami'; the unread count is read from the web app's page title.
+  wc.on('page-title-updated', (e, title) => {
     e.preventDefault();
-    win.setTitle('Tegami');
     onUnread(countFrom(title));
   });
   win.on('focus', () => {
@@ -151,15 +175,110 @@ function start() {
 
   // Only the Tegami window may ask. The answer is given once: the code of the link the shell opened, if it is still fresh.
   ipcMain.handle('desktop:own-pair-code', (e) => {
-    if (e.sender !== win?.webContents || !sameOrigin(e.senderFrame?.url)) throw new Error('refused');
+    if (e.sender !== web?.webContents || !sameOrigin(e.senderFrame?.url)) throw new Error('refused');
     const code = ownPair && ownPair.until > Date.now() ? ownPair.code : '';
     ownPair = null;
     return code;
   });
 
+  // Only the rail may ask to switch views.
+  const fromRail = (e) => {
+    if (e.sender !== rail?.webContents || !String(e.senderFrame?.url).startsWith('file://')) throw new Error('refused');
+  };
+  ipcMain.handle('rail:select', (e, which) => {
+    fromRail(e);
+    select(which);
+  });
+  ipcMain.handle('rail:state', (e) => {
+    fromRail(e);
+    return railState();
+  });
+
+  if (seen) {
+    seen.select = select;
+    seen.selected = () => selected;
+    seen.views = () => ({ web, ai: aiView, rail });
+    seen.web = { local: 0, other: 0 };
+  }
+
   makeTray();
-  win.loadURL(APP_URL.href);
+  web.webContents.loadURL(APP_URL.href);
   void startAi();
+}
+
+/** Answers app.tegami.chat from the web app's files (web/ next to the app) on this session. */
+function installWeb(ses) {
+  const webDir = process.env.TEGAMI_WEB_DIR || (app.isPackaged ? path.join(process.resourcesPath, 'web') : path.join(__dirname, 'web'));
+  const headers = readHeaders(webDir);
+  // Tests build the web app for a relay on this PC (ws://localhost): the same policy, plus that.
+  if (seen && headers['content-security-policy']) headers['content-security-policy'] = headers['content-security-policy'].replace('connect-src ', 'connect-src ws://localhost:* http://localhost:* ');
+  ses.protocol.handle('https', makeWebHandler({
+    webDir,
+    host: APP_URL.hostname,
+    headers,
+    ja: JA(),
+    file: (p) => net.fetch(pathToFileURL(p).href),
+    other: (req) => ses.fetch(req, { bypassCustomProtocolHandlers: true }),
+    onEvent: seen ? (kind) => void (seen.web[kind] += 1) : undefined,
+  }));
+}
+
+function makeRail() {
+  const ses = session.fromPartition('tegami-rail');
+  ses.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !details.url.startsWith('file://') && !details.url.startsWith('devtools://') }));
+  const v = new WebContentsView({
+    webPreferences: { session: ses, preload: path.join(__dirname, 'rail-preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
+  });
+  const wc = v.webContents;
+  wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+  wc.on('will-navigate', (e) => e.preventDefault());
+  wc.on('will-attach-webview', (e) => e.preventDefault());
+  wc.loadFile(path.join(__dirname, 'rail', 'index.html'));
+  return v;
+}
+
+/** The rail has a fixed width; the two right views fill the rest (both get the same place, one is visible). */
+function layout() {
+  if (!win || !rail) return;
+  const { width, height } = win.getContentBounds();
+  rail.setBounds({ x: 0, y: 0, width: RAIL_WIDTH, height });
+  const place = { x: RAIL_WIDTH, y: 0, width: Math.max(0, width - RAIL_WIDTH), height };
+  web.setBounds(place);
+  aiView.setBounds(place);
+}
+
+const railState = () => ({ selected, ...railInfo });
+function pushRail() {
+  if (rail && !rail.webContents.isDestroyed()) rail.webContents.send('rail:state', railState());
+}
+
+/** Shows one of the two right views. Both stay alive, so switching reloads neither. */
+function select(which) {
+  if (which !== 'chats' && which !== 'ai') return;
+  selected = which;
+  web.setVisible(which === 'chats');
+  aiView.setVisible(which === 'ai');
+  (which === 'chats' ? web : aiView).webContents.focus();
+  pushRail();
+  if (which === 'ai') void updateRail();
+}
+
+/** Reads how many AI friends run (and whether one is in trouble) for the rail. */
+async function updateRail() {
+  if (!aiApi) return;
+  try {
+    const info = await aiApi.railInfo();
+    if (info.running !== railInfo.running || info.trouble !== railInfo.trouble) {
+      railInfo = info;
+      pushRail();
+    }
+  } catch {}
+}
+
+/** Brings the window to the front with the AI friends screen showing (tray item, trouble notification). */
+function showAi() {
+  select('ai');
+  show();
 }
 
 // ---------- AI friends: the agent (../agent in a checkout, resources/agent when installed) ----------
@@ -189,6 +308,7 @@ async function startAi() {
   gateways.on('change', (id, status) => {
     refreshTray();
     watchTrouble(id, status);
+    void updateRail();
   });
   // Tests stand in for Task Scheduler (seen.run); without a stand-in they see no old tasks.
   const oldTasks = makeOldTasks({
@@ -197,19 +317,20 @@ async function startAi() {
     isOurs: (id) => ['running', 'waiting', 'trouble'].includes(gateways.statusOf(id)),
     platform: seen ? 'win32' : process.platform,
   });
-  ai = setupAi({
-    app, BrowserWindow, dialog, ipcMain, session, shell, gateways, agent, oldTasks,
+  aiApi = setupAi({
+    app, dialog, ipcMain, shell, view: aiView, parent: () => win, gateways, agent, oldTasks,
     logFor: (id) => path.join(agentsRoot(), id, 'watch.log'),
     openLink: openConnectLink,
     seen,
   });
   if (seen) {
     seen.gateways = gateways;
-    seen.openAi = () => ai.open();
-    seen.aiWindow = () => ai.window();
   }
   for (const f of mods.friends.listFriends()) if (f.autostart) gateways.start(f.id);
   refreshTray();
+  void updateRail();
+  // A sign-in that ran out shows only in a gateway's log, with no status change: look again now and then.
+  setInterval(() => void updateRail(), 10_000).unref();
 }
 
 /**
@@ -224,10 +345,10 @@ function watchTrouble(id, status) {
   } else if (status === 'trouble' && !troubled.has(id)) {
     troubled.add(id);
     const name = friendList().find((f) => f.id === id)?.name ?? id;
-    if (seen) (seen.trouble ??= []).push({ id, title: T.troubleTitle(name), body: T.troubleBody() }); // tests count it instead of showing it
+    if (seen) (seen.trouble ??= []).push({ id, title: T.troubleTitle(name), body: T.troubleBody(), click: showAi }); // tests count it instead of showing it
     else if (Notification.isSupported()) {
       const note = new Notification({ title: T.troubleTitle(name), body: T.troubleBody(), icon: path.join(__dirname, 'build', 'icon.png') });
-      note.on('click', () => ai?.open());
+      note.on('click', showAi);
       note.show();
     }
   }
@@ -236,14 +357,15 @@ function watchTrouble(id, status) {
 /** Opens the link that connects an AI friend in Tegami's own window (it is signed in to Tegami already). */
 function openConnectLink(link) {
   const hash = String(link).split('#')[1];
-  if (!hash || !win) return;
+  if (!hash || !win || !web) return;
   const url = new URL(APP_URL.href);
   url.pathname = '/i';
   url.hash = hash;
   // Remember the one-time code of this link only: the page asks for it to start "my own AI" on (a pasted link never is).
   const code = /(?:^|&)p=([a-z2-7]{16})(?:&|$)/.exec(hash)?.[1];
   ownPair = code ? { code, until: Date.now() + 10 * 60_000 } : null;
-  win.loadURL(url.href);
+  web.webContents.loadURL(url.href);
+  select('chats');
   show();
 }
 
@@ -324,7 +446,7 @@ function makeTray() {
   const menu = () =>
     Menu.buildFromTemplate([
       { label: T.open(), click: show },
-      { label: T.aiScreen(), click: () => ai?.open() },
+      { label: T.aiScreen(), click: showAi },
       ...aiItems(),
       {
         label: T.login(),
@@ -336,6 +458,7 @@ function makeTray() {
       { label: T.quit(), click: () => { quitting = true; app.quit(); } },
     ]);
   buildMenu = menu;
+  if (seen) seen.menu = menu; // tests click its items
   tray.setContextMenu(menu());
   tray.on('click', show);
   tray.on('right-click', () => tray.setContextMenu(menu()));

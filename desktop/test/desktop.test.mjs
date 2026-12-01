@@ -1,14 +1,15 @@
-// Tests for the desktop shell: start the dev relay and a test build of the web app on this PC,
-// open the real Electron window on it, and check what the shell adds.
+// Tests for the desktop shell: start the dev relay on this PC, open the real Electron window with a
+// test build of the web app as the bundled web app (TEGAMI_WEB_DIR: the shell answers
+// https://app.tegami.chat from that folder, nothing is fetched from that server), and check what the shell adds.
 // Needs a test build first (in ../client):
 //   EXPO_PUBLIC_TEGAMI_RELAYS=ws://localhost:7465 EXPO_PUBLIC_TEGAMI_FILES=http://localhost:7465 \
 //   EXPO_PUBLIC_TURNSTILE_SITEKEY= npx expo export --platform web --output-dir dist-test --clear
 // Run: npm test   (SHOTS=<folder> also saves pictures of the window; PASSKEY=1 also opens Windows Hello)
 import { spawn } from 'node:child_process';
-import { createReadStream, existsSync, mkdirSync, statSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
-import { dirname, extname, join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron } from 'playwright-core';
 
@@ -19,22 +20,11 @@ const CLIENT = join(ROOT, '..', 'client');
 const NOAI_DIST = join(CLIENT, 'dist-test', 'messaging-only');
 const DIST = existsSync(join(NOAI_DIST, 'index.html')) ? NOAI_DIST : join(CLIENT, 'dist-test');
 const RELAY_PORT = Number(process.env.RELAY_PORT || 7465);
-const WEB_PORT = Number(process.env.WEB_PORT || 8825);
-const ORIGIN = `http://localhost:${WEB_PORT}`;
+const ORIGIN = 'https://app.tegami.chat';
 const SHOTS = process.env.SHOTS;
+// A separate profile of its own: this runs while an installed Tegami is open (it holds the single-instance lock).
+const USER_DATA = process.env.USER_DATA || mkdtempSync(join(tmpdir(), 'tegami-test-'));
 const electronPath = createRequire(import.meta.url)('electron');
-
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.ico': 'image/x-icon', '.ttf': 'font/ttf', '.webmanifest': 'application/manifest+json' };
-function serve() {
-  const server = createServer((req, res) => {
-    const path = decodeURIComponent(new URL(req.url, ORIGIN).pathname);
-    let file = join(DIST, path);
-    if (!file.startsWith(DIST) || !existsSync(file) || statSync(file).isDirectory()) file = join(DIST, 'index.html');
-    res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream' });
-    createReadStream(file).pipe(res);
-  });
-  return new Promise((ok) => server.listen(WEB_PORT, () => ok(server)));
-}
 
 function assert(cond, msg) {
   if (!cond) throw new Error(msg);
@@ -65,15 +55,19 @@ async function main() {
   assert(existsSync(join(DIST, 'index.html')), 'No test build in client/dist-test (see the top of this file).');
   const relay = spawn(process.execPath, ['dev/relay.mjs'], { cwd: CLIENT, env: { ...process.env, PORT: String(RELAY_PORT) }, stdio: 'ignore' });
   await until(async () => (await fetch(`http://localhost:${RELAY_PORT}/`).catch(() => null))?.ok, 'relay did not start', 10000);
-  const server = await serve();
   const app = await _electron.launch({
     executablePath: electronPath,
-    // USER_DATA=<folder>: a separate profile, so this runs while an installed Tegami is open (it holds the single-instance lock).
-    args: [ROOT, ...(process.env.USER_DATA ? [`--user-data-dir=${process.env.USER_DATA}`] : [])],
-    env: { ...process.env, TEGAMI_URL: `${ORIGIN}/`, TEGAMI_TEST: '1' },
+
+    args: [ROOT, `--user-data-dir=${USER_DATA}`],
+    env: { ...process.env, TEGAMI_WEB_DIR: DIST, TEGAMI_TEST: '1' },
   });
   try {
-    const page = await app.firstWindow();
+    await app.firstWindow();
+    let page = null;
+    await until(() => (page = app.windows().find((w) => w.url().startsWith(ORIGIN))), 'the web app did not open', 20000);
+    const pageOf = (re) => app.windows().find((w) => re.test(w.url()));
+    await until(() => pageOf(/ai[/]index[.]html$/) && pageOf(/rail[/]index[.]html$/), 'the rail or the AI screen did not open', 20000);
+    const windowsAtStart = app.windows().length;
     // Links to other sites must not open the real browser during the test.
     await app.evaluate(({ shell }) => {
       globalThis.__opened = [];
@@ -88,9 +82,78 @@ async function main() {
     await test('the first screen of the web app opens in the window', async () => {
       await page.getByText('アカウントを作成', { exact: true }).waitFor({ timeout: 20000 });
       assert(page.url().startsWith(ORIGIN), `url ${page.url()}`);
-      const title = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle());
+      const title = await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0].getTitle());
       assert(title === 'Tegami', `window title ${title}`);
       await shot('01_最初の画面');
+    });
+
+    await test('the page is served as https://app.tegami.chat from the bundled folder: its origin is that address, no request for that host reached the network', async () => {
+      assert((await page.evaluate(() => location.origin)) === ORIGIN, 'origin');
+      assert(await page.evaluate(() => window.isSecureContext), 'not a secure context');
+      // Load again and count what the session saw for the host.
+      await app.evaluate(({ session }) => {
+        globalThis.__reqs = [];
+        session.fromPartition('persist:tegami').webRequest.onCompleted({ urls: ['https://app.tegami.chat/*'] }, (d) => globalThis.__reqs.push({ url: d.url, ip: d.ip ?? '', status: d.statusCode }));
+      });
+      await page.reload();
+      await page.getByText('アカウントを作成', { exact: true }).waitFor({ timeout: 20000 });
+      const reqs = await app.evaluate(() => globalThis.__reqs);
+      assert(reqs.length > 0, 'no request seen');
+      assert(reqs.every((r) => !r.ip), `a request reached an address: ${JSON.stringify(reqs.find((r) => r.ip))}`);
+      const seen = await app.evaluate(() => globalThis.__tegami.web);
+      assert(seen.local > 0 && seen.other === 0, JSON.stringify(seen));
+      // The web app's own policy is kept (the header file of the build): another site cannot be fetched.
+      const policy = await page.evaluate(() => fetch('/').then((r) => r.headers.get('content-security-policy')));
+      assert(/connect-src/.test(policy ?? ''), `policy ${policy}`);
+      assert((await page.evaluate(() => fetch('https://example.com/').then(() => 'reached', () => 'blocked'))) === 'blocked', 'fetch of another site');
+      assert((await page.evaluate(() => fetch('/', { method: 'POST' }).then((r) => r.status))) === 405, 'POST to the app host');
+    });
+
+    await test('the rail shows "トーク" and "AIの友だち"; the rail switches the two views without reloading either', async () => {
+      const rail = pageOf(/rail[/]index[.]html$/);
+      const ai = pageOf(/ai[/]index[.]html$/);
+      assert((await rail.locator('.label').allInnerTexts()).join('|') === 'トーク|AIの友だち', await rail.locator('.label').allInnerTexts());
+      const pressed = () => rail.locator('[aria-pressed=true]').getAttribute('data-item');
+      assert((await pressed()) === 'chats', 'chats is not selected at the start');
+      const visible = () => app.evaluate(() => Object.fromEntries(Object.entries(globalThis.__tegami.views()).map(([k, v]) => [k, v.getVisible()])));
+      assert((await visible()).web && !(await visible()).ai, 'web view not the only one shown');
+      await page.evaluate(() => (window.__keep = 'web'));
+      await ai.evaluate(() => (window.__keep = 'ai'));
+      await rail.locator('[data-item=ai]').click();
+      await until(async () => (await pressed()) === 'ai', 'the rail did not select AI');
+      const v1 = await visible();
+      assert(v1.ai && !v1.web, JSON.stringify(v1));
+      await rail.locator('[data-item=chats]').click();
+      await until(async () => (await pressed()) === 'chats', 'the rail did not select chats');
+      const v2 = await visible();
+      assert(v2.web && !v2.ai, JSON.stringify(v2));
+      assert((await page.evaluate(() => window.__keep)) === 'web' && (await ai.evaluate(() => window.__keep)) === 'ai', 'a view was reloaded');
+      await shot('01b_レール');
+    });
+
+    await test('the views follow the window size; the rail keeps its width', async () => {
+      const bounds = () => app.evaluate(({ BaseWindow }) => {
+        const w = BaseWindow.getAllWindows()[0];
+        const v = Object.values(globalThis.__tegami.views()).map((x) => x.getBounds());
+        return { content: w.getContentBounds(), views: v };
+      });
+      await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0].setContentSize(900, 600));
+      await until(async () => {
+        const b = await bounds();
+        return b.views.every((v) => v.height === 600) && b.views[0].width === 900 - b.views[2].width;
+      }, 'the views did not follow the size');
+      const b = await bounds();
+      assert(b.views[2].width > 60 && b.views[2].width < 100, `rail width ${b.views[2].width}`);
+    });
+
+    await test('the web view cannot reach the AI side or the rail', async () => {
+      assert((await page.evaluate(() => typeof window.tegamiAi)) === 'undefined' && (await page.evaluate(() => typeof window.tegamiRail)) === 'undefined', 'the web page has the AI or rail api');
+      const r = await app.evaluate(async ({ ipcMain }) => {
+        const call = (ch, sender, url) => Promise.resolve().then(() => ipcMain._invokeHandlers.get(ch)({ sender, senderFrame: { url } }, 'ai')).then(() => 'allowed', (e) => e.message);
+        const v = globalThis.__tegami.views();
+        return { select: await call('rail:select', v.web.webContents, 'https://app.tegami.chat/'), state: await call('rail:state', v.web.webContents, 'https://app.tegami.chat/'), railOk: await call('rail:state', v.rail.webContents, 'file:///x/rail/index.html') };
+      });
+      assert(/refused/.test(r.select) && /refused/.test(r.state) && r.railOk === 'allowed', JSON.stringify(r));
     });
 
     await test('the window is marked as the desktop app, so the web app shows its AI screens (the public browser version hides them)', async () => {
@@ -162,13 +225,13 @@ async function main() {
       });
       await until(async () => (await app.evaluate(() => globalThis.__opened.length)) === 2, 'not handed to the browser');
       assert(page.url().startsWith(ORIGIN), `window left Tegami: ${page.url()}`);
-      assert((await app.windows()).length === 1, 'a second window opened');
+      assert(app.windows().length === windowsAtStart, 'a second window opened');
     });
 
     await test('closing the window keeps Tegami running in the tray', async () => {
-      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+      await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0].close());
       await wait(300);
-      const r = await app.evaluate(({ BrowserWindow }) => ({ n: BrowserWindow.getAllWindows().length, visible: BrowserWindow.getAllWindows()[0]?.isVisible() }));
+      const r = await app.evaluate(({ BaseWindow }) => ({ n: BaseWindow.getAllWindows().length, visible: BaseWindow.getAllWindows()[0]?.isVisible() }));
       assert(r.n === 1 && r.visible === false, JSON.stringify(r));
     });
 
@@ -183,15 +246,15 @@ async function main() {
       await until(async () => (await app.evaluate(() => globalThis.__tegami.notes)) === 2, 'no notification for 99+');
       await page.evaluate(() => (document.title = 'Tegami'));
       await until(async () => (await app.evaluate(() => globalThis.__tegami.badge)) === 0, 'badge not cleared');
-      const title = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle());
+      const title = await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0].getTitle());
       assert(title === 'Tegami', `window title ${title}`);
     });
 
     await test('a second launch brings the running window back instead of starting again', async () => {
-      const second = spawn(electronPath, [ROOT], { env: { ...process.env, TEGAMI_URL: `${ORIGIN}/`, TEGAMI_TEST: '1' }, stdio: 'ignore' });
+      const second = spawn(electronPath, [ROOT, `--user-data-dir=${USER_DATA}`], { env: { ...process.env, TEGAMI_WEB_DIR: DIST, TEGAMI_TEST: '1' }, stdio: 'ignore' });
       const code = await new Promise((r) => second.on('exit', r));
       assert(code === 0, `second exited ${code}`);
-      await until(async () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible()), 'window not shown');
+      await until(async () => app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0].isVisible()), 'window not shown');
     });
 
     // Opt-in (PASSKEY=1): it opens the real Windows Hello window, which a person has to cancel.
@@ -206,9 +269,9 @@ async function main() {
     });
   } finally {
     await app.close().catch(() => {});
-    server.close();
     relay.kill();
   }
+  if (!process.env.USER_DATA) rmSync(USER_DATA, { recursive: true, force: true });
   const failed = results.filter(([ok]) => !ok).length;
   console.log(`\n${results.length - failed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
