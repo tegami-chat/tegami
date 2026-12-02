@@ -206,8 +206,8 @@ export default function AccountSettings() {
       )}
       {confirm === 'logout-cannot' && (
         <Dialog
-          title="このパスキーでは、またログインできません"
-          text="ログアウトする前に、復旧コードを書き留めてください。"
+          title={protectedByPasskey ? 'このパスキーでは、またログインできません' : 'ログアウトすると、このアカウントに戻れません'}
+          text={protectedByPasskey ? 'ログアウトする前に、復旧コードを書き留めてください。' : 'この端末にだけ鍵があります。復旧コードを書き留めてから、ログアウトしてください。'}
           onClose={() => setConfirm(null)}
           buttons={[
             { label: '復旧コードを表示', variant: 'danger', onPress: () => void showLogoutCode() },
@@ -277,7 +277,7 @@ export default function AccountSettings() {
 
       <SettingsSection
         title="ログイン中の端末"
-        footer={[askFailed && failed('ログアウトを頼む'), 'ほかの端末のログアウトは頼みです。その端末がTegamiを開くまで、アカウントは残ります。']}>
+        footer={[askFailed && failed('ログアウトを頼む'), 'ほかの端末は、次にTegamiを開いた時にログアウトします。']}>
         {rows.map((d) => (
           <PersonRow
             key={d.id}

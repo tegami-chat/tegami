@@ -119,6 +119,19 @@ export const DRAFT_SYSTEM = [
 
 export const SELF_SYSTEM = 'あなたはTegamiの中で持ち主と話すAIです。日本語で、分かりやすく答えてください。';
 
+/**
+ * The owner's own chat prompt with the four facts about this AI, so it can answer "what are you?":
+ * the model, the app it runs in, the company, and the kind. the place it runs is part of the text.
+ */
+export function selfSystem(about: { model: string; company: string; kind: string }): string {
+  return [
+    SELF_SYSTEM,
+    `あなたのモデルは${about.model}、作った会社は${about.company}、AIの種類は${about.kind}です。`,
+    `あなたはTegamiのアプリの中で動いています。この iPhone から、持ち主が入れたAPIキーで${about.company}のAPIを呼んで答えています。`,
+    '自分のことを聞かれたら、この情報のとおりに答えてください。',
+  ].join('\n');
+}
+
 export type DraftBuilt = { system: string; messages: { role: 'user'; content: string }[]; count: number };
 
 /**

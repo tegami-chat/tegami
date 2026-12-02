@@ -7,8 +7,8 @@ import { Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleS
 import { MenuSheet } from '@/components/menu-sheet';
 import { Palette, usePalette } from '@/constants/theme';
 import { useInsets } from '@/lib/insets';
-import { askPhoneAi, clearPhoneChat, loadPhoneChat, phoneChoice, savePhoneChat, savePhoneChoice, type PhoneLine } from '@/lib/phone-ai/ask';
-import { PhoneAiRefused, SELF_SYSTEM, markStopped, phoneAiStopped, refusalText } from '@/lib/phone-ai/guard';
+import { PHONE_AI_NAME, askPhoneAi, clearPhoneChat, loadPhoneChat, phoneChoice, savePhoneChat, savePhoneChoice, type PhoneLine } from '@/lib/phone-ai/ask';
+import { PhoneAiRefused, markStopped, phoneAiStopped, refusalText, selfSystem } from '@/lib/phone-ai/guard';
 import { getKeyStore } from '@/lib/phone-ai/key-store';
 import { ProviderError, getProvider } from '@/lib/phone-ai/providers';
 import { useTegami } from '@/lib/tegami';
@@ -49,20 +49,26 @@ export default function PhoneChatScreen() {
     const t = text.trim();
     if (!t || busy) return;
     const next: PhoneLine[] = [...lines, { role: 'user', text: t, at: Math.floor(Date.now() / 1000) }];
+    // The question shows at once and the box empties, so the screen never shows a reply with a question still waiting beside it.
+    setLines(next.slice(-50));
+    setText('');
     setBusy(true);
     setError(null);
     abort.current = new AbortController();
     try {
       const answer = await askPhoneAi({
         peer: 'self',
-        system: SELF_SYSTEM,
+        system: selfSystem({
+          model: getProvider(phoneChoice().provider).models.find((m) => m.id === phoneChoice().model)?.name ?? phoneChoice().model,
+          company: getProvider(phoneChoice().provider).name,
+          kind: PHONE_AI_NAME[phoneChoice().provider],
+        }),
         messages: next.map((l) => ({ role: l.role, content: l.text })),
         signal: abort.current.signal,
       });
       const done: PhoneLine[] = [...next, { role: 'assistant', text: answer, at: Math.floor(Date.now() / 1000) }];
       setLines(done.slice(-50));
       savePhoneChat(done);
-      setText('');
     } catch (e) {
       if (e instanceof PhoneAiRefused || e instanceof ProviderError) setError(e.message);
       else if ((e as { name?: string })?.name !== 'AbortError') setError('返事をもらえませんでした。もう一度試してください。');
@@ -80,6 +86,8 @@ export default function PhoneChatScreen() {
     void stopAi();
   }, [stopAi]);
 
+  // "Thinking" belongs only to a question that has no reply yet.
+  const waiting = busy && lines[lines.length - 1]?.role === 'user';
   const provider = getProvider(choice.provider);
   const modelName = provider.models.find((m) => m.id === choice.model)?.name ?? choice.model;
 
@@ -87,6 +95,7 @@ export default function PhoneChatScreen() {
     <KeyboardAvoidingView style={s.fill} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={Platform.OS === 'web' ? 0 : headerHeight}>
       <Stack.Screen
         options={{
+          title: PHONE_AI_NAME[choice.provider],
           headerRight: () => (
             <Pressable role="button" aria-label="モデルを選ぶ" testID="phone-model" style={s.model} onPress={() => setPicking(true)}>
               <Text style={s.modelText}>{modelName}</Text>
@@ -103,7 +112,7 @@ export default function PhoneChatScreen() {
             </Text>
           </View>
         ))}
-        {busy ? <Text style={s.note}>考えています</Text> : null}
+        {waiting ? <Text style={s.note}>考えています</Text> : null}
         {error ? <Text style={s.warn}>{error}</Text> : null}
         {!hasKey ? <Text style={s.note}>{refusalText('noKey')}</Text> : null}
         {stopped ? <Text style={s.warn}>{refusalText('stopped')}</Text> : null}
@@ -133,7 +142,7 @@ export default function PhoneChatScreen() {
           multiline
           aria-label="メッセージ"
         />
-        <Pressable role="button" aria-label="送る" style={[s.send, (!text.trim() || busy || stopped) && s.off]} disabled={!text.trim() || busy || stopped} onPress={() => void send()}>
+        <Pressable role="button" aria-label="送る" style={[s.send, (!text.trim() || waiting || stopped) && s.off]} disabled={!text.trim() || waiting || stopped} onPress={() => void send()}>
           <MaterialIcons name="send" size={22} color="#ffffff" />
         </Pressable>
       </View>
