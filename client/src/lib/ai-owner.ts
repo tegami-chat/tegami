@@ -75,13 +75,33 @@ export function ownerOfMessage(tags: string[][], ai: string, now?: number): Owne
  * What an AI says of itself on its own message: the name its maker gave it, and the model that
  * wrote its last reply (agent/lib.mjs aiTag). Its own word; nothing checks it.
  */
-export type AiSelf = { name?: string; running?: string; at: number };
+/** The four facts an AI says of itself (see lib/ai-about.ts), the 7th item of its 'ai' tag as JSON {m, a, c, k}. */
+export type AiAbout = { model?: string; app?: string; company?: string; kind?: string };
+const aboutText = (v: unknown) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, 40) : '');
+export function aboutOfTag(tags: string[][], ai: string): AiAbout | undefined {
+  const t = tags.find((x) => x[0] === 'ai' && x[1] === ai);
+  if (!t?.[6]) return undefined;
+  try {
+    const j = JSON.parse(t[6]) as Record<string, unknown>;
+    const out: AiAbout = {};
+    for (const [key, from] of [['model', 'm'], ['app', 'a'], ['company', 'c'], ['kind', 'k']] as const) {
+      const v = aboutText(j[from]);
+      if (v) out[key] = v;
+    }
+    return Object.keys(out).length ? out : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export type AiSelf = { name?: string; running?: string; about?: AiAbout; at: number };
 export function aiSelfOf(tags: string[][], ai: string, at: number): AiSelf | undefined {
   const t = tags.find((x) => x[0] === 'ai' && x[1] === ai);
   if (!t) return undefined;
   const name = (t[3] ?? '').trim().slice(0, 60);
   const running = (t[5] ?? '').trim().slice(0, 80);
-  return { ...(name ? { name } : {}), ...(running ? { running } : {}), at };
+  const about = aboutOfTag(tags, ai);
+  return { ...(name ? { name } : {}), ...(running ? { running } : {}), ...(about ? { about } : {}), at };
 }
 
 /** The owner mark still good now. */

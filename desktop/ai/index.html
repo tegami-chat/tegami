@@ -8,13 +8,18 @@
 <link rel="stylesheet" href="ai.css">
 </head>
 <body>
-<main>
-  <h1 id="title"></h1>
-  <section id="notice"></section>
-  <section id="friends" aria-live="polite"></section>
-  <h2 id="addTitle"></h2>
-  <section id="add"></section>
-</main>
+<div id="app">
+  <nav id="side" aria-label="AI">
+    <h1 id="title"></h1>
+    <div id="friends" aria-live="polite"></div>
+    <button id="addBtn" class="addbtn"></button>
+  </nav>
+  <main id="pane">
+    <section id="notice"></section>
+    <section id="detail"></section>
+    <section id="add" hidden></section>
+  </main>
+</div>
 <script src="ai.js"></script>
 </body>
 </html>

@@ -97,6 +97,7 @@ function Shell() {
         }}>
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen name="add" options={{ title: '友だち追加', ...top }} />
+        <Stack.Screen name="connect-ai" options={{ title: 'AIをつなぐ', ...top }} />
         <Stack.Screen name="group" options={{ title: 'グループを作る', ...top }} />
         <Stack.Screen name="settings/profile" options={{ title: 'プロフィール' }} />
         <Stack.Screen name="settings/account" options={{ title: 'アカウント' }} />

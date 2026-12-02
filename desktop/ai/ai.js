@@ -20,6 +20,13 @@
         connect: 'Tegamiでつなぐ',
         tryOnce: '返事を試す',
         remove: '外す',
+        kindL: 'AIの種類',
+        modelL: 'モデル',
+        appL: 'アプリ',
+        companyL: '会社',
+        declared: '自己申告',
+        asOwner: (n) => `${n}としてつなぎます`,
+        phone: 'スマホでつなぐ',
         name: '名前',
         make: '友だちにする',
         rescan: 'もう一度探す',
@@ -69,6 +76,13 @@
         connect: 'Connect in Tegami',
         tryOnce: 'Try a reply',
         remove: 'Remove',
+        kindL: 'Kind of AI',
+        modelL: 'Model',
+        appL: 'App',
+        companyL: 'Company',
+        declared: 'Self-declared',
+        asOwner: (n) => `Connects as ${n}`,
+        phone: 'Connect a phone',
         name: 'Name',
         make: 'Make a friend',
         rescan: 'Look again',
@@ -110,6 +124,22 @@
   ];
 
   const $ = (id) => document.getElementById(id);
+  const SVG = 'http://www.w3.org/2000/svg';
+  // A small robot head for an AI (drawn here: nothing is loaded from outside).
+  function robot() {
+    const svg = document.createElementNS(SVG, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'currentColor');
+    const d = document.createElementNS(SVG, 'path');
+    d.setAttribute('d', 'M20 9V7a2 2 0 0 0-2-2h-3V3a3 3 0 0 0-6 0v2H6a2 2 0 0 0-2 2v2a2 2 0 0 0-2 2v4a2 2 0 0 0 2 2v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2a2 2 0 0 0 2-2v-4a2 2 0 0 0-2-2zm-5.5 7a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm-5 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zM12 5a1 1 0 1 1 0-2 1 1 0 0 1 0 2z');
+    svg.append(d);
+    return svg;
+  }
+  function plus() {
+    const n = document.createElement('span');
+    n.textContent = '＋';
+    return n;
+  }
   function el(tag, props = {}, ...kids) {
     const n = document.createElement(tag);
     for (const [k, v] of Object.entries(props)) {
@@ -125,7 +155,7 @@
 
   document.title = S.title;
   $('title').textContent = S.title;
-  $('addTitle').textContent = S.add;
+  $('addBtn').replaceChildren(plus(), text(S.add));
 
   // ---------- the AI friends made ----------
 
@@ -147,19 +177,11 @@
 
   // ---------- instructions and settings of one AI friend ----------
 
-  // The panel of an AI friend is built once and kept (the list is drawn again now and then), so
+  // The panel of an AI friend is built once and kept (the screen is drawn again now and then), so
   // what is being typed stays where it is.
-  const opened = new Set();
   const panels = new Map(); // id -> element
-
-  function toggleDetail(id) {
-    if (opened.has(id)) opened.delete(id);
-    else {
-      opened.add(id);
-      if (!panels.has(id)) panels.set(id, buildPanel(id));
-    }
-    render();
-  }
+  let sel = null; // the AI friend shown on the right; null = the one to add
+  let adding = false;
 
   function buildPanel(id) {
     const box = el('div', { class: 'detail', 'data-detail': id });
@@ -216,72 +238,114 @@
     return box;
   }
 
-  function friendCard(f) {
-    const note = notes.get(f.id);
+  const stateOf = (f) => {
     const running = f.status === 'running' || f.status === 'waiting' || f.status === 'trouble';
-    const label = f.login === 'out' && running ? S.out : S[f.status];
+    const out = f.login === 'out' && running;
+    return { running, cls: out ? 'out' : f.status, label: out ? S.out : S[f.status] };
+  };
+
+  function choose(id) {
+    sel = id;
+    adding = false;
+    drawn = '';
+    refresh();
+  }
+
+  function item(f) {
+    const st = stateOf(f);
+    return el(
+      'button',
+      { class: `item${sel === f.id && !adding ? ' on' : ''}`, 'data-id': f.id, onclick: () => choose(f.id) },
+      el('span', { class: 'avatar' }, robot()),
+      el('span', { class: 'who' }, el('span', { class: 'name', text: f.name }), el('span', { class: 'sub', text: st.label })),
+      el('span', { class: `dot ${st.cls}`, 'data-dot': f.status }),
+    );
+  }
+
+  /** The four facts, in the order of the Tegami app's profile (the kind, the model, the app, the company). */
+  function facts(about) {
+    const rows = [
+      [S.kindL, about?.kind],
+      [S.modelL, about?.model],
+      [S.appL, about?.app],
+      [S.companyL, about?.company],
+    ].filter(([, v]) => v);
+    if (!rows.length) return [];
+    return [
+      el('div', { class: 'facts', 'data-facts': '' }, ...rows.map(([k, v]) => el('div', { class: 'fact' }, el('span', { class: 'k', text: k }), el('span', { class: 'v', text: v })))),
+      el('span', { class: 'tag', text: S.declared }),
+    ];
+  }
+
+  let accountName = '';
+
+  function pane(f) {
+    const note = notes.get(f.id);
+    const st = stateOf(f);
+    if (!panels.has(f.id)) panels.set(f.id, buildPanel(f.id));
+    const auto = el('label', { class: 'row' }, el('input', { type: 'checkbox', checked: f.autostart, 'data-act': 'auto', onchange: (e) => act(async () => void (await api.autostart({ id: f.id, on: e.target.checked }))) }), text(S.auto));
     return el(
       'div',
-      { class: 'card', 'data-id': f.id },
+      { class: 'card-wrap', 'data-id': f.id },
+      el('div', { class: 'head' }, el('span', { class: 'avatar big' }, robot()), el('span', { class: 'name', text: f.name }), el('span', { class: `status ${st.cls}`, text: st.label, 'data-status': f.status }), ...facts(f.about)),
       el(
         'div',
-        { class: 'row' },
-        el('div', { class: 'grow' }, el('span', { class: 'name', text: f.name }), text('  '), el('span', { class: 'muted', text: f.model || f.backend })),
-        el('span', { class: `status ${f.login === 'out' && running ? 'out' : f.status}`, text: label, 'data-status': f.status }),
-      ),
-      el(
-        'div',
-        { class: 'row' },
-        running
-          ? el('button', { text: S.stop, 'data-act': 'stop', onclick: () => act(async () => void (await api.stop({ id: f.id }))) })
-          : el('button', { text: S.start, 'data-act': 'start', onclick: () => act(async () => void (await api.start({ id: f.id }))) }),
-        el('button', { text: S.detail, 'data-act': 'detail', onclick: () => toggleDetail(f.id) }),
-        el('button', { text: S.connect, 'data-act': 'connect', onclick: () => act(async () => void (await api.connect({ id: f.id }))) }),
-        el('button', {
-          text: S.qr,
-          'data-act': 'qr',
-          onclick: () =>
-            act(async () => {
-              const r = await api.qr({ id: f.id });
-              if (r.ok) {
-                qrs.set(f.id, { src: r.src, at: Date.now() });
-                notes.delete(f.id);
-              } else notes.set(f.id, { text: r.error, error: true });
-            }),
-        }),
-        f.login === 'out' && (f.backend === 'claude-code' || f.backend === 'codex') && el('button', { text: S.login, 'data-act': 'login', onclick: () => act(async () => void (await api.login({ kind: f.backend }))) }),
-        el('button', {
-          text: S.tryOnce,
-          'data-act': 'try',
-          onclick: () =>
-            act(async () => {
-              notes.set(f.id, { text: S.asking });
-              render();
-              const r = await api.tryOnce({ id: f.id });
-              notes.set(f.id, r.ok ? { text: r.text } : { text: r.error, error: true });
-            }),
-        }),
-        el('span', { class: 'grow' }),
-        el('button', {
-          class: 'danger',
-          text: S.remove,
-          'data-act': 'remove',
-          onclick: () =>
-            act(async () => {
-              const r = await api.remove({ id: f.id });
-              if (r.ok && r.removed) notes.delete(f.id);
-            }),
-        }),
-      ),
-      el(
-        'label',
-        { class: 'row' },
-        el('input', { type: 'checkbox', checked: f.autostart, 'data-act': 'auto', onchange: (e) => act(async () => void (await api.autostart({ id: f.id, on: e.target.checked }))) }),
-        text(S.auto),
+        { class: 'actions' },
+        accountName && el('div', { class: 'as', 'data-as': '', text: S.asOwner(accountName) }),
+        el('button', { class: 'primary', text: S.connect, 'data-act': 'connect', onclick: () => act(async () => void (await api.connect({ id: f.id }))) }),
+        el(
+          'div',
+          { class: 'pair' },
+          st.running
+            ? el('button', { text: S.stop, 'data-act': 'stop', onclick: () => act(async () => void (await api.stop({ id: f.id }))) })
+            : el('button', { text: S.start, 'data-act': 'start', onclick: () => act(async () => void (await api.start({ id: f.id }))) }),
+          f.login === 'out' && (f.backend === 'claude-code' || f.backend === 'codex') && el('button', { text: S.login, 'data-act': 'login', onclick: () => act(async () => void (await api.login({ kind: f.backend }))) }),
+        ),
+        el(
+          'div',
+          { class: 'pair' },
+          el('button', {
+            text: S.tryOnce,
+            'data-act': 'try',
+            onclick: () =>
+              act(async () => {
+                notes.set(f.id, { text: S.asking });
+                render();
+                const r = await api.tryOnce({ id: f.id });
+                notes.set(f.id, r.ok ? { text: r.text } : { text: r.error, error: true });
+              }),
+          }),
+          el('button', {
+            text: S.qr,
+            'data-act': 'qr',
+            onclick: () =>
+              act(async () => {
+                const r = await api.qr({ id: f.id });
+                if (r.ok) {
+                  qrs.set(f.id, { src: r.src, at: Date.now() });
+                  notes.delete(f.id);
+                } else notes.set(f.id, { text: r.error, error: true });
+              }),
+          }),
+        ),
       ),
       note && el('div', { class: `note${note.error ? ' error' : ''}`, 'data-note': '', text: note.text }),
       qrs.has(f.id) && el('div', { class: 'qr', 'data-qr': '' }, el('img', { src: qrs.get(f.id).src, alt: 'QR', width: '220', height: '220' }), el('div', { class: 'note', text: S.qrNote })),
-      opened.has(f.id) && panels.get(f.id),
+      el('h3', { text: S.detail }),
+      el('div', { class: 'card' }, auto, panels.get(f.id)),
+      el('div', { class: 'row' }, el('span', { class: 'grow' }), el('button', {
+        class: 'danger',
+        text: S.remove,
+        'data-act': 'remove',
+        onclick: () =>
+          act(async () => {
+            const r = await api.remove({ id: f.id });
+            if (r.ok && r.removed) {
+              notes.delete(f.id);
+              sel = null;
+            }
+          }),
+      })),
     );
   }
 
@@ -313,9 +377,17 @@
 
   let friends = [];
   function render() {
-    const box = $('friends');
-    for (const id of [...opened]) if (!friends.some((f) => f.id === id)) (opened.delete(id), panels.delete(id));
-    box.replaceChildren(...(friends.length ? friends.map(friendCard) : [el('div', { class: 'empty', text: S.none })]));
+    for (const id of [...panels.keys()]) if (!friends.some((f) => f.id === id)) panels.delete(id);
+    if (!friends.some((f) => f.id === sel)) sel = null;
+    // With nothing chosen, the first AI is shown; with none at all, the screen to add one.
+    if (!adding && !sel && friends.length) sel = friends[0].id;
+    const showAdd = adding || !friends.length;
+    $('friends').replaceChildren(...(friends.length ? friends.map(item) : [el('div', { class: 'empty', text: S.none })]));
+    $('addBtn').className = `addbtn${showAdd ? ' on' : ''}`;
+    $('add').hidden = !showAdd;
+    $('detail').hidden = showAdd;
+    const f = friends.find((x) => x.id === sel);
+    $('detail').replaceChildren(...(!showAdd && f ? [pane(f)] : []));
   }
 
   let drawn = '';
@@ -327,7 +399,9 @@
     const old = await api.oldTasks();
     if (old.ok) oldIds = old.ids;
     // Not drawn again when nothing shown has changed (the heartbeat time changes every minute).
-    const sign = JSON.stringify([r.list.map(({ alive, ...rest }) => rest), [...notes.entries()], [...opened], [...qrs.keys()], oldIds, oldFailed]);
+    const acc = await api.account();
+    if (acc.ok) accountName = acc.name || '';
+    const sign = JSON.stringify([r.list.map(({ alive, ...rest }) => rest), [...notes.entries()], sel, adding, [...qrs.keys()], oldIds, oldFailed, accountName]);
     if (sign === drawn) return;
     drawn = sign;
     renderNotice();
@@ -437,6 +511,10 @@
           result.textContent = r.ok ? S.made : r.error;
           result.className = `note${r.ok ? '' : ' error'}`;
           if (r.ok) {
+            sel = r.id;
+            notes.set(r.id, { text: S.made });
+            adding = false;
+            drawn = '';
             for (const k of Object.keys(form.key)) form.key[k] = '';
             document.querySelectorAll('input[type=password]').forEach((i) => (i.value = ''));
           }
@@ -465,6 +543,11 @@
     if (r.ok) await renderAdd(r.list);
   }
 
+  $('addBtn').addEventListener('click', () => {
+    adding = true;
+    drawn = '';
+    refresh();
+  });
   refresh();
   scan();
   setInterval(refresh, 2000);

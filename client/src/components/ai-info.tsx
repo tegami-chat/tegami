@@ -2,6 +2,7 @@ import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { Text, View } from 'react-native';
 
 import { usePalette } from '@/constants/theme';
+import { aboutRows, type AiAbout } from '@/lib/ai-about';
 import { liveOwner } from '@/lib/ai-owner';
 import type { AiAction } from '@/lib/ai-permissions';
 import { personName, type Contact } from '@/lib/tegami';
@@ -30,6 +31,31 @@ export function ModelTag({ model, style, center }: { model: string; style?: obje
         {model}
       </Text>
       <View style={{ borderRadius: 4, borderWidth: 1, borderColor: c.line, paddingHorizontal: 5, paddingVertical: 1 }}>
+        <Text style={{ fontSize: 11, color: c.muted }}>自己申告</Text>
+      </View>
+    </View>
+  );
+}
+
+/**
+ * The four facts about an AI (kind, model, app, company) as rows under its name, with the grey tag
+ * 自己申告 once: they are the AI's own word. Nothing when none is known.
+ */
+export function AboutRows({ about, style }: { about: AiAbout | undefined; style?: object }) {
+  const c = usePalette();
+  const rows = aboutRows(about);
+  if (!rows.length) return null;
+  return (
+    <View accessible aria-label="このAIについて。自己申告です" style={{ alignSelf: 'stretch', maxWidth: 320, width: '100%', gap: 4, marginTop: 4 }}>
+      {rows.map((r) => (
+        <View key={r.label} style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 12 }}>
+          <Text style={[style, { color: c.muted }]}>{r.label}</Text>
+          <Text style={[style, { flexShrink: 1, textAlign: 'right' }]} numberOfLines={1}>
+            {r.value}
+          </Text>
+        </View>
+      ))}
+      <View style={{ alignSelf: 'center', borderRadius: 4, borderWidth: 1, borderColor: c.line, paddingHorizontal: 5, paddingVertical: 1, marginTop: 2 }}>
         <Text style={{ fontSize: 11, color: c.muted }}>自己申告</Text>
       </View>
     </View>

@@ -79,14 +79,23 @@ async function main() {
     await until(async () => (page = app.windows().find((w) => w.url().startsWith('file://') && w.url().endsWith('ai/index.html'))), 'the AI screen did not open');
     await page.waitForSelector('#nameInput');
     const shot = async (name) => SHOTS && (await page.screenshot({ path: join(SHOTS, `${name}.png`) }));
-    const status = (name) => page.locator('.card[data-id]', { hasText: name });
+    // The list is on the left, the chosen AI on the right: choosing one gives its right side.
+    const open = async (name) => {
+      await page.locator('.item[data-id]', { hasText: name }).first().click();
+      const side = page.locator('#detail [data-id]', { hasText: name });
+      await side.waitFor();
+      return side;
+    };
     const make = async (name, run) => {
+      if (await page.locator('#addBtn').isVisible()) await page.click('#addBtn');
       await page.locator('input[value="command"]').check();
       await page.fill('[data-field=run]', run);
       await page.fill('#nameInput', name);
       await page.click('#make');
-      await page.locator('#addNote').filter({ hasText: /\S/ }).waitFor();
-      return page.locator('#addNote').innerText();
+      // Made: the new AI is shown with its note; not made: the note stays on the add screen.
+      const note = page.locator('#detail [data-note], #addNote').filter({ hasText: /\S/ }).first();
+      await note.waitFor();
+      return note.innerText();
     };
 
     await test('the screen finds the AIs on this PC (a list, and the command line at the end)', async () => {
@@ -112,8 +121,8 @@ async function main() {
       const a = await make('Ichi', run);
       assert(!/error/i.test(a) && a.length, a);
       await make('Ni', run);
-      await until(async () => (await page.locator('.card[data-id]').count()) === 2, 'two cards');
-      for (const n of ['Ichi', 'Ni']) await until(async () => (await status(n).locator('[data-status]').getAttribute('data-status')) === 'running', `${n} is not running`);
+      await until(async () => (await page.locator('.item[data-id]').count()) === 2, 'two cards');
+      for (const n of ['Ichi', 'Ni']) await until(async () => (await (await open(n)).locator('[data-status]').getAttribute('data-status')) === 'running', `${n} is not running`);
       await shot('02_2人');
     });
 
@@ -132,13 +141,13 @@ async function main() {
 
     await test('"返事を試す" gets a reply from each', async () => {
       for (const n of ['Ichi', 'Ni']) {
-        await status(n).locator('[data-act=try]').click();
-        await until(async () => /こんにちは/.test(await status(n).locator('[data-note]').innerText().catch(() => '')), `${n}: no reply`);
+        await (await open(n)).locator('[data-act=try]').click();
+        await until(async () => /こんにちは/.test(await (await open(n)).locator('[data-note]').innerText().catch(() => '')), `${n}: no reply`);
       }
     });
 
     await test('"指示と設定": the fixed rules, what is allowed and not, and the instructions are shown', async () => {
-      await status('Ichi').locator('[data-act=detail]').click();
+      await open('Ichi');
       const panel = page.locator('[data-detail=ichi]');
       await panel.locator('[data-field=instructions]').waitFor();
       const rules = await panel.locator('[data-rules]').innerText();
@@ -150,6 +159,7 @@ async function main() {
     });
 
     await test('save the instructions: instructions.txt is written (no restart); over 2,000 characters is refused; reset removes it', async () => {
+      await open('Ichi');
       const panel = page.locator('[data-detail=ichi]');
       const pid = readFileSync(join(AGENTS, 'ichi', 'watch.pid'), 'utf8');
       await panel.locator('[data-field=instructions]').fill('あなたは猫です。');
@@ -168,6 +178,7 @@ async function main() {
     });
 
     await test('save the settings: settings.json changes and the gateway starts again; the typed text stays across the 2-second refresh', async () => {
+      await open('Ichi');
       const panel = page.locator('[data-detail=ichi]');
       const pid = readFileSync(join(AGENTS, 'ichi', 'watch.pid'), 'utf8');
       await panel.locator('[data-field=instructions]').fill('途中まで書いた');
@@ -181,7 +192,7 @@ async function main() {
         const s = JSON.parse(readFileSync(join(AGENTS, 'ichi', 'settings.json'), 'utf8'));
         return s.remember === false && s.keepDays === 9 && s.dailyReplies === 7;
       }, 'settings.json was not written');
-      await until(async () => (await status('Ichi').locator('[data-status]').getAttribute('data-status')) === 'running' && existsSync(join(AGENTS, 'ichi', 'watch.pid')) && readFileSync(join(AGENTS, 'ichi', 'watch.pid'), 'utf8') !== pid, 'the gateway was not started again', 25000);
+      await until(async () => (await (await open('Ichi')).locator('[data-status]').getAttribute('data-status')) === 'running' && existsSync(join(AGENTS, 'ichi', 'watch.pid')) && readFileSync(join(AGENTS, 'ichi', 'watch.pid'), 'utf8') !== pid, 'the gateway was not started again', 25000);
       await panel.locator('[data-list=denied]').filter({ hasText: '1人に1日 7 通まで' }).waitFor();
       await panel.locator('[data-field=dailyReplies]').fill('0');
       await panel.locator('[data-act=save-settings]').click();
@@ -190,13 +201,13 @@ async function main() {
     });
 
     await test('stop one: it stops, the other keeps running, and it can start again', async () => {
-      await status('Ichi').locator('[data-act=stop]').click();
-      await until(async () => (await status('Ichi').locator('[data-status]').getAttribute('data-status')) === 'stopped', 'Ichi did not stop');
+      await (await open('Ichi')).locator('[data-act=stop]').click();
+      await until(async () => (await (await open('Ichi')).locator('[data-status]').getAttribute('data-status')) === 'stopped', 'Ichi did not stop');
       await until(async () => (await railCount()) === 1, `the rail count did not follow the stop: ${await railCount()}`);
       assert(!existsSync(join(AGENTS, 'ichi', 'watch.pid')), 'the lock was kept');
-      assert((await status('Ni').locator('[data-status]').getAttribute('data-status')) === 'running', 'Ni stopped too');
-      await status('Ichi').locator('[data-act=start]').click();
-      await until(async () => (await status('Ichi').locator('[data-status]').getAttribute('data-status')) === 'running', 'Ichi did not start again');
+      assert((await (await open('Ni')).locator('[data-status]').getAttribute('data-status')) === 'running', 'Ni stopped too');
+      await (await open('Ichi')).locator('[data-act=start]').click();
+      await until(async () => (await (await open('Ichi')).locator('[data-status]').getAttribute('data-status')) === 'running', 'Ichi did not start again');
       await until(async () => (await railCount()) === 2, `the rail count did not follow the start: ${await railCount()}`);
     });
 
@@ -210,33 +221,33 @@ async function main() {
     await test('a gateway that falls is started again by the app (10 seconds)', async () => {
       const pid = Number(readFileSync(join(AGENTS, 'ni', 'watch.pid'), 'utf8'));
       process.kill(pid);
-      await until(async () => (await status('Ni').locator('[data-status]').getAttribute('data-status')) !== 'running', 'the fall was not noticed', 5000);
-      await until(async () => (await status('Ni').locator('[data-status]').getAttribute('data-status')) === 'running', 'it did not start again', 20000);
+      await until(async () => (await (await open('Ni')).locator('[data-status]').getAttribute('data-status')) !== 'running', 'the fall was not noticed', 5000);
+      await until(async () => (await (await open('Ni')).locator('[data-status]').getAttribute('data-status')) === 'running', 'it did not start again', 20000);
       // The status turns to running when the app starts the process; the process writes its own lock a moment later.
       await until(() => existsSync(join(AGENTS, 'ni', 'watch.pid')) && Number(readFileSync(join(AGENTS, 'ni', 'watch.pid'), 'utf8')) !== pid, 'the new process did not take the lock');
     });
 
     await test('"パソコンを起動したら動かす" off: saved, and the app does not start that AI at its next start', async () => {
-      await status('Ni').locator('[data-act=auto]').uncheck();
+      await (await open('Ni')).locator('[data-act=auto]').uncheck();
       await until(() => JSON.parse(readFileSync(join(AGENTS, 'ni', 'shell.json'), 'utf8')).autostart === false, 'not saved');
     });
 
     await test('remove: asked first; "cancel" keeps it, "remove" deletes its key and records, the other stays', async () => {
       await app.evaluate(() => (globalThis.__tegami.confirm = false));
-      await status('Ni').locator('[data-act=remove]').click();
+      await (await open('Ni')).locator('[data-act=remove]').click();
       await wait(800);
       assert(existsSync(join(AGENTS, 'ni', 'key.json')), 'removed without a yes');
       await app.evaluate(() => (globalThis.__tegami.confirm = true));
-      await status('Ni').locator('[data-act=remove]').click();
-      await until(async () => (await page.locator('.card[data-id]').count()) === 1, 'the card stayed');
+      await (await open('Ni')).locator('[data-act=remove]').click();
+      await until(async () => (await page.locator('.item[data-id]').count()) === 1, 'the card stayed');
       assert(!existsSync(join(AGENTS, 'ni')), 'the folder stayed');
       assert(existsSync(join(AGENTS, 'ichi', 'key.json')), 'the other one is gone');
-      assert((await status('Ichi').locator('[data-status]').getAttribute('data-status')) === 'running', 'the other one stopped');
+      assert((await (await open('Ichi')).locator('[data-status]').getAttribute('data-status')) === 'running', 'the other one stopped');
     });
 
     await test('"Tegamiでつなぐ": the window opens the link, and only the window gets its one-time code, once', async () => {
       const main = webPage();
-      await status('Ichi').locator('[data-act=connect]').click();
+      await (await open('Ichi')).locator('[data-act=connect]').click();
       await until(() => main.url().includes('/i#'), 'the window did not open the link');
       const code = /[#&]p=([a-z2-7]{16})/.exec(main.url())?.[1];
       assert(code, `no code in ${main.url()}`);
@@ -248,7 +259,7 @@ async function main() {
     });
 
     await test('"スマホで読み取る": a QR code of the connecting link (a data: URL) with a note, valid once', async () => {
-      await status('Ichi').locator('[data-act=qr]').click();
+      await (await open('Ichi')).locator('[data-act=qr]').click();
       const img = page.locator('[data-qr] img');
       await img.waitFor();
       assert((await img.getAttribute('src')).startsWith('data:image/svg+xml;base64,'), 'not a data: URL');
@@ -269,6 +280,31 @@ async function main() {
       await shot('05_QR');
     });
 
+    await test('the four facts show under the name, decided by what was added (Codex), with the self-declared tag; none for a bare command', async () => {
+      const made = await page.evaluate(() => window.tegamiAi.create({ name: 'Kodo', backend: { type: 'codex' } }));
+      assert(made.ok, JSON.stringify(made));
+      const side = await open('Kodo');
+      const rows = await side.locator('[data-facts] .fact').evaluateAll((l) => l.map((x) => x.innerText.replace(/\s+/g, ' ')));
+      assert(JSON.stringify(rows) === JSON.stringify(['AIの種類 ChatGPT', 'アプリ Codex', '会社 OpenAI']), rows.join(' | '));
+      assert(/自己申告/.test(await side.innerText()), 'no self-declared tag');
+      assert((await (await open('Ichi')).locator('[data-facts]').count()) === 0, 'facts for a bare command');
+      await page.evaluate((id) => window.tegamiAi.stop({ id }), made.id);
+      await app.evaluate(() => (globalThis.__tegami.confirm = true));
+      await (await open('Kodo')).locator('[data-act=remove]').click();
+      await until(async () => (await page.locator('.item[data-id]', { hasText: 'Kodo' }).count()) === 0, 'Kodo stayed');
+    });
+
+    await test('"Tegamiでつなぐ" says which account it connects as (the account open in the window), and says nothing with none', async () => {
+      const main = webPage();
+      const keep = await main.evaluate(() => localStorage.getItem('tegami.accounts'));
+      await main.evaluate(() => localStorage.setItem('tegami.accounts', JSON.stringify({ v: 1, current: 'a', list: [{ id: 'a', name: 'テストA' }] })));
+      await (await open('Ichi')).locator('[data-as]').filter({ hasText: 'テストAとしてつなぎます' }).waitFor();
+      await shot('05b_アカウント');
+      await main.evaluate(() => localStorage.setItem('tegami.accounts', JSON.stringify({ v: 1, current: 'a', list: [{ id: 'a' }] })));
+      await until(async () => (await (await open('Ichi')).locator('[data-as]').count()) === 0, 'the label stayed with no name');
+      await main.evaluate((v) => (v === null ? localStorage.removeItem('tegami.accounts') : localStorage.setItem('tegami.accounts', v)), keep);
+    });
+
     await test('old Task Scheduler tasks: one notice naming them; nothing is removed until the button; then the app runs the friend', async () => {
       await app.evaluate(() => {
         const st = globalThis.__tegami;
@@ -285,8 +321,8 @@ async function main() {
       await notice.waitFor();
       assert(/ichi/.test(await notice.innerText()), await notice.innerText());
       assert(!/Microsoft|Other/.test(await notice.innerText()), 'a task of someone else is named');
-      await status('Ichi').locator('[data-act=stop]').click();
-      await until(async () => (await status('Ichi').locator('[data-status]').getAttribute('data-status')) === 'stopped', 'Ichi did not stop');
+      await (await open('Ichi')).locator('[data-act=stop]').click();
+      await until(async () => (await (await open('Ichi')).locator('[data-status]').getAttribute('data-status')) === 'stopped', 'Ichi did not stop');
       await wait(2500);
       assert(!(await app.evaluate(() => globalThis.__tegami.calls.some((c) => /\/delete|\/end/.test(c)))), 'a task was removed without the button');
       await shot('06_古い自動起動');
@@ -294,7 +330,7 @@ async function main() {
       await notice.waitFor({ state: 'detached' });
       const calls = await app.evaluate(() => globalThis.__tegami.calls);
       assert(calls.includes('schtasks /end /tn Tegami agent ichi') && calls.includes('schtasks /delete /tn Tegami agent ichi /f'), calls.join(' | '));
-      await until(async () => (await status('Ichi').locator('[data-status]').getAttribute('data-status')) === 'running', 'the app did not run Ichi after the old task went');
+      await until(async () => (await (await open('Ichi')).locator('[data-status]').getAttribute('data-status')) === 'running', 'the app did not run Ichi after the old task went');
     });
 
     await test('a gateway in trouble: one notification per episode; again after it was stopped', async () => {
@@ -338,9 +374,9 @@ async function main() {
     });
 
     await test('the log says the sign-in ran out: the row shows "ログインが切れた"', async () => {
-      assert(!(await status('Ichi').locator('.status.out').count()), 'signed out before the log says so');
+      assert(!(await (await open('Ichi')).locator('.status.out').count()), 'signed out before the log says so');
       appendFileSync(join(AGENTS, 'ichi', 'watch.log'), '\nAPI Error: 401 OAuth session expired. Please run /login\n');
-      await status('Ichi').locator('.status.out').filter({ hasText: 'ログインが切れた' }).waitFor();
+      await (await open('Ichi')).locator('.status.out').filter({ hasText: 'ログインが切れた' }).waitFor();
       // The rail shows a warning mark (it looks again when the AI screen is brought forward).
       await select('chats');
       await select('ai');
@@ -353,13 +389,13 @@ async function main() {
           await page.locator(`input[value="${kind}"]`).check();
           await page.fill('#nameInput', name);
           await page.click('#make');
-          await until(async () => (await page.locator('.card', { hasText: name }).count()) === 1, `${name} not made`);
-          await page.locator('.card', { hasText: name }).locator('[data-act=try]').click();
+          await until(async () => (await page.locator('.item[data-id]', { hasText: name }).count()) === 1, `${name} not made`);
+          await (await open(name)).locator('[data-act=try]').click();
           await until(async () => {
-            const t = await page.locator('.card', { hasText: name }).locator('[data-note]').innerText().catch(() => '');
+            const t = await (await open(name)).locator('[data-note]').innerText().catch(() => '');
             return t && !/尋ねています/.test(t);
           }, `${name}: no answer`, 120000);
-          const note = await page.locator('.card', { hasText: name }).locator('[data-note]');
+          const note = await (await open(name)).locator('[data-note]');
           const cls = await note.getAttribute('class');
           console.log(`     ${name}: ${(await note.innerText()).replace(/\s+/g, ' ').slice(0, 120)}`);
           assert(!/error/.test(cls), `${name} failed`);

@@ -52,7 +52,24 @@ try {
   check('an API key is saved for an API backend only', (() => { createFriend({ name: 'Keyed', backend: { type: 'openai', model: 'm' }, apiKey: 'sk-test-ABCDEFGH1234' }); return existsSync(join(HOME, 'keyed', 'keys.json')); })());
   check('a name with a path in it is refused', (await throws(() => removeFriend('../x'))).includes('Unknown'));
 
-  check('removing deletes the folder, and only that AI friend', removeFriend('claude') === true && !existsSync(join(HOME, 'claude')) && existsSync(join(HOME, 'claude-2')) && listFriends().length === 2);
+  // The four facts (about.mjs): decided by what was chosen, carried by the link and the tag.
+  const cc = createFriend({ name: 'Code', backend: { type: 'claude-code' } });
+  const ccRow = listFriends().find((f) => f.id === cc.id);
+  check('Claude Code: app, company and kind are decided, the model is left out', JSON.stringify(ccRow.about) === JSON.stringify({ app: 'Claude Code', company: 'Anthropic', kind: 'Claude' }));
+  const ccLink = pairLink(cc.id).link;
+  check('the connecting link carries the four facts and keeps the old model parameter', ccLink.includes('aa=Claude%20Code') && ccLink.includes('ac=Anthropic') && ccLink.includes('ak=Claude') && !ccLink.includes('am=') && ccLink.includes('m=Anthropic%20Claude'));
+  check('an old reader of the link still finds the key, name and model', parseInvite(ccLink).name === 'Code' && parseInvite(ccLink).model === 'Anthropic Claude');
+  const cx = createFriend({ name: 'Cx', backend: { type: 'codex' } });
+  check('Codex: OpenAI and ChatGPT', JSON.stringify(listFriends().find((f) => f.id === cx.id).about) === JSON.stringify({ app: 'Codex', company: 'OpenAI', kind: 'ChatGPT' }));
+  const ol = createFriend({ name: 'Ol', backend: { type: 'ollama', model: 'llama3.2' } });
+  check('Ollama: the model and what its name says', JSON.stringify(listFriends().find((f) => f.id === ol.id).about) === JSON.stringify({ model: 'llama3.2', app: 'Ollama', company: 'Meta', kind: 'Llama' }));
+  const raw = createFriend({ name: 'Raw', backend: echo });
+  check('a command with no model has no facts', Object.keys(listFriends().find((f) => f.id === raw.id).about).length === 0 && !pairLink(raw.id).link.includes('aa='));
+  const { aiTag } = await import('../lib.mjs');
+  const tag = aiTag('a'.repeat(64), { name: 'Code', model: 'Anthropic Claude', about: ccRow.about }, null, '');
+  check('the tag keeps its first six items and adds the facts as a seventh', tag.length === 7 && tag[2] === 'Anthropic Claude' && JSON.parse(tag[6]).k === 'Claude');
+  check('a tag with no facts has an empty seventh item', aiTag('a'.repeat(64), { name: 'x', model: '' }).length === 7 && aiTag('a'.repeat(64), { name: 'x', model: '' })[6] === '');
+  check('removing deletes the folder, and only that AI friend', removeFriend('claude') === true && !existsSync(join(HOME, 'claude')) && existsSync(join(HOME, 'claude-2')) && listFriends().length === 6);
   check('removing again says there was nothing', removeFriend('claude') === false);
 } finally {
   rmSync(HOME, { recursive: true, force: true });

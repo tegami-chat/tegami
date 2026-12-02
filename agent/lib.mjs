@@ -5,6 +5,7 @@
 // system's store where there is one (secrets.mjs): the agent has to run unattended, so there
 // is no passkey to unlock it.
 
+import { aboutLinkParts, aboutTagItem } from './about.mjs';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, existsSync, chmodSync } from 'node:fs';
 import { accountFor, forget, protect, refusePlain, storeKind, unprotect, warnPlain } from './secrets.mjs';
@@ -138,7 +139,7 @@ export function saveSettings(dir, patch) {
  *  the model that wrote the last reply or ''].
  */
 export function aiTag(pubkey, profile, ownerCard = null, running = '') {
-  return ['ai', pubkey, String(profile.model ?? '').slice(0, 60), String(profile.name ?? '').slice(0, 60), ownerCard ? JSON.stringify(ownerCard) : '', String(running ?? '').slice(0, 80)];
+  return ['ai', pubkey, String(profile.model ?? '').slice(0, 60), String(profile.name ?? '').slice(0, 60), ownerCard ? JSON.stringify(ownerCard) : '', String(running ?? '').slice(0, 80), aboutTagItem(profile.about)];
 }
 
 // The owner's signature on this AI's key (client/src/lib/ai-owner.ts, concern 4): a Nostr event
@@ -272,10 +273,11 @@ function snapshot(state) {
 
 // ---------- links and keys ----------
 
-export function inviteLink(npub, name, model) {
+export function inviteLink(npub, name, model, about) {
   const parts = [npub];
   if (name) parts.push(`n=${encodeURIComponent(name)}`);
   if (model) parts.push(`m=${encodeURIComponent(model)}`);
+  parts.push(...aboutLinkParts(about));
   return `${APP_ORIGIN}/i#${parts.join('&')}`;
 }
 
@@ -575,15 +577,15 @@ export class Agent {
     return nip19.npubEncode(this.pubkey);
   }
   get invite() {
-    return inviteLink(this.npub, this.profile.name, this.profile.model);
+    return inviteLink(this.npub, this.profile.name, this.profile.model, this.profile.about);
   }
 
-  init({ name, model }) {
+  init({ name, model, about }) {
     if (!this.keyRecord) {
       this.keyRecord = this.protectKey(bytesToHex(generateSecretKey()));
       this.pubkey = this.keyRecord.pubkey;
     }
-    this.profile = { name: name ?? this.profile.name, model: model ?? this.profile.model };
+    this.profile = { name: name ?? this.profile.name, model: model ?? this.profile.model, ...((about ?? this.profile.about) ? { about: about ?? this.profile.about } : {}) };
     write(this.dir, 'profile.json', this.profile);
   }
 

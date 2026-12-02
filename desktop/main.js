@@ -340,6 +340,7 @@ async function startAi() {
     app, dialog, ipcMain, shell, view: aiView, parent: () => win, gateways, agent, oldTasks,
     logFor: (id) => path.join(agentsRoot(), id, 'watch.log'),
     openLink: openConnectLink,
+    account: openAccountName,
     seen,
   });
   if (seen) {
@@ -370,6 +371,21 @@ function watchTrouble(id, status) {
       note.on('click', showAi);
       note.show();
     }
+  }
+}
+
+/**
+ * The name of the account the Tegami window has open (its list of accounts is in the page's own storage, and
+ * keeps the names also while the account is locked). Empty when nothing is known.
+ */
+async function openAccountName() {
+  if (!web || web.webContents.isDestroyed()) return '';
+  try {
+    const raw = await web.webContents.executeJavaScript("localStorage.getItem('tegami.accounts')");
+    const index = JSON.parse(raw ?? 'null');
+    return String(index?.list?.find((a) => a.id === index.current)?.name ?? '');
+  } catch {
+    return '';
   }
 }
 

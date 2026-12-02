@@ -58,10 +58,10 @@ function makeAiView({ WebContentsView, session }) {
 /**
  * deps: electron objects (app, dialog, ipcMain, shell), view (makeAiView), parent() the window that holds it, gateways (gateways.js),
  * agent() -> Promise of { friends, discover, qr } (the agent's modules, loaded when first needed),
- * openLink(link) opens a connecting link in Tegami's own window, oldTasks (old-tasks.js), logFor(id)
+ * openLink(link) opens a connecting link in Tegami's own window, account() the name of the account the window has open, oldTasks (old-tasks.js), logFor(id)
  * the log file of a friend, seen (the test hooks, or null).
  */
-function setupAi({ app, dialog, ipcMain, shell, view, parent, gateways, agent, oldTasks, logFor, openLink, seen }) {
+function setupAi({ app, dialog, ipcMain, shell, view, parent, gateways, agent, oldTasks, logFor, openLink, account, seen }) {
   let found = { at: 0, list: [] };
 
   async function discovered(max = 60_000) {
@@ -159,6 +159,9 @@ function setupAi({ app, dialog, ipcMain, shell, view, parent, gateways, agent, o
     }
     return { detail: friends.friendDetail(id) };
   }));
+
+  // The name of the account open in Tegami's window ("as テストA" before the button). Empty when there is none.
+  ipcMain.handle('ai:account', guard(async () => ({ name: String((await account?.()) ?? '').slice(0, 60) })));
 
   ipcMain.handle('ai:connect', guard(async (arg) => {
     const id = idOf(arg);

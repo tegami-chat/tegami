@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('tegamiAi', {
   install: call('ai:install'),
   remove: call('ai:remove'),
   qr: call('ai:qr'),
+  account: call('ai:account'),
   oldTasks: call('ai:oldtasks'),
   removeOldTasks: call('ai:oldtasks-remove'),
 });

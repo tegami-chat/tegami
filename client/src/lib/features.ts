@@ -24,5 +24,5 @@ export const aiFeaturesShown: boolean = decide();
 
 /** Pages that exist only to use AI: opened by their address while hidden, they go back to the chat list. */
 export function isAiPage(path: string): boolean {
-  return path === '/ai' || path.startsWith('/ai/') || path.startsWith('/ai-about');
+  return path === '/ai' || path.startsWith('/ai/') || path.startsWith('/ai-about') || path === '/connect-ai';
 }

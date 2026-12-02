@@ -14,6 +14,7 @@ import { AI_DRAFT_ASK_KIND, AI_DRAFT_KIND, draftAsk, parseDraft, wrapExpiring } 
 import { pairWrap } from './ai-pair';
 import { AI_ALIVE_ASK_KIND, AI_ALIVE_KIND, ALIVE_ASK_TTL, asked as aliveAsked, askFailed as aliveAskFailed, mayAsk as aliveMayAsk, takeAlive, takeMessageFrom, takeStop } from './ai-alive';
 import { rumorIdMatches } from './rumor-id';
+import { aboutOfInvite, sameAbout, type AiAbout } from './ai-about';
 import { OWNER_CARD_KIND, OWNER_CARD_RENEW, aiSelfOf, ownerCardTemplate, ownerOfMessage, type AiSelf, type OwnerMark } from './ai-owner';
 import { aiReadable, allowedForAi, chatKeepsFromAi, chatNoAi, chatReadChoice, keptFromAi, myNoAi, nothingToRead, profileNoAi, saveMyNoAi, withNoAi, withReadOk, type NothingToRead } from './ai-optout';
 import {
@@ -210,7 +211,7 @@ export const PROFILE_KIND = 10100;
  * name: what I call them (may be empty). profileName: the name in their own profile card. What
  * the screen shows is displayName(): my name for them, else their own, else a short id.
  */
-export type Contact = { pubkey: string; name: string; profileName?: string; model?: string; avatar?: FileRef; mine?: true; noai?: true; owner?: OwnerMark; self?: AiSelf };
+export type Contact = { pubkey: string; name: string; profileName?: string; model?: string; avatar?: FileRef; mine?: true; noai?: true; owner?: OwnerMark; self?: AiSelf; about?: AiAbout };
 
 /** My own AI (the mark I set), not someone who only says they are an AI. */
 export const isMyAi = (c: Contact) => c.mine === true;
@@ -376,7 +377,7 @@ type TegamiState = {
   makeTransferLink: () => Promise<{ link: string; expiresAt: number }>;
   /** Asks for the passkey and opens the account. */
   unlock: () => Promise<void>;
-  addContact: (pubkey: string, name: string, model?: string, profileName?: string) => void;
+  addContact: (pubkey: string, name: string, model?: string, profileName?: string, about?: AiAbout) => void;
   /** Sets what I call a friend (empty: their own name from their card shows again). */
   renameContact: (pubkey: string, name: string) => void;
   removeContact: (pubkey: string) => void;
@@ -575,6 +576,11 @@ export function inviteName(input: string): string {
 /** Reads the AI model carried by an AI friend's invite link, if any. */
 export function inviteModel(input: string): string {
   return inviteParam(input, 'm');
+}
+
+/** Reads the four facts about an AI (model, app, company, kind) carried by its invite link, if any. */
+export function inviteAbout(input: string): AiAbout | undefined {
+  return aboutOfInvite((key) => inviteParam(input, key));
 }
 
 /** A short, stable label for someone who is not in my contacts. */
@@ -1732,7 +1738,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   }, [secret, me, setMyAvatar]);
 
   const addContact = useCallback(
-    (pubkey: string, name: string, model?: string, profileName?: string) => {
+    (pubkey: string, name: string, model?: string, profileName?: string, about?: AiAbout) => {
       // A stranger I add keeps the name and picture their card gave.
       const card = contactsRef.current.some((c) => c.pubkey === pubkey) ? undefined : strangerCardsRef.current[pubkey];
       if (card) {
@@ -1748,7 +1754,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         const m = model ?? old?.model;
         const avatar = old?.avatar ?? card?.avatar;
         const pname = old?.profileName ?? card?.name ?? (profileName?.trim().slice(0, 40) || undefined);
-        const next = [...rest, { pubkey, name, ...(pname ? { profileName: pname } : {}), ...(m ? { model: m } : {}), ...(avatar ? { avatar } : {}), ...(old?.mine ? { mine: true as const } : {}), ...(old?.owner ? { owner: old.owner } : {}), ...(old?.self ? { self: old.self } : {}) }];
+        const next = [...rest, { pubkey, name, ...(pname ? { profileName: pname } : {}), ...(m ? { model: m } : {}), ...(avatar ? { avatar } : {}), ...(old?.mine ? { mine: true as const } : {}), ...(old?.owner ? { owner: old.owner } : {}), ...(old?.self ? { self: old.self } : {}), ...((about ?? old?.about) ? { about: about ?? old?.about } : {}) }];
         contactsRef.current = next;
         save(k('contacts'), next);
         return next;
@@ -1812,7 +1818,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     const self = aiSelfOf(tags, ai, at);
     // The AI now says it runs another model: what was allowed for a while was allowed to the old one.
     if (self?.running && c.self?.running && at > c.self.at && self.running !== c.self.running) endGrantsRef.current(ai, 'model');
-    if (self && at > (c.self?.at ?? 0) && (self.name !== c.self?.name || self.running !== c.self?.running)) {
+    if (self && at > (c.self?.at ?? 0) && (self.name !== c.self?.name || self.running !== c.self?.running || !sameAbout(self.about, c.self?.about))) {
       const next = contactsRef.current.map((x) => (x.pubkey === ai ? { ...x, self } : x));
       contactsRef.current = next;
       save(k('contacts'), next);

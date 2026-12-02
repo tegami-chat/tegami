@@ -4,6 +4,7 @@
 
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { aboutOf } from './about.mjs';
 import { BACKENDS, backendLabel, loadBackend, loadKeys, saveBackend, saveKey } from './backends.mjs';
 import { createGateway } from './gateway.mjs';
 import { DEFAULT_INSTRUCTIONS, MAX_INSTRUCTIONS, SAFETY_LINES, loadInstructions, permissions, resetInstructions, saveInstructions } from './instructions.mjs';
@@ -56,6 +57,7 @@ export function listFriends() {
       id,
       name: profile.name,
       model: profile.model,
+      about: profile.about ?? aboutOf(backend),
       backend: backend.type,
       autostart: loadShell(id).autostart,
       paired: !!read(dir, 'owner-card.json', null) || existsSync(join(dir, 'contacts.json')),
@@ -83,7 +85,7 @@ export function createFriend({ name, backend, apiKey }) {
     const agent = new Agent(id);
     const config = saveBackend(dir, backend);
     if (apiKey && BACKENDS[config.type].key) saveKey(dir, config.type, String(apiKey).trim());
-    agent.init({ name: shown, model: backend.label || backendLabel(config) });
+    agent.init({ name: shown, model: backend.label || backendLabel(config), about: aboutOf(config) });
     return { id, name: shown, model: agent.profile.model };
   } catch (e) {
     rmSync(dir, { recursive: true, force: true });

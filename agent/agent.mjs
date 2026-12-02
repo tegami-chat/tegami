@@ -65,6 +65,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { autostartCommands, autostartFile, carriedEnv, keepArgs, launchdPlist, systemdUnit } from './autostart.mjs';
+import { aboutOf } from './about.mjs';
 import { BACKENDS, backendLabel, loadBackend, loadKeys, ownEnv, saveBackend, saveKey } from './backends.mjs';
 import { Agent, PAIR_TTL, loadSettings, needsInit, parseInvite, saveSettings, shortId } from './lib.mjs';
 import { qrHtml, qrTerminal } from './qr.mjs';
@@ -180,7 +181,7 @@ const commands = {
     const minutes = Number(flag('minutes') ?? PAIR_TTL / 60);
     const browser = on('browser');
     if (!(minutes > 0 && minutes <= 60)) throw new Error('--minutes is 1 to 60.');
-    if (!agent.ready) agent.init({ name: typeof name === 'string' ? name : undefined, model: backendLabel(loadBackend(agent.dir)) });
+    if (!agent.ready) agent.init({ name: typeof name === 'string' ? name : undefined, model: backendLabel(loadBackend(agent.dir)), about: aboutOf(loadBackend(agent.dir)) });
     else if (typeof name === 'string') agent.init({ name });
     const { link, expires } = agent.startPairing(Math.round(minutes * 60));
     const until = new Date(expires * 1000).toLocaleTimeString();
@@ -234,7 +235,7 @@ const commands = {
     }
     const b = saveBackend(agent.dir, { type, model: typeof model === 'string' ? model : undefined, url: typeof url === 'string' ? url : undefined, run: typeof run === 'string' ? run : undefined, promptArg, runWithTools: typeof runWithTools === 'string' ? runWithTools : undefined });
     // The model people see (philosophy #93) follows the backend, unless --label says otherwise.
-    agent.init({ model: typeof label === 'string' ? label : backendLabel(b) || agent.profile.model });
+    agent.init({ model: typeof label === 'string' ? label : backendLabel(b) || agent.profile.model, about: aboutOf(b) });
     console.log(`Backend: ${b.type}${b.model ? ` (${b.model})` : ''}. Shown as: ${agent.profile.model}`);
     if (BACKENDS[type].key === true && !loadKeys(agent.dir)[type]) console.log(`Now save the API key: tegami-agent key ${type}`);
     console.log('People who added this AI before see the new model after they read a new QR code (tegami-agent pair).');

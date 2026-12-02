@@ -655,6 +655,37 @@ async function main() {
       }
     });
 
+    await test('Connect AI screen: a connecting link opens it (not the add-friend screen), with the four facts, the owner account and two buttons; adding opens the chat and the profile shows the facts', async () => {
+      const d = await newUser(browser, { prf: false, desktop: true });
+      await button(d.page, 'アカウントを作成').click();
+      await button(d.page, 'パスキーを使わずに始める').click();
+      await waitOpen(d.page);
+      const aiHex = getPublicKey(generateSecretKey());
+      const hash = `${nip19.npubEncode(aiHex)}&n=${encodeURIComponent('テストコード')}&m=${encodeURIComponent('Anthropic Claude')}&aa=${encodeURIComponent('Claude Code')}&ac=Anthropic&ak=Claude&p=abcdefghabcdefgh`;
+      await d.page.goto(`${ORIGIN}/i#${hash}`);
+      await d.page.getByTestId('connect-name').waitFor({ timeout: 15000 });
+      const t = await text(d.page);
+      assert(t.includes('テストコード'), 'no name');
+      for (const w of ['AIの種類', 'Claude Code', '会社', 'Anthropic', 'アプリ', '自己申告', '持ち主になるアカウント', 'あとから許せること', '友だちにする', 'やめる']) assert(t.includes(w), `missing ${w}: ${t.replace(/\s+/g, ' ').slice(0, 300)}`);
+      assert(!t.includes('モデル'), 'a model row with no model');
+      assert(!t.includes('マイQRコード') && !t.includes('招待リンク'), 'the add-friend screen is shown');
+      await shot(d.page, 'connect-ai', 'Tegamiでつなぐ。AIの名前と4つの情報、持ち主になるアカウント、あとから許せること');
+      await d.page.getByTestId('connect-add').click();
+      await d.page.getByPlaceholder('メッセージ').waitFor();
+      assert(await d.page.evaluate((h) => JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').some((c) => c.pubkey === h && c.about?.kind === 'Claude' && c.about?.app === 'Claude Code'), aiHex), 'the facts were not kept');
+      await button(d.page, 'メニュー').click();
+      await waitText(d.page, 'AIの種類');
+      const info = await text(d.page);
+      assert(info.includes('Claude Code') && info.includes('Anthropic'), `the profile lacks the facts: ${info.replace(/\s+/g, ' ').slice(0, 300)}`);
+      await shot(d.page, 'connect-ai-profile', '友だちになったAIの画面。名前の下に4つの情報');
+      // Cancelling goes back to the chats, and nothing was added.
+      const other = nip19.npubEncode(getPublicKey(generateSecretKey()));
+      await d.page.goto(`${ORIGIN}/i#${other}&n=X&m=Y&p=abcdefghabcdefgh`);
+      await d.page.getByTestId('connect-cancel').click();
+      await d.page.waitForFunction(() => !location.pathname.includes('connect-ai'), null, { timeout: 8000 });
+      await d.context.close();
+    });
+
     await test('Name screen: a new account is asked for a name once, and the name is kept', async () => {
       const u = await newUser(browser, { prf: false, askName: true });
       await button(u.page, 'アカウントを作成').click();

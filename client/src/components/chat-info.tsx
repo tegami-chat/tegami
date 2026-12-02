@@ -6,7 +6,7 @@ import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } fr
 
 import { SystemSwitch } from '@/components/system-switch';
 
-import { ModelTag, OwnerRow } from '@/components/ai-info';
+import { AboutRows, ModelTag, OwnerRow } from '@/components/ai-info';
 import { aiFeaturesShown } from '@/lib/features';
 import { Avatar } from '@/components/avatar';
 import { BackButton } from '@/components/back-button';
@@ -159,7 +159,11 @@ export function ChatInfo({ peer, onClose, panel = false }: { peer: string | unde
             {contact?.self?.name && contact.self.name !== contactName(contact) ? <Text style={s.model}>元の名前：{contact.self.name}</Text> : null}
             {peer && contact && (contact.model || isMyAi(contact)) ? (
               <Pressable role="button" onPress={openAbout} style={{ gap: 4, alignItems: 'center' }}>
-                {contact.model ? <ModelTag model={contact.model} style={s.model} center /> : null}
+                {contact.self?.about || contact.about ? (
+                  <AboutRows about={contact.self?.about ?? contact.about} style={s.model} />
+                ) : contact.model ? (
+                  <ModelTag model={contact.model} style={s.model} center />
+                ) : null}
                 <OwnerRow contact={contact} contacts={contacts} me={me} style={s.model} />
               </Pressable>
             ) : null}
