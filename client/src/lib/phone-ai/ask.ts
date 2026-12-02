@@ -80,8 +80,34 @@ export function loadPhoneChat(): PhoneLine[] {
 
 export function savePhoneChat(lines: PhoneLine[]) {
   save(k('ai.phoneChat'), lines.slice(-PHONE_CHAT_MAX));
+  notifyPhoneAiChanged();
 }
 
 export function clearPhoneChat() {
   save(k('ai.phoneChat'), []);
+  notifyPhoneAiChanged();
+}
+
+// ---------- the phone's AI as a row in the chat list and the friend list ----------
+
+/** The name the person knows the chosen company's AI by. */
+export const PHONE_AI_NAME: Record<ProviderId, string> = { anthropic: 'Claude', openai: 'ChatGPT', google: 'Gemini' };
+
+/** The words under the name that say this AI runs on the person's own API key. */
+export const PHONE_AI_TAG = 'APIキー';
+
+/**
+ * The phone's AI as the lists show it: null until the chosen company has a key, otherwise its name and
+ * the last line of the owner's chat with it. Updates when a key, the choice or the chat changes.
+ */
+export function usePhoneAiRow(): { name: string; last?: PhoneLine } | null {
+  const hasKey = usePhoneKeySaved();
+  const version = useSyncExternalStore(
+    subscribePhoneAi,
+    () => JSON.stringify([phoneChoice().provider, loadPhoneChat().slice(-1)]),
+    () => '',
+  );
+  if (!hasKey) return null;
+  void version;
+  return { name: PHONE_AI_NAME[phoneChoice().provider], last: loadPhoneChat().slice(-1)[0] };
 }

@@ -5,7 +5,7 @@ import { FlatList, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput,
 
 import { Avatar } from '@/components/avatar';
 import { accountName } from '@/components/account-list';
-import { useAiAliveWatch } from '@/components/ai-online';
+import { PhoneAiTag, useAiAliveWatch } from '@/components/ai-online';
 import { Badge, ChatRow } from '@/components/chat-row';
 import { Dialog } from '@/components/dialog';
 import { MenuSheet } from '@/components/menu-sheet';
@@ -14,7 +14,7 @@ import { readyAccounts, useAccounts, useNewMarks } from '@/lib/accounts';
 import { useCall } from '@/lib/calls';
 import { FEEDBACK_NAME, FEEDBACK_PUBKEY, closeFeedback, isFeedback, useFeedbackOpened } from '@/lib/feedback';
 import { aiFeaturesShown } from '@/lib/features';
-import { usePhoneKeySaved } from '@/lib/phone-ai/ask';
+import { usePhoneAiRow } from '@/lib/phone-ai/ask';
 import { focusSearch, onFocusSearch, openChat, useListTab, type PressState } from '@/lib/layout';
 import { excerpt, matchesName, searchMessages } from '@/lib/search';
 import { chatName, displayName, isGroup, strangers, useTegami, type Contact, type Message } from '@/lib/tegami';
@@ -30,6 +30,14 @@ function when(at: number) {
 function openPeer(pathname: string): string | undefined {
   const m = pathname.match(/^\/chat\/([^/]+)/);
   return m ? decodeURIComponent(m[1]) : undefined;
+}
+
+/** The row key of the phone's AI among the chats (it is not a Nostr friend, so it has no pubkey). */
+const PHONE_ROOM = 'phone-ai';
+
+function openRoom(room: string) {
+  if (room === PHONE_ROOM) router.push('/ai/phone-chat' as Href);
+  else openChat(room);
 }
 
 /**
@@ -54,9 +62,10 @@ export function ChatList({
   const railTab = useListTab();
   const tab = wide ? railTab : phoneTab;
   const pathname = usePathname();
-  const selected = openPeer(pathname);
-  // The row for the phone's own AI, once the chosen company has a key.
-  const phoneAi = usePhoneKeySaved() && aiFeaturesShown;
+  // The phone's own AI, once the chosen company has a key: a row among the friends, and among the chats once there is a conversation.
+  const phoneAiRow = usePhoneAiRow();
+  const phoneAi = aiFeaturesShown ? phoneAiRow : null;
+  const selected = openPeer(pathname) ?? (pathname.startsWith('/ai/phone-chat') ? PHONE_ROOM : undefined);
   const searchField = useRef<TextInput>(null);
   const [friendMenu, setFriendMenu] = useState<Contact | null>(null);
   const [confirmFriend, setConfirmFriend] = useState<{ kind: 'delete' | 'block'; contact: Contact } | null>(null);
@@ -79,8 +88,9 @@ export function ChatList({
     ...(feedback ? [{ room: FEEDBACK_PUBKEY, name: FEEDBACK_NAME, model: undefined, avatar: undefined, group: false }] : []),
     ...friends.map((x) => ({ room: x.pubkey, name: displayName(x), model: x.model, avatar: x.avatar, group: false })),
     ...groups.map((g) => ({ room: g.id, name: chatName(g.id, contacts, groups), model: undefined, avatar: g.avatar, group: true })),
+    ...(phoneAi?.last ? [{ room: PHONE_ROOM, name: phoneAi.name, model: undefined, avatar: undefined, group: false }] : []),
   ]
-    .map((r) => ({ ...r, last: lastOf(r.room) }))
+    .map((r) => ({ ...r, last: r.room === PHONE_ROOM ? phoneAi?.last : lastOf(r.room) }))
     .sort((a, b) => (b.last?.at ?? 0) - (a.last?.at ?? 0));
   const unknown = strangers(contacts, messages, groups, blocked);
   const unknownUnread = unknown.reduce((n, r) => n + (unread[r.peer] ?? 0), 0);
@@ -95,6 +105,7 @@ export function ChatList({
   const found = useMemo(() => (searching ? searchMessages(messages, query) : []), [searching, messages, query]);
   // The friends tab narrows its friends and groups by name while the header's search bar holds text.
   const shownFriends = native && searching ? friends.filter((x) => matchesName(displayName(x), query)) : friends;
+  const showPhoneAi = !!phoneAi && !(native && searching && !matchesName(phoneAi.name, query));
   const shownGroups = native && searching ? groups.filter((g) => matchesName(chatName(g.id, contacts, groups), query)) : groups;
   const foundChats = searching ? rows.filter((r) => matchesName(r.name, query)) : [];
   type Result = { key: string; heading?: string; chat?: (typeof rows)[number]; message?: Message };
@@ -127,7 +138,7 @@ export function ChatList({
         const at = selectedRef.current ? list.indexOf(selectedRef.current) : -1;
         const next = at < 0 ? (e.key === 'ArrowDown' ? 0 : list.length - 1) : at + (e.key === 'ArrowDown' ? 1 : -1);
         if (next < 0 || next >= list.length) return;
-        openChat(list[next]);
+        openRoom(list[next]);
       }
     };
     // Capture: a text field stops its keys from bubbling up (react-native-web).
@@ -173,7 +184,7 @@ export function ChatList({
             </View>
           </Pressable>
 
-          <Text style={s.sectionHeading}>{`友だち（${shownFriends.length}）`}</Text>
+          <Text style={s.sectionHeading}>{`友だち（${shownFriends.length + (showPhoneAi ? 1 : 0)}）`}</Text>
           {shownFriends.map((contact) => {
             const webMenu =
               Platform.OS === 'web'
@@ -202,6 +213,22 @@ export function ChatList({
               </Pressable>
             );
           })}
+
+          {showPhoneAi && phoneAi && (
+            <Pressable
+              style={({ hovered }: PressState) => [s.friendRow, hovered && s.hovered, wide && selected === PHONE_ROOM && s.selectedRow]}
+              role="button"
+              testID="phone-ai-row"
+              onPress={() => openRoom(PHONE_ROOM)}>
+              <Avatar name={phoneAi.name} size={40} />
+              <View style={[s.friendBody, s.friendBodyRow]}>
+                <Text style={s.friendName} numberOfLines={1}>
+                  {phoneAi.name}
+                </Text>
+                <PhoneAiTag />
+              </View>
+            </Pressable>
+          )}
 
           <View style={s.sectionHeaderRow}>
             <Text style={s.sectionHeadingInline}>{`グループ（${shownGroups.length}）`}</Text>
@@ -266,7 +293,9 @@ export function ChatList({
                       avatar={r.avatar}
                       last={r.last}
                       mark={r.group ? '◎' : undefined}
-                      onLongPress={() => setChatMenu(r.room)}
+                      tag={r.room === PHONE_ROOM ? <PhoneAiTag testID="phone-ai-tag-row" /> : undefined}
+                      onPress={() => openRoom(r.room)}
+                      onLongPress={r.room === PHONE_ROOM ? undefined : () => setChatMenu(r.room)}
                     />
                   );
                 }
@@ -299,20 +328,6 @@ export function ChatList({
               {...scrollInset}
               ListHeaderComponent={
                 <>
-                  {phoneAi && (
-                    <Pressable
-                      style={({ hovered }: PressState) => [s.aiRow, hovered && s.hovered, wide && pathname.startsWith('/ai/phone-chat') && s.selectedRow]}
-                      role="button"
-                      testID="phone-ai-row"
-                      onPress={() => router.push('/ai/phone-chat' as Href)}>
-                      <View style={s.aiIcon}>
-                        <MaterialIcons name="smart-toy" size={22} color={c.onAccent} />
-                      </View>
-                      <View style={s.aiBody}>
-                        <Text style={s.friendName}>AI</Text>
-                      </View>
-                    </Pressable>
-                  )}
                   {aiFeaturesShown && aiWidenedAt > 0 && (
                     <Pressable style={s.strangers} onPress={() => router.push('/ai' as Href)} role="button" testID="ai-widened">
                       <Text style={s.strangersText}>ほかの端末でAIの権限が増えました。心当たりがなければ設定の「AI」で確認してください。</Text>
@@ -335,10 +350,12 @@ export function ChatList({
                   avatar={item.avatar}
                   last={item.last}
                   mark={item.group ? '◎' : undefined}
+                  tag={item.room === PHONE_ROOM ? <PhoneAiTag testID="phone-ai-tag-row" /> : undefined}
+                  onPress={() => openRoom(item.room)}
                   unread={unread[item.room]}
                   selected={wide && selected === item.room}
                   inset={wide}
-                  onLongPress={() => setChatMenu(item.room)}
+                  onLongPress={item.room === PHONE_ROOM ? undefined : () => setChatMenu(item.room)}
                 />
               )}
             />
@@ -544,10 +561,7 @@ const styles = (c: Palette) =>
       borderBottomColor: c.line,
       paddingVertical: 6,
     },
-    // The phone-AI row is laid out like a chat row (chat-row.tsx): same padding, avatar size and height.
-    aiRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 12, gap: 12 },
-    aiBody: { flex: 1, minHeight: 39, justifyContent: 'center', borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.line, paddingBottom: 12 },
-    aiIcon: { width: 36, height: 36, borderRadius: 18, backgroundColor: c.accent, alignItems: 'center', justifyContent: 'center' },
+    friendBodyRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
     friendName: { fontSize: 16, fontWeight: '600', color: c.text },
     friendModel: { fontSize: 13, fontWeight: '400', color: c.muted },
     strangers: {

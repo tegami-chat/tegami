@@ -1,5 +1,6 @@
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { openChat, type PressState } from '@/lib/layout';
+import type { ReactNode } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { AiOnline } from '@/components/ai-online';
@@ -23,6 +24,8 @@ export function ChatRow({
   avatar,
   last,
   mark,
+  tag,
+  onPress,
   unread = 0,
   selected = false,
   inset = false,
@@ -32,8 +35,12 @@ export function ChatRow({
   name: string;
   model?: string;
   avatar?: FileRef;
-  last?: Message;
+  last?: Pick<Message, 'at' | 'text'> & Partial<Pick<Message, 'file' | 'ai'>>;
   mark?: string;
+  /** Shown where an AI friend's 「オンライン」 would be (the phone's AI says it runs on an API key). */
+  tag?: ReactNode;
+  /** Opens something other than the chat with `peer`. */
+  onPress?: () => void;
   unread?: number;
   /** The chat open beside the list (desktop layout). */
   selected?: boolean;
@@ -56,7 +63,7 @@ export function ChatRow({
     <Pressable
       style={({ hovered }: PressState) => [s.row, inset && s.rowInset, hovered && s.hovered, selected && s.selected]}
       aria-current={selected ? 'page' : undefined}
-      onPress={() => openChat(peer)}
+      onPress={onPress ?? (() => openChat(peer))}
       onLongPress={onLongPress}
       {...webMenu}>
       <Avatar name={mark ?? name} file={avatar} size={inset ? 40 : 36} />
@@ -67,7 +74,7 @@ export function ChatRow({
               {name}
               {model ? <Text style={s.model}>  {model}</Text> : null}
             </Text>
-            <AiOnline pubkey={peer} testID="ai-online-row" />
+            {tag ?? <AiOnline pubkey={peer} testID="ai-online-row" />}
           </View>
           {last && <Text style={s.time}>{time(last.at)}</Text>}
         </View>

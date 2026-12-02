@@ -5926,10 +5926,16 @@ async function main() {
       await waitText(p, '設定済み');
       await shot(p, 'phone-ai-settings-row-with-key', 'APIキーを入れた後のAIの画面。「スマホのAI」に「設定済み」と出る');
 
-      // The chat list now has the AI row, and it opens the own chat.
+      // The friend list now has the AI as a row like the other AI friends, named by the company, with 「APIキー」 beside it; it opens the own chat.
+      // Nothing is said yet, so the chat list has no row for it.
       await p.goto(ORIGIN + '/');
+      await goList(p, 'トーク');
+      assert((await p.getByTestId('phone-ai-tag-row').count()) === 0, 'the chat list has the AI before any talk');
+      await goList(p, '友だち');
       await p.getByTestId('phone-ai-row').waitFor();
-      await shot(p, 'phone-ai-row-in-list', 'APIキーを入れた後のトークの一覧。一番上に「AI」の行が出る');
+      const row = await p.getByTestId('phone-ai-row').innerText();
+      assert(row.includes('Claude') && row.includes('APIキー'), `the friend row does not say the company and APIキー: ${row}`);
+      await shot(p, 'phone-ai-row-in-list', 'APIキーを入れた後の友だちの一覧。会社の名前と「APIキー」の行が出る');
 
       // Own chat: one round trip.
       await p.getByTestId('phone-ai-row').click();
@@ -5939,6 +5945,15 @@ async function main() {
       await waitText(p, 'こんにちは。テストの答えです。');
       await shot(p, 'phone-chat-answer', '1往復した後の話す画面');
       assert(asked.length === 1 && asked[0].key === KEY, 'the key did not go to the AI company');
+      // After the talk the chat list has the row with the last line and the time, like any chat.
+      await p.goto(ORIGIN + '/');
+      await goList(p, 'トーク');
+      await p.getByTestId('phone-ai-tag-row').waitFor();
+      const chatRow = await p.getByText('こんにちは。テストの答えです。').first().innerText();
+      assert(chatRow.includes('テストの答え'), 'the chat list row does not show the last line');
+      await shot(p, 'phone-ai-row-in-chats', '話した後のトークの一覧。ほかのトークと同じ形で並ぶ');
+      await p.getByText('こんにちは。テストの答えです。').first().click();
+      await p.getByPlaceholder('メッセージ').waitFor();
       assert(asked[0].body.messages.at(-1).content === 'こんにちは', 'the ask carried other words');
       assert(asked[0].body.model === 'claude-sonnet-5-5', 'the default model was not Sonnet');
 
@@ -5974,6 +5989,8 @@ async function main() {
       await p.getByTestId('phone-model-select').waitFor();
       await shot(p, 'phone-ai-openai', 'OpenAIを選んだ設定の画面。キーとモデルはOpenAIのもの');
       await p.goto(ORIGIN + '/');
+      await goList(p, '友だち');
+      assert((await p.getByTestId('phone-ai-row').innerText()).includes('ChatGPT'), 'the friend row is not named after OpenAI');
       await p.getByTestId('phone-ai-row').click();
       await p.getByPlaceholder('メッセージ').fill('OpenAIで話す');
       await button(p, '送る').click();

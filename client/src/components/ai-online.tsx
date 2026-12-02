@@ -7,6 +7,7 @@ import { AppState, StyleSheet, Text, View } from 'react-native';
 import { usePalette } from '@/constants/theme';
 import { ALIVE_ASK_EVERY, useAiAlive } from '@/lib/ai-alive';
 import { aiFeaturesShown } from '@/lib/features';
+import { PHONE_AI_TAG } from '@/lib/phone-ai/ask';
 import { isMyAi, useTegami } from '@/lib/tegami';
 
 export function AiOnline({ pubkey, testID = 'ai-online' }: { pubkey: string; testID?: string }) {
@@ -20,6 +21,16 @@ export function AiOnline({ pubkey, testID = 'ai-online' }: { pubkey: string; tes
       <View style={[s.dot, { backgroundColor: color }]} />
       <Text style={[s.text, { color }]}>{word}</Text>
     </View>
+  );
+}
+
+/** The same small line for the phone's AI: it has no connection to be online or offline, so it says what it runs on. */
+export function PhoneAiTag({ testID = 'phone-ai-tag' }: { testID?: string }) {
+  const c = usePalette();
+  return (
+    <Text style={[s.text, { color: c.muted }]} testID={testID}>
+      {PHONE_AI_TAG}
+    </Text>
   );
 }
 
