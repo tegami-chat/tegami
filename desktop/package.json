@@ -1,7 +1,7 @@
 {
   "name": "tegami-desktop",
   "productName": "Tegami",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Tegami for Windows and Mac. Your chats belong to you. Bring your own AI.",
   "license": "AGPL-3.0-only",
   "author": "Tegami contributors",
@@ -24,11 +24,53 @@
     "appId": "chat.tegami.desktop",
     "productName": "Tegami",
     "copyright": "Tegami contributors",
-    "files": ["main.js", "preload.js", "web-serve.js", "rail-preload.js", "rail/**", "gateways.js", "old-tasks.js", "ai-main.js", "ai-preload.js", "ai/**", "build/icon.png", "package.json"],
-    "extraResources": [{ "from": "web", "to": "web" }, { "from": "../agent", "to": "agent", "filter": ["*.mjs", "package.json"] }, { "from": "../agent/node_modules", "to": "agent/node_modules" }],
-    "directories": { "output": "dist", "buildResources": "build" },
+    "files": [
+      "main.js",
+      "preload.js",
+      "web-serve.js",
+      "rail-preload.js",
+      "rail/**",
+      "gateways.js",
+      "old-tasks.js",
+      "updater.js",
+      "ai-main.js",
+      "ai-preload.js",
+      "ai/**",
+      "build/icon.png",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "web",
+        "to": "web"
+      },
+      {
+        "from": "../agent",
+        "to": "agent",
+        "filter": [
+          "*.mjs",
+          "package.json"
+        ]
+      },
+      {
+        "from": "../agent/node_modules",
+        "to": "agent/node_modules"
+      }
+    ],
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
     "win": {
-      "target": [{ "target": "nsis", "arch": ["x64", "arm64"] }],
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
       "icon": "build/icon.png"
     },
     "nsis": {
@@ -37,7 +79,14 @@
       "artifactName": "Tegami-Setup-${version}-${arch}.${ext}"
     },
     "mac": {
-      "target": [{ "target": "dmg", "arch": ["universal"] }],
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        }
+      ],
       "icon": "build/icon.png",
       "category": "public.app-category.social-networking",
       "hardenedRuntime": true,
@@ -47,6 +96,16 @@
         "NSCameraUsageDescription": "Tegami uses the camera for video calls.",
         "NSMicrophoneUsageDescription": "Tegami uses the microphone for calls and voice messages."
       }
-    }
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "tegami-chat",
+        "repo": "tegami"
+      }
+    ]
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
   }
 }

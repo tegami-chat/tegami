@@ -21,6 +21,7 @@ const { Gateways } = require('./gateways');
 const { setupAi, makeAiView } = require('./ai-main');
 const { makeWebHandler, readHeaders } = require('./web-serve');
 const { makeOldTasks, realRun } = require('./old-tasks');
+const { startUpdates } = require('./updater');
 
 const APP_URL = new URL('https://app.tegami.chat/');
 const ORIGIN = APP_URL.origin;
@@ -43,7 +44,13 @@ const T = {
   newMessage: () => (JA() ? '新しいメッセージがあります' : 'You have a new message'),
   troubleTitle: (name) => (JA() ? `「${name}」のAIが起動できません` : `The AI "${name}" cannot start`),
   troubleBody: () => (JA() ? '「AIの友だち」の画面を開いて、確かめてください。' : 'Open the AI friends screen to see why.'),
+  restartToUpdate: () => (JA() ? '再起動して新しい版にする' : 'Restart to update'),
+  updateReady: (v) => (JA() ? `新しい版（${v}）を入れる準備ができました` : `Tegami ${v} is ready`),
+  updateBody: () => (JA() ? 'Tegamiを終了した時に入れ替わります。' : 'It is installed when Tegami quits.'),
 };
+
+let updates = null;
+let updateReady = false;
 
 /** Permissions the web app uses: camera and microphone for calls, notifications, copy. */
 const ALLOWED = new Set(['media', 'notifications', 'clipboard-sanitized-write', 'fullscreen']);
@@ -204,6 +211,18 @@ function start() {
   makeTray();
   web.webContents.loadURL(APP_URL.href);
   void startAi();
+  updates = startUpdates({
+    log: (m) => console.warn(m),
+    onReady: (version) => {
+      updateReady = true;
+      refreshTray();
+      if (Notification.isSupported()) {
+        const note = new Notification({ title: T.updateReady(version), body: T.updateBody(), icon: path.join(__dirname, 'build', 'icon.png') });
+        note.on('click', show);
+        note.show();
+      }
+    },
+  });
 }
 
 /** Answers app.tegami.chat from the web app's files (web/ next to the app) on this session. */
@@ -445,6 +464,7 @@ function makeTray() {
   tray.setToolTip('Tegami');
   const menu = () =>
     Menu.buildFromTemplate([
+      ...(updateReady && updates ? [{ label: T.restartToUpdate(), click: () => { quitting = true; updates.restart(); } }, { type: 'separator' }] : []),
       { label: T.open(), click: show },
       { label: T.aiScreen(), click: showAi },
       ...aiItems(),
