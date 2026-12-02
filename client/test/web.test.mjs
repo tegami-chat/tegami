@@ -5590,6 +5590,53 @@ async function main() {
       for (const u of [a, a2]) await u.context.close();
     });
 
+    await test('Move to a new key: the old key is stopped on the relay, the friend is told but keeps the old key until they press 切り替える, then the chat carries on under the new key', async () => {
+      const a = await person(browser, 'ひっこし');
+      const b = await person(browser, 'ともだち');
+      await befriend(a, b);
+      await befriend(b, a);
+      await a.page.goto(`${ORIGIN}/chat/${b.hex}`);
+      await a.page.getByPlaceholder('メッセージ').fill('ひっこし前の手紙');
+      await a.page.keyboard.press('Enter');
+      await b.page.goto(`${ORIGIN}/chat/${a.hex}`);
+      await waitText(b.page, 'ひっこし前の手紙');
+      await a.page.goto(ORIGIN + '/settings/account');
+      await button(a.page, '新しいアカウントに引っ越す').click();
+      await waitText(a.page, '新しいアカウントに引っ越しますか？');
+      await shot(a.page, 'move-dialog', '設定の「新しいアカウントに引っ越す」を押した時の確認（元に戻せない）');
+      await a.page.getByTestId('dialog').getByRole('button', { name: '引っ越す', exact: true }).click();
+      await waitText(a.page, '新しいアカウントに引っ越します');
+      await button(a.page, 'この端末で使う').click();
+      await button(a.page, 'パスキーを使わずに始める').click();
+      await waitOpen(a.page);
+      const newHex = JSON.parse((await storage(a.page))['tegami.accounts']).list.map((x) => x.pubkey).filter(Boolean).find((x) => x !== a.hex);
+      assert(newHex && newHex !== a.hex, 'the new account has no key of its own');
+      // The old key is stopped on the relay and forgotten here.
+      let gone = false;
+      for (let i = 0; i < 100 && !gone; i++) {
+        gone = (await (await fetch(`http://localhost:${RELAY_PORT}/_deleted`)).json()).includes(a.hex);
+        if (!gone) await new Promise((r) => setTimeout(r, 200));
+      }
+      assert(gone, 'the old key was not deleted on the relay');
+      const list = JSON.parse((await storage(a.page))['tegami.accounts']).list;
+      assert(list.length === 1 && list[0].pubkey !== a.hex, `accounts after the move: ${JSON.stringify(list)}`);
+      // My side: the friend and the old messages came along.
+      await a.page.goto(`${ORIGIN}/chat/${b.hex}`);
+      await waitText(a.page, 'ひっこし前の手紙');
+      // The friend is told, and nothing changes for them yet.
+      await b.page.goto(`${ORIGIN}/chat/${a.hex}`);
+      await b.page.getByTestId('move-notice').waitFor({ timeout: 20000 });
+      assert((await b.page.getByTestId('move-notice').innerText()).includes('新しいアカウントに引っ越したと知らせています'), 'the notice does not say it');
+      await shot(b.page, 'move-notice', '友だちの画面。引っ越した知らせと、「切り替える」');
+      const contacts = async () => JSON.parse(await b.page.evaluate(() => __tegamiStore.getItem('tegami.contacts') || '[]')).map((c) => c.pubkey);
+      assert((await contacts()).includes(a.hex) && !(await contacts()).includes(newHex), 'the contact changed before 切り替える');
+      await button(b.page, '切り替える').click();
+      await b.page.waitForURL(new RegExp(newHex));
+      assert((await contacts()).includes(newHex) && !(await contacts()).includes(a.hex), 'the contact did not change to the new key');
+      await waitText(b.page, 'ひっこし前の手紙');
+      for (const u of [a, b]) await u.context.close();
+    });
+
     await test('Delete account: the relay forgets the key, its backup and its mailbox; another device of it is told; messages to it are not kept', async () => {
       const sk = generateSecretKey();
       const hex = getPublicKey(sk);

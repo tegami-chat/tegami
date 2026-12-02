@@ -101,6 +101,9 @@ export default function Chat() {
     aiMembersOf,
     inviteAiToGroup,
     answerAiInGroup,
+    moves,
+    acceptMove,
+    dismissMove,
   } = useTegami();
   const aiPermissions = useAiPermissions();
   // Asking an AI friend for a reply draft (lib/ai-draft.ts): the ask it is waiting for, and
@@ -1503,6 +1506,28 @@ ${text}` : text));
                   )}
                 </View>
               ))}
+
+            {peer && moves[peer] && !recordPanel && (
+              <View style={[s.replyBar, { flexDirection: 'column', alignItems: 'stretch', gap: 8 }]} testID="move-notice">
+                <Text style={s.quoteName}>{personName(peer, contacts)}さんが新しいアカウントに引っ越したと知らせています</Text>
+                <Text style={s.quoteText}>本人に電話や直接会って確かめてから、切り替えてください。</Text>
+                <View style={{ flexDirection: 'row', gap: 8, justifyContent: 'flex-end' }}>
+                  <Pressable role="button" aria-label="知らせを閉じる" style={s.aiGroupBtn} onPress={() => dismissMove(peer)}>
+                    <Text style={s.aiGroupBtnText}>閉じる</Text>
+                  </Pressable>
+                  <Pressable
+                    role="button"
+                    aria-label="切り替える"
+                    style={[s.aiGroupBtn, s.aiGroupBtnMain]}
+                    onPress={() => {
+                      const to = acceptMove(peer);
+                      if (to) router.replace(`/chat/${encodeURIComponent(to)}` as Href);
+                    }}>
+                    <Text style={[s.aiGroupBtnText, s.aiGroupBtnTextMain]}>切り替える</Text>
+                  </Pressable>
+                </View>
+              </View>
+            )}
 
             {canMarkNoAi && noAiHere && !recordPanel && (
               <Pressable

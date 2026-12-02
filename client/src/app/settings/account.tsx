@@ -30,11 +30,12 @@ export default function AccountSettings() {
     thisDeviceId,
     deviceLogoutAsked,
     askDeviceLogout,
+    startMove,
   } = useTegami();
   const accountLabel = myName || (me ? shortId(me) : '');
   // 'logout' (the person can log back in with this passkey), 'logout-cannot' (they could not: write the code down
   // first), 'logout-pending' (the first backup is not uploaded yet: not now).
-  const [confirm, setConfirm] = useState<null | 'logout' | 'logout-cannot' | 'logout-pending' | 'everywhere'>(null);
+  const [confirm, setConfirm] = useState<null | 'logout' | 'logout-cannot' | 'logout-pending' | 'everywhere' | 'move'>(null);
   const [logoutBusy, setLogoutBusy] = useState(false);
   // The recovery code shown before such a logout. Pressing 保管しました logs out.
   const [logoutCode, setLogoutCode] = useState<string | null>(null);
@@ -43,6 +44,8 @@ export default function AccountSettings() {
   const [askFailed, setAskFailed] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteFailed, setDeleteFailed] = useState(false);
+  const [moving, setMoving] = useState(false);
+  const [moveFailed, setMoveFailed] = useState(false);
 
   function leave() {
     try {
@@ -82,6 +85,18 @@ export default function AccountSettings() {
       setRecoveryFailed('make');
     } finally {
       setLogoutBusy(false);
+    }
+  }
+
+  async function moveAway() {
+    setConfirm(null);
+    setMoving(true);
+    setMoveFailed(false);
+    try {
+      await startMove();
+    } catch {
+      setMoveFailed(true);
+      setMoving(false);
     }
   }
 
@@ -218,6 +233,17 @@ export default function AccountSettings() {
           ]}
         />
       )}
+      {confirm === 'move' && (
+        <Dialog
+          title="新しいアカウントに引っ越しますか？"
+          text="新しい鍵のアカウントを作り、友だち、グループ、設定、この端末のトークを写します。そのあと友だち一人ずつに引っ越しを知らせ、今の鍵をTegamiのサーバーで止めます。今のアカウントは元に戻せません。友だちは、本人に確かめて「切り替える」を押すまで、今までの鍵のままです。復旧コードは引き継がれないので、引っ越しの後に作り直してください。"
+          onClose={() => setConfirm(null)}
+          buttons={[
+            { label: 'キャンセル', variant: 'outlined', onPress: () => setConfirm(null) },
+            { label: '引っ越す', variant: 'danger', onPress: () => void moveAway() },
+          ]}
+        />
+      )}
       {confirm === 'everywhere' && (
         <Dialog
           title={`${accountLabel}のアカウントを削除しますか？`}
@@ -300,8 +326,9 @@ export default function AccountSettings() {
         <LinkRow label="秘密鍵を書き出す" onPress={() => router.push('/settings/export-key')} />
       </SettingsSection>
 
-      <SettingsSection footer={deleteFailed && failed('アカウントを削除')}>
+      <SettingsSection footer={[deleteFailed && failed('アカウントを削除'), moveFailed && failed('引っ越しを始める')]}>
         <ActionRow label="ログアウト" danger onPress={startLogout} disabled={deleting || logoutBusy} />
+        <ActionRow label={moving ? '引っ越しています' : '新しいアカウントに引っ越す'} danger onPress={() => setConfirm('move')} disabled={deleting || moving} />
         <ActionRow label={deleting ? '削除しています' : 'アカウントを削除'} danger onPress={() => setConfirm('everywhere')} disabled={deleting} />
       </SettingsSection>
     </SettingsPage>

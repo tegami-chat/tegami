@@ -8,6 +8,7 @@ import { ThemeSwitch } from '@/components/theme-switch';
 import { Palette, usePalette } from '@/constants/theme';
 import { aiFeaturesShown } from '@/lib/features';
 import { useWide } from '@/lib/layout';
+import { getPendingMove } from '@/lib/move';
 import { accounts, accountWithKey, adding, cancelAdd, readyAccounts } from '@/lib/accounts';
 import { useInsets } from '@/lib/insets';
 import { RELAYS, useTegami } from '@/lib/tegami';
@@ -29,7 +30,11 @@ export function Gate({ locked }: { locked: boolean }) {
   const s = styles(c);
   const { start, startWithoutPasskey, unlock } = useTegami();
   const [key, setKey] = useState(() => (locked ? null : takeLinkKey()));
-  const [moving, setMoving] = useState<Moving | null>(key ? { state: 'fetching' } : null);
+  // A move to a new key (lib/move.ts) arrives here like an account received from another device.
+  const [moving, setMoving] = useState<Moving | null>(() => {
+    const p = getPendingMove();
+    return p ? { state: 'ready', bundle: p.bundle } : key ? { state: 'fetching' } : null;
+  });
   // Pasting the link by hand: an iPhone Home Screen app keeps its own storage, and a
   // scanned QR code opens Safari, so the link has to be pasted into the app itself.
   const [pasting, setPasting] = useState(() => {
@@ -171,7 +176,13 @@ export function Gate({ locked }: { locked: boolean }) {
     <Frame long={showInfo}>
       <Icon />
       {moved ? (
-        <Text style={s.promise}>{moved.myName ? `${moved.myName}さんのアカウントを受け取りました` : 'アカウントを受け取りました'}</Text>
+        <Text style={s.promise}>
+          {getPendingMove()
+            ? '新しいアカウントに引っ越します'
+            : moved.myName
+              ? `${moved.myName}さんのアカウントを受け取りました`
+              : 'アカウントを受け取りました'}
+        </Text>
       ) : locked ? (
         <Welcome />
       ) : (

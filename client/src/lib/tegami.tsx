@@ -6,7 +6,8 @@ import { finalizeEvent, generateSecretKey, getPublicKey, type EventTemplate } fr
 import { bytesToHex, hexToBytes } from 'nostr-tools/utils';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 
-import { accounts, describeAccount, readyAccounts, removeAccountHere } from './accounts';
+import { accounts, addAccount, describeAccount, readyAccounts, removeAccountHere } from './accounts';
+import { MOVE_KIND, MOVE_MAX_AGE_SECONDS, clearPendingMove, getPendingMove, readMove, setPendingMove, signMove } from './move';
 import { FEEDBACK_NAME, FEEDBACK_PUBKEY } from './feedback';
 import { AI_DRAFT_ASK_KIND, AI_DRAFT_KIND, draftAsk, parseDraft, wrapExpiring } from './ai-draft';
 import { pairWrap } from './ai-pair';
@@ -497,6 +498,17 @@ type TegamiState = {
    * the key (DELETE /account), then this device's copy. Throws when the relay did not confirm.
    */
   deleteAccount: () => Promise<void>;
+  /**
+   * Moves to a new key (lib/move.ts): makes the new key and what goes into the new account, then opens the
+   * first screen for it. Nothing is sent or deleted until the new account is open here.
+   */
+  startMove: () => Promise<void>;
+  /** Friends who told me they moved to a new key, by their old key (the contact is not changed until I accept). */
+  moves: Record<string, { to: string; at: number }>;
+  /** Switches the contact to the new key and keeps the chat; returns the new key. */
+  acceptMove: (old: string) => string | undefined;
+  /** Forgets a friend's move notice without switching. */
+  dismissMove: (old: string) => void;
   /** The devices logged in to the open account that were heard from in the last 30 days, newest first (this one included). */
   devices: DeviceInfo[];
   /** This device's id in `devices`. */
@@ -705,6 +717,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   // A ledger from my other device: applied by the code below the receiving effect.
   const applySyncRef = useRef<(remote: Ledger) => void>(() => {});
   // A device record or a logout request from my own key (set by the code below deleteAccount).
+  const moveRumorRef = useRef<(rumor: ReturnType<typeof nip59.createRumor>) => void>(() => {});
   const deviceRumorRef = useRef<(rumor: ReturnType<typeof nip59.createRumor>) => void>(() => {});
   // My「AIに読ませない」as my other device changed it (set by the code after setMyNoAi).
   const takeMyNoAiRef = useRef<(on: boolean) => void>(() => {});
@@ -1099,6 +1112,10 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
             stampsRef.current = list;
             setStamps(list);
             for (const st of list) void openFile(`stamp:${st.sha256}`, st).catch(() => {});
+            return;
+          }
+          if (rumor.kind === MOVE_KIND) {
+            moveRumorRef.current(rumor);
             return;
           }
           if (rumor.kind === DEVICE_KIND || rumor.kind === DEVICE_LOGOUT_KIND) {
@@ -3503,6 +3520,117 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     await forgetPasskey(passkey);
   }, [secret, turnOffRecovery, removeFromDevice]);
 
+  // ---------- moving to a new key (lib/move.ts) ----------
+  /** Part one, in the open (old) account: the new key and what goes into the new account. */
+  const startMove = useCallback(async () => {
+    if (!secret || !me) throw new Error('not open');
+    // The recovery backup is tied to the old key: it goes now, and the new account starts without a code.
+    if (recoveryOn) await turnOffRecovery();
+    const sk = generateSecretKey();
+    const newPub = getPublicKey(sk);
+    const fresh = await keepStampsRef.current();
+    // My own messages are written as mine under the new key. Files are uploaded under the old key (it is the one the file server knows).
+    const history = await uploadHistory(
+      { messages: messagesRef.current.map((m) => (m.from === me ? { ...m, from: newPub } : m)), cleared: clearedRef.current, deleted: [...deletedRef.current] },
+      secret,
+    ).catch(() => []);
+    const { 'r:code': _code, ...sync } = ledgerForBundle(ledgerRef.current) ?? {};
+    const bundle: Bundle = {
+      v: 1,
+      secretHex: bytesToHex(sk),
+      myName,
+      contacts,
+      groups,
+      blocked,
+      ai: aiPermissions,
+      stamps: fresh,
+      ...(ledgerRef.current ? { sync } : {}),
+      ...(history.length ? { history } : {}),
+    };
+    setPendingMove({
+      oldSecret: secret,
+      oldId: storageAccount(),
+      bundle,
+      newPub,
+      friends: contacts.filter((c) => isPerson(c)).map((c) => c.pubkey),
+    });
+    addAccount();
+  }, [secret, me, recoveryOn, turnOffRecovery, myName, contacts, groups, blocked, aiPermissions]);
+
+  // Part two, once the new account is open here: tell the friends from the old key, delete the old account, forget it here.
+  useEffect(() => {
+    const job = getPendingMove();
+    if (!loaded || !secret || !me || !job || job.newPub !== me) return;
+    clearPendingMove();
+    void (async () => {
+      const at = Math.floor(Date.now() / 1000);
+      const content = signMove(job.oldSecret, secret, at);
+      const onauth = async (t: EventTemplate) => finalizeEvent(t, job.oldSecret);
+      const p = new SimplePool({ enableReconnect: false });
+      p.automaticallyAuth = () => onauth;
+      try {
+        for (const friend of job.friends) {
+          const rumor = nip59.createRumor({ kind: MOVE_KIND, content, tags: [['p', friend]], created_at: at }, job.oldSecret);
+          await publishOne(p, RELAYS, wrapQuiet(rumor, job.oldSecret, friend), onauth);
+        }
+      } catch {
+        // A friend not reached stays with the old key until they hear from me another way.
+      } finally {
+        p.close(RELAYS);
+      }
+      // The old key stops working on the relay: whoever holds it can no longer reach it or its mailbox.
+      const res = await signedFetch('DELETE', '/account', JSON.stringify({ delete: 'account' }), job.oldSecret).catch(() => null);
+      const out = res?.ok ? ((await res.json().catch(() => ({}))) as { deleted?: boolean }) : {};
+      if (out.deleted) await removeAccountHere(job.oldId);
+    })();
+  }, [loaded, secret, me]);
+
+  // A friend's notice that they moved to a new key (only from a contact, and only when both keys signed it).
+  const [moves, setMoves] = useState<Record<string, { to: string; at: number }>>(() => load(k('moves'), {}));
+  const movesRef = useRef(moves);
+  movesRef.current = moves;
+  moveRumorRef.current = (rumor) => {
+    if (rumor.pubkey === me || !contactsRef.current.some((c) => c.pubkey === rumor.pubkey)) return;
+    const mv = readMove(rumor.content);
+    if (!mv || mv.old !== rumor.pubkey || Math.floor(Date.now() / 1000) - mv.at > MOVE_MAX_AGE_SECONDS) return;
+    if ((movesRef.current[mv.old]?.at ?? 0) >= mv.at || contactsRef.current.some((c) => c.pubkey === mv.new)) return;
+    const next = { ...movesRef.current, [mv.old]: { to: mv.new, at: mv.at } };
+    save(k('moves'), next);
+    setMoves(next);
+  };
+  const dismissMove = useCallback((old: string) => {
+    const { [old]: _gone, ...rest } = movesRef.current;
+    save(k('moves'), rest);
+    setMoves(rest);
+  }, []);
+  const acceptMove = useCallback(
+    (old: string) => {
+      const mv = movesRef.current[old];
+      if (!mv) return undefined;
+      const to = mv.to;
+      const has = contactsRef.current.some((c) => c.pubkey === to);
+      const next = has ? contactsRef.current.filter((c) => c.pubkey !== old) : contactsRef.current.map((c) => (c.pubkey === old ? { ...c, pubkey: to } : c));
+      contactsRef.current = next;
+      save(k('contacts'), next);
+      setContacts(next);
+      setMessages((prev) => {
+        const out = prev.map((m) => (m.peer === old || m.from === old ? { ...m, peer: m.peer === old ? to : m.peer, from: m.from === old ? to : m.from } : m));
+        messagesRef.current = out;
+        save(k('messages'), out);
+        return out;
+      });
+      if (blockedRef.current.includes(old)) {
+        const b = blockedRef.current.map((x) => (x === old ? to : x));
+        blockedRef.current = b;
+        save(k('blocked'), b);
+        setBlocked(b);
+      }
+      dismissMove(old);
+      return to;
+    },
+    [dismissMove],
+  );
+
   // ---------- the devices logged in to this account (lib/devices.ts) ----------
   const [devices, setDevices] = useState<DeviceInfo[]>(() => load<DeviceInfo[]>(k('devices'), []));
   const [deviceLogoutAsked, setDeviceLogoutAsked] = useState<Record<string, number>>(() => load<Record<string, number>>(k('deviceLogoutAsked'), {}));
@@ -3567,6 +3695,10 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const value: TegamiState = {
     removeFromDevice,
     deleteAccount,
+    startMove,
+    moves,
+    acceptMove,
+    dismissMove,
     devices,
     thisDeviceId,
     deviceLogoutAsked,

@@ -14,6 +14,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { FIRST_ACCOUNT, keyFor, load, remove, save, setStorageAccount } from './storage';
 import { closeAtRest, forgetAccountRecords } from './at-rest';
 import { forgetAccountFiles } from './files';
+import { clearPendingMove } from './move';
 import { clearNewMark, newMarks, shareAccounts } from './sw-store';
 
 export type AccountEntry = { id: string; pubkey?: string; name?: string };
@@ -199,6 +200,7 @@ export function addAccount() {
 
 /** Gives up adding: back to the account that was open before. */
 export function cancelAdd() {
+  clearPendingMove();
   const back = index.back && index.list.some((a) => a.id === index.back) ? index.back : readyAccounts()[0]?.id;
   if (back) switchAccount(back);
 }
