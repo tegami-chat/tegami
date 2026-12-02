@@ -1,15 +1,37 @@
 # Tegami for Windows and Mac
 
-A small [Electron](https://www.electronjs.org/) window around the web app at https://app.tegami.chat.
+A small [Electron](https://www.electronjs.org/) app. The web app ships inside it, and the AI friends
+screen lives in the same window.
 
-## Why it opens app.tegami.chat instead of bundling the web app
+## The web app is bundled, at the same address
 
-- Passkeys belong to the page's origin. A bundled copy (file:// or a custom scheme) could not use the
-  passkeys people made in the browser, and WebAuthn refuses such origins.
-- The web app updates itself on every reload, so the shell rarely needs a new release.
-- The page keeps its own CSP and the `/i#…` invite links work as they do in the browser.
+The window loads `https://app.tegami.chat/`, but the shell answers every request to that host from the
+files in `web/` (the web export of `../client`), so nothing is fetched from the app.tegami.chat server
+(`web-serve.js`, registered on the `persist:tegami` session). Requests to other hosts, such as
+relay.tegami.chat, go to the network unchanged.
 
-The window only ever shows app.tegami.chat. Links to other sites open in the default browser.
+- The address stays on purpose: passkeys belong to the page's origin (RP ID `app.tegami.chat`), and the
+  data already stored for that origin keeps working.
+- A new version of the web app reaches this app only with a new release of this app (build, then ship the installer).
+- Only GET and HEAD are answered from the files; anything else to that host is 405. A path outside `web/` is 404.
+- The security headers of the web app (the first block of `client/public/_headers`, which ships in `web/`,
+  including the Content-Security-Policy) are added to every answer.
+- If `web/index.html` is missing, the window shows an error page. It never falls back to the internet.
+- `web/` is `desktop/web` in a checkout (ignored by git, made by `npm run build:web`) and `resources/web` when installed.
+
+## One window: a rail and two views
+
+Left, a narrow rail (`rail/`) with "トーク" (Chats) and "AIの友だち" (AI friends). The AI item shows how many
+AI friends run, and a warning mark when one is in trouble or signed out. Right, two views that both stay alive
+(switching reloads neither):
+
+- the web app (partition `persist:tegami`, `preload.js`, which marks the page as the desktop app so the AI screens show);
+- the AI friends screen (`ai/`, partition `tegami-ai-screen`, `ai-preload.js`, no network, only files of this app).
+
+Who may call what: the rail's calls (`rail:*`) only from the rail's own view, the AI calls (`ai:*`)
+only from the AI screen's own view (the sender and its file:// address are checked). The web app's view has neither.
+The tray item "AIの友だち…" and the notification about an AI that cannot start show the window with the AI screen.
+A connecting link ("Tegamiでつなぐ") shows the chats.
 
 ## What the shell adds
 
@@ -19,20 +41,24 @@ The window only ever shows app.tegami.chat. Links to other sites open in the def
   shell watches the unread count the page puts in its title, "(3) Tegami", and shows a desktop
   notification ("You have a new message", no sender or text) and a badge on the taskbar or Dock.
 - Camera and microphone (calls) and notifications are allowed for app.tegami.chat only.
+- Links to other sites open in the default browser; the window only ever shows Tegami.
 
 ## Run and test
 
 ```
 npm install
-npm start                     # opens https://app.tegami.chat
-TEGAMI_URL=http://localhost:8081/ npm start   # another copy of the web app
+npm run build:web             # builds ../client for app.tegami.chat and copies it to web/
+npm start                     # needs web/
 npm test                      # needs ../client/dist-test, see test/desktop.test.mjs
 ```
+
+The tests use a test build of the web app as the bundled folder (`TEGAMI_WEB_DIR`, tests only), each with
+a profile of its own, so they run while an installed Tegami is open.
 
 ## Build
 
 ```
-npm run dist:win              # dist/Tegami-Setup-<version>-<arch>.exe (unsigned)
+npm run dist:win              # builds web/ first; dist/Tegami-Setup-<version>-<arch>.exe (unsigned)
 npm run dist:mac              # on a Mac: dist/Tegami-<version>-universal.dmg (unsigned)
 ```
 

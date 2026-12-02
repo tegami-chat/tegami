@@ -161,6 +161,7 @@ html.dark { background-color: #101311; color-scheme: dark; }
   .prose dl { display: grid; grid-template-columns: auto 1fr; gap: 0.75rem 1.5rem; }
   .prose dt { @apply emphasis; }
   .prose small, .prose .small { @apply text-small; }
+  .prose img { display: block; width: 100%; height: auto; border-radius: 8px; margin-bottom: 0.5rem; }
   /* When a compact entry sits inside the prose, the heading is the first thing in it, so no space above. */
   .prose .entry > :first-child { margin-top: 0; }
 }

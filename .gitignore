@@ -11,3 +11,6 @@ website/docs/.astro/
 website/site/dist/
 website/site/.astro/
 client/test/out/
+
+# desktop: the web app bundled into the installer (npm run build:web)
+desktop/web/

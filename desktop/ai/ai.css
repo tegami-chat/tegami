@@ -55,3 +55,5 @@ input[type="text"], input[type="password"], select { font: inherit; color: var(-
 .rules { white-space: pre-wrap; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; color: var(--muted); }
 textarea { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; width: 100%; resize: vertical; }
 input[type="number"] { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; width: 90px; }
+.qr { margin-top: 8px; }
+.qr img { display: block; background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 4px; }

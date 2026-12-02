@@ -1,25 +1,67 @@
 // The AI friends screen of the desktop app, the side that has the power: it answers the screen
 // (desktop/ai/, a page shipped inside the app and opened from file://) and runs the gateways.
 //
-// Why the screen is local and not a page of app.tegami.chat: that page is loaded from the
-// internet every time, so a changed page could otherwise change the AI settings of this computer
-// (opening the AI's tools, say). The AI settings stay on this computer. Only this screen's own
-// window may call these handlers (the sender is checked), and it cannot reach the internet.
+// The screen is its own view in the app's window (next to the web app's view), with its own
+// session and its own preload. Why it is separate from the web app's view: the AI settings stay on
+// this computer, so only this screen's own view may call these handlers (the sender is checked, and
+// the web app's view is a different sender), and it cannot reach the internet.
 
+const fs = require('node:fs');
 const path = require('node:path');
 
 const KINDS = new Set(['claude-code', 'codex', 'ollama', 'anthropic', 'openai', 'gemini', 'openrouter', 'command']);
 const INSTALL_PAGES = { 'claude-code': 'https://docs.claude.com/en/docs/claude-code/setup', codex: 'https://github.com/openai/codex' };
 const ID = /^[a-z0-9][a-z0-9-]*$/;
 const JA = (app) => app.getLocale().startsWith('ja');
+/** What a gateway's log says when the AI's own sign-in has run out (Claude Code, Codex). */
+const SIGNED_OUT = /OAuth session expired|Not logged in|Please run \/login/i;
+
+/** True when the last lines of a log say the sign-in ran out. Only the tail is read. */
+function loggedOutInLog(file) {
+  if (!file) return false;
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+    const size = fs.fstatSync(fd).size;
+    const len = Math.min(size, 4096);
+    const buf = Buffer.alloc(len);
+    fs.readSync(fd, buf, 0, len, size - len);
+    return SIGNED_OUT.test(buf.toString('utf8').trimEnd().split('\n').slice(-8).join('\n'));
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+/** The view that shows the AI screen: its own session (no cookies of the web app; nothing but files of this app loads). Not loaded yet: setupAi loads it once it answers. */
+function makeAiView({ WebContentsView, session }) {
+  const ses = session.fromPartition('tegami-ai-screen');
+  ses.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !details.url.startsWith('file://') && !details.url.startsWith('devtools://') && !details.url.startsWith('data:image/') }));
+  const view = new WebContentsView({
+    webPreferences: {
+      session: ses,
+      preload: path.join(__dirname, 'ai-preload.js'),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      spellcheck: false,
+    },
+  });
+  const wc = view.webContents;
+  wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+  wc.on('will-navigate', (e) => e.preventDefault());
+  wc.on('will-attach-webview', (e) => e.preventDefault());
+  return view;
+}
 
 /**
- * deps: electron objects (app, BrowserWindow, dialog, ipcMain, session, shell), gateways (gateways.js),
- * agent() -> Promise of { friends, discover } (the agent's modules, loaded when first needed),
- * openLink(link) opens a connecting link in Tegami's own window, seen (the test hooks, or null).
+ * deps: electron objects (app, dialog, ipcMain, shell), view (makeAiView), parent() the window that holds it, gateways (gateways.js),
+ * agent() -> Promise of { friends, discover, qr } (the agent's modules, loaded when first needed),
+ * openLink(link) opens a connecting link in Tegami's own window, oldTasks (old-tasks.js), logFor(id)
+ * the log file of a friend, seen (the test hooks, or null).
  */
-function setupAi({ app, BrowserWindow, dialog, ipcMain, session, shell, gateways, agent, openLink, seen }) {
-  let win = null;
+function setupAi({ app, dialog, ipcMain, shell, view, parent, gateways, agent, oldTasks, logFor, openLink, seen }) {
   let found = { at: 0, list: [] };
 
   async function discovered(max = 60_000) {
@@ -29,10 +71,10 @@ function setupAi({ app, BrowserWindow, dialog, ipcMain, session, shell, gateways
     return found.list;
   }
 
-  /** Who may call: only the screen's own window, showing a file that ships with the app. */
+  /** Who may call: only the screen's own view, showing a file that ships with the app. */
   function guard(fn) {
     return async (e, arg) => {
-      if (!win || e.sender !== win.webContents || !String(e.senderFrame?.url).startsWith('file://')) throw new Error('refused');
+      if (e.sender !== view.webContents || !String(e.senderFrame?.url).startsWith('file://')) throw new Error('refused');
       try {
         return { ok: true, ...(await fn(arg ?? {})) };
       } catch (err) {
@@ -52,7 +94,9 @@ function setupAi({ app, BrowserWindow, dialog, ipcMain, session, shell, gateways
     const status = gateways.snapshot();
     return friends.listFriends().map((f) => {
       const ai = list.find((a) => a.id === f.backend);
-      return { ...f, status: status[f.id] ?? 'stopped', login: ai?.found && ai.loggedIn === false ? 'out' : 'ok' };
+      // Signed out: the sign-in check says so, or the gateway's log says its session ran out.
+      const out = (ai?.found && ai.loggedIn === false) || loggedOutInLog(logFor?.(f.id));
+      return { ...f, status: status[f.id] ?? 'stopped', login: out ? 'out' : 'ok' };
     });
   }
 
@@ -124,6 +168,30 @@ function setupAi({ app, BrowserWindow, dialog, ipcMain, session, shell, gateways
     return {};
   }));
 
+  // The QR code of the connecting link, for people who use Tegami only on the phone. It is drawn here
+  // (agent/qr.mjs) and handed over as a data: URL; nothing is loaded from the internet.
+  ipcMain.handle('ai:qr', guard(async (arg) => {
+    const id = idOf(arg);
+    const mods = await agent();
+    const { link, expires } = mods.friends.pairLink(id);
+    gateways.start(id); // the gateway answers the code the phone sends back
+    return { src: `data:image/svg+xml;base64,${Buffer.from(mods.qr.qrSvg(link)).toString('base64')}`, expires };
+  }));
+
+  // Old Task Scheduler registrations: listed for the notice; removed only by its button.
+  let oldSeen = { at: 0, ids: [] };
+  ipcMain.handle('ai:oldtasks', guard(async () => {
+    if (Date.now() - oldSeen.at > (seen ? 0 : 20_000)) oldSeen = { at: Date.now(), ids: await oldTasks.list() };
+    return { ids: oldSeen.ids };
+  }));
+  ipcMain.handle('ai:oldtasks-remove', guard(async () => {
+    const result = await oldTasks.remove();
+    oldSeen = { at: 0, ids: [] };
+    // The gateways of the app take over: every friend meant to run with the PC starts now (one that runs is left alone).
+    for (const f of (await agent()).friends.listFriends()) if (f.autostart) gateways.start(f.id);
+    return result;
+  }));
+
   ipcMain.handle('ai:try', guard(async (arg) => {
     const text = await (await agent()).friends.tryFriend(idOf(arg), 'こんにちは');
     return { text: String(text).slice(0, 2000) };
@@ -152,7 +220,7 @@ function setupAi({ app, BrowserWindow, dialog, ipcMain, session, shell, gateways
       seen && seen.confirm !== undefined
         ? seen.confirm
         : (
-            await dialog.showMessageBox(win, {
+            await dialog.showMessageBox(parent(), {
               type: 'warning',
               buttons: [ja ? '外す' : 'Remove', ja ? 'やめる' : 'Cancel'],
               defaultId: 1,
@@ -170,46 +238,16 @@ function setupAi({ app, BrowserWindow, dialog, ipcMain, session, shell, gateways
     return { removed: true };
   }));
 
-  /** Opens the screen (once: a second call brings the first to the front). */
-  function open() {
-    if (win) {
-      if (win.isMinimized()) win.restore();
-      win.show();
-      win.focus();
-      return win;
-    }
-    // Its own session: no cookies of the web app, and nothing but files of this app can load.
-    const ses = session.fromPartition('tegami-ai-screen');
-    ses.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !details.url.startsWith('file://') && !details.url.startsWith('devtools://') }));
-    win = new BrowserWindow({
-      width: 780,
-      height: 760,
-      minWidth: 520,
-      minHeight: 480,
-      title: JA(app) ? 'AIの友だち' : 'AI friends',
-      icon: path.join(__dirname, 'build', 'icon.png'),
-      backgroundColor: '#f5fbf4',
-      autoHideMenuBar: true,
-      webPreferences: {
-        session: ses,
-        preload: path.join(__dirname, 'ai-preload.js'),
-        contextIsolation: true,
-        sandbox: true,
-        nodeIntegration: false,
-        spellcheck: false,
-      },
-    });
-    win.removeMenu();
-    const wc = win.webContents;
-    wc.setWindowOpenHandler(() => ({ action: 'deny' }));
-    wc.on('will-navigate', (e) => e.preventDefault());
-    wc.on('will-attach-webview', (e) => e.preventDefault());
-    win.on('closed', () => (win = null));
-    win.loadFile(path.join(__dirname, 'ai', 'index.html'));
-    return win;
+  /** For the rail: how many AI friends run, and whether one is in trouble or signed out. */
+  async function railInfo() {
+    const list = await rows();
+    return { running: list.filter((f) => f.status === 'running').length, trouble: list.some((f) => f.status === 'trouble' || f.login === 'out') };
   }
 
-  return { open, window: () => win };
+  // Every handler is registered: the screen may load now.
+  view.webContents.loadFile(path.join(__dirname, 'ai', 'index.html'));
+
+  return { railInfo };
 }
 
-module.exports = { setupAi };
+module.exports = { setupAi, makeAiView };
