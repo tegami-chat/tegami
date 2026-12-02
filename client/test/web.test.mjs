@@ -664,6 +664,28 @@ async function main() {
       await u.context.close();
     });
 
+    await test('Delete account: the passkey is reported unknown to the password manager once, after the relay deleted the account', async () => {
+      const u = await newUser(browser);
+      await u.context.addInitScript(() => {
+        window.__unknown = [];
+        PublicKeyCredential.signalUnknownCredential = (o) => (window.__unknown.push(o), Promise.resolve());
+      });
+      await u.page.reload();
+      await button(u.page, 'アカウントを作成').click();
+      await waitOpen(u.page);
+      const vault = JSON.parse((await storage(u.page))['tegami.vault']);
+      assert(vault.credentialId, 'setup: the vault keeps no credential id');
+      await gotoOpen(u.page, '/settings/account', 'この端末のアカウント');
+      await button(u.page, 'アカウントを削除').click();
+      await u.page.getByTestId('dialog').getByRole('button', { name: '削除', exact: true }).click();
+      await button(u.page, 'アカウントを作成').waitFor({ timeout: 15000 });
+      const calls = await u.page.evaluate(() => window.__unknown);
+      assert(calls.length === 1, `signalUnknownCredential calls: ${JSON.stringify(calls)}`);
+      assert(calls[0].credentialId === vault.credentialId, `credential id ${calls[0].credentialId} vs ${vault.credentialId}`);
+      assert(calls[0].rpId === 'localhost', `rpId ${calls[0].rpId}`);
+      await u.context.close();
+    });
+
     await test('Passkey name: a date-time name at create, the user handle kept in the vault, renamed through the Signal API when my name is set', async () => {
       const u = await newUser(browser);
       await u.context.addInitScript(() => {
@@ -2078,6 +2100,12 @@ async function main() {
     await test('Logout and login: with the same passkey the account comes back (name, friend) and no new passkey is made', async () => {
       await fetch(`http://localhost:${RELAY_PORT}/_backups`, { method: 'DELETE' });
       const u = await newUser(browser);
+      // Logging out keeps the passkey: the password manager is not told it is gone.
+      await u.context.addInitScript(() => {
+        window.__unknown = [];
+        PublicKeyCredential.signalUnknownCredential = (o) => (window.__unknown.push(o), Promise.resolve());
+      });
+      await u.page.reload();
       await button(u.page, 'アカウントを作成').click();
       await waitOpen(u.page);
       const friend = await person(browser, 'ともだち');
@@ -2107,6 +2135,7 @@ async function main() {
       await u.page.getByTestId('dialog').getByRole('button', { name: 'ログアウト', exact: true }).click();
       await button(u.page, 'アカウントを作成').waitFor({ timeout: 10000 });
       assert((await sealedNames(u.page)).length === 0, 'encrypted records left after logout');
+      assert((await u.page.evaluate(() => window.__unknown.length)) === 0, 'logout told the password manager the passkey is gone');
 
       await button(u.page, 'ログイン').click();
       await waitOpen(u.page);

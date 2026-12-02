@@ -89,3 +89,6 @@ export async function unlockVaultWithHandle(_vault: Vault): Promise<{ secret: Ui
 
 /** Nothing to rename until the app has passkeys. */
 export async function renamePasskey(_userId: string | undefined, _name: string): Promise<void> {}
+
+/** The iPhone app has no browser password manager to tell. */
+export async function forgetPasskey(_credentialId: string | undefined): Promise<void> {}

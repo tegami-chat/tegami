@@ -125,7 +125,7 @@ import {
   takeRestoredKeys,
 } from './recovery';
 import { backupIsMine, restoreWithPasskey, slotFor, wrapCode } from './passkey-login';
-import { type Ceremony, PasskeyUnsupportedError, createPasskey, evaluateBoth, passkeysAvailable, renamePasskey, seal, unlockVaultWithHandle, type Vault } from './vault';
+import { type Ceremony, PasskeyUnsupportedError, createPasskey, evaluateBoth, forgetPasskey, passkeysAvailable, renamePasskey, seal, unlockVaultWithHandle, type Vault } from './vault';
 import { canVerifyOwner, verifyOwner } from './export-auth';
 import { exportEncryptedKey as sealKey } from './key-export';
 import { TURNSTILE_SITEKEY, askRelay, forgetInviteCode, keptInviteCode, type Registration } from './register';
@@ -3479,7 +3479,11 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     const res = await signedFetch('DELETE', '/account', JSON.stringify({ delete: 'account' }), secret);
     const out = res.ok ? ((await res.json().catch(() => ({}))) as { deleted?: boolean }) : {};
     if (!out.deleted) throw new Error(`relay said ${res.status}`);
+    // The passkey that opens this account (none when a device key guards it): read before the device forgets the vault.
+    const passkey = load<Vault | null>(k('vault'), null)?.credentialId;
     await removeFromDevice();
+    // Only here, not in "remove from this device": that passkey may still open the same account on another device.
+    await forgetPasskey(passkey);
   }, [secret, turnOffRecovery, removeFromDevice]);
 
   const value: TegamiState = {

@@ -200,3 +200,19 @@ export async function renamePasskey(userId: string | undefined, name: string): P
     // The browser or the password manager did not take it: the passkey keeps the name it has.
   }
 }
+
+/**
+ * Tells the password manager (WebAuthn Signal API) that this passkey no longer belongs to an account, so it stops
+ * offering it. Does nothing without the function or the credential id; a failure is ignored.
+ */
+export async function forgetPasskey(credentialId: string | undefined): Promise<void> {
+  if (!credentialId || typeof PublicKeyCredential === 'undefined') return;
+  const signal = (PublicKeyCredential as unknown as { signalUnknownCredential?: (o: object) => Promise<void> }).signalUnknownCredential;
+  if (typeof signal !== 'function') return;
+  try {
+    // The same rp id as when the passkey was made (no rp.id was given, so the page's host name).
+    await signal.call(PublicKeyCredential, { rpId: location.hostname, credentialId });
+  } catch {
+    // The browser or the password manager did not take it: the passkey stays in the list.
+  }
+}
