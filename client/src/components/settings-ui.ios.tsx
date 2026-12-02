@@ -57,7 +57,9 @@ export function CustomRow({ children }: { children: ReactElement }) {
 }
 
 function RowLabel({ label, symbol }: { label: string; symbol?: LinkRowProps['symbol'] }) {
-  return symbol ? <Label title={label} systemImage={symbol} /> : <Text>{label}</Text>;
+  // The icon takes the app's green on every row (a row inside a button would otherwise draw it in the system blue).
+  const c = usePalette();
+  return symbol ? <Label title={label} systemImage={symbol} modifiers={[tint(c.accent)]} /> : <Text>{label}</Text>;
 }
 
 /** A row that opens another screen: its name, what it is set to now, and the system's chevron. */

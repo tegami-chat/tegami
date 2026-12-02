@@ -55,8 +55,8 @@ export default function AiScreen() {
         <LinkRow label="AIがしたことの記録" onPress={() => go('/ai/log')} />
       </SettingsSection>
 
-      {/* Hidden only when there is no AI of mine and nothing is allowed: then there is nothing to stop. */}
-      {(mine.length > 0 || level !== 'none') && (
+      {/* Hidden only when there is no AI of mine (not even the phone AI's key) and nothing is allowed: then there is nothing to stop. */}
+      {(mine.length > 0 || phoneKey || level !== 'none') && (
         <SettingsSection>
           <ActionRow label="すべてのAIを停止" danger onPress={() => void stopAi()} />
         </SettingsSection>
