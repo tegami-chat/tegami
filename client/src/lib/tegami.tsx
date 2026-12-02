@@ -13,7 +13,7 @@ import { pairWrap } from './ai-pair';
 import { AI_ALIVE_ASK_KIND, AI_ALIVE_KIND, ALIVE_ASK_TTL, asked as aliveAsked, askFailed as aliveAskFailed, mayAsk as aliveMayAsk, takeAlive, takeMessageFrom, takeStop } from './ai-alive';
 import { rumorIdMatches } from './rumor-id';
 import { OWNER_CARD_KIND, OWNER_CARD_RENEW, aiSelfOf, ownerCardTemplate, ownerOfMessage, type AiSelf, type OwnerMark } from './ai-owner';
-import { aiReadable, chatKeepsFromAi, chatNoAi, chatReadChoice, keptFromAi, myNoAi, nothingToRead, profileNoAi, saveMyNoAi, withNoAi, type NothingToRead } from './ai-optout';
+import { aiReadable, allowedForAi, chatKeepsFromAi, chatNoAi, chatReadChoice, keptFromAi, myNoAi, nothingToRead, profileNoAi, saveMyNoAi, withNoAi, withReadOk, type NothingToRead } from './ai-optout';
 import {
   aiStageAllows,
   aiWidened,
@@ -162,6 +162,8 @@ export type Message = {
   ai?: { pubkey: string; model?: string; name?: string };
   /** Never given to an AI: marked「AIに読ませない」or meant not to stay (lib/ai-optout.ts). */
   noai?: true;
+  /** The sender set this chat to 「読ませる」: given to an AI even when their profile card says noai. */
+  aiok?: true;
 };
 
 /** done: we talked. missed: they called, I did not answer. unanswered: I called, no answer. */
@@ -1211,6 +1213,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
             ...(replyTo ? { replyTo } : {}),
             ...(writtenByAi ? { ai: writtenByAi } : {}),
             ...(keptFromAi(rumor.tags) ? { noai: true as const } : {}),
+            ...(allowedForAi(rumor.tags) ? { aiok: true as const } : {}),
           };
           if (rumor.pubkey !== me) m.got = Date.now();
           // My other device already sent what my AI asked: the same waiting message here goes.
@@ -1901,7 +1904,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       // Never in a chat with only my AI friends: those messages are written for the AI.
       const toAiOnly = members.every((m) => contactsRef.current.some((c) => c.pubkey === m && c.model));
       const noai = !toAiOnly && (chatKeepsFromAi(peer, myNoAiRef.current) || extra.some((t) => t[0] === 'noai'));
-      tags.push(...(noai ? withNoAi(extra) : extra.filter((t) => t[0] !== 'noai')));
+      const allow = !noai && !toAiOnly && chatReadChoice(peer) === 'allow';
+      tags.push(...(noai ? withNoAi(extra) : allow ? withReadOk(extra.filter((t) => t[0] !== 'noai')) : extra.filter((t) => t[0] !== 'noai')));
       const rumor = nip59.createRumor({ kind, content, tags, created_at: at }, secret);
       if (noai) noAiSent.current.add(rumor.id);
       // AIs every member of this chat has said yes to get a copy too (not in the p tags),
@@ -2206,7 +2210,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         // Offline or the file server refused: keep the file here and upload it later.
       }
       if (file) {
-        const { rumor, wraps } = build(peer, 15, file.url, [...fileTags(file), ...reply, ...(noaiNow ? [['noai']] : [])], at);
+        const { rumor, wraps } = build(peer, 15, file.url, [...fileTags(file), ...reply, ...(noaiNow ? [['noai']] : allowNow ? [['readok']] : [])], at);
         await keepSent(rumor.id, bytes, type);
         saveBox([...outbox.current, { id: rumor.id, peer, at, wraps, done: [] }]);
         addMessage({ id: rumor.id, from: me, peer, text: '', at, file, pending: 'sending', ...(replyTo ? { replyTo } : {}) });

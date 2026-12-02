@@ -62,13 +62,24 @@ test('"all AI" on lets a non-friend action through', () => {
   assert.equal(check({ action: 'contacts' }), null);
 });
 
-test('a friend that sets nothing follows the layers above; one that turns it off stops it', () => {
+test('friend actions also need the friend picked: a friend that sets nothing stays off, whatever the layers above say', () => {
   setAiSwitch({ layer: 'all' }, 'read', true);
+  assert.equal(check({ action: 'read', friend: TEST_B }), 'friend');
+  setAiSwitch({ layer: 'friend', id: TEST_B }, 'read', true);
   assert.equal(check({ action: 'read', friend: TEST_B }), null);
   setAiSwitch({ layer: 'friend', id: TEST_B }, 'read', false);
   assert.equal(check({ action: 'read', friend: TEST_B }), 'friend');
   setAiSwitch({ layer: 'friend', id: TEST_B }, 'read', true);
-  assert.equal(check({ action: 'read', friend: TEST_B }), null);
+});
+
+test('the steps: a friend with no switch shows as nothing, even when the account allows more', () => {
+  const p = (all, friends = {}) => P.cleanAiPermissions({ all, friends });
+  assert.equal(P.effectiveLevel(p({ read: true, contacts: true, draft: true }), { layer: 'friend', id: TEST_B }), 'none');
+  assert.equal(P.setLevel(p({ read: true }), { layer: 'friend', id: TEST_B }), undefined);
+  const picked = p({ read: true, contacts: true, draft: true }, { [TEST_B]: { contacts: true, read: true, draft: true, send: false } });
+  assert.equal(P.effectiveLevel(picked, { layer: 'friend', id: TEST_B }), 'draft');
+  const wide = p({ read: true, contacts: true }, { [TEST_B]: { contacts: true, read: true, draft: true } });
+  assert.equal(P.effectiveLevel(wide, { layer: 'friend', id: TEST_B }), 'read', 'a friend never goes past the account');
 });
 
 test('strangers are never reachable, whatever the switches', () => {
@@ -97,7 +108,7 @@ test('a draft needs both "read" and "draft" allowed, and never for a stranger', 
   setAiSwitch({ layer: 'all' }, 'draft', false);
   assert.equal(D.mayDraft(getAiPermissions(), ai, TEST_B, isFriend), false);
   setAiSwitch({ layer: 'all' }, 'draft', true);
-  assert.equal(D.mayDraft(getAiPermissions(), ai, TEST_B, isFriend), true); // the friend follows
+  assert.equal(D.mayDraft(getAiPermissions(), ai, TEST_B, isFriend), false); // friend layer still off
   setAiSwitch({ layer: 'friend', id: TEST_B }, 'draft', true);
   assert.equal(D.mayDraft(getAiPermissions(), ai, TEST_B, isFriend), true);
   setAiSwitch({ layer: 'friend', id: STRANGER }, 'draft', true);
@@ -311,12 +322,12 @@ test('widened: what my other device let AIs do more is noticed; narrowing is not
   assert.equal(w({ all: { read: true, send: true }, ais: { [AI]: { read: false } }, friends: { [TEST_B]: { read: { until: NOW + 60 } } } }), true, 'ask to on');
   assert.equal(w({ all: { read: true, send: 'ask', draft: true }, ais: { [AI]: { read: false } }, friends: { [TEST_B]: { read: { until: NOW + 60 } } } }), true, 'a new switch');
   assert.equal(w({ all: { read: true, send: 'ask' }, ais: {}, friends: { [TEST_B]: { read: { until: NOW + 60 } } } }), true, "an AI's off now follows");
+  assert.equal(w({ all: { read: true, send: 'ask' }, ais: { [AI]: { read: false } }, friends: {} }), false, 'a friend taken away is narrower, not wider');
   assert.equal(w({ all: { read: true, send: 'ask' }, ais: { [AI]: { read: false } }, friends: { [TEST_B]: { read: { until: NOW + 3600 } } } }), true, 'longer');
   assert.equal(w({ all: { read: true, send: 'ask' }, ais: { [AI]: { read: false } }, friends: { [TEST_B]: { read: true } } }), true, 'for good');
   assert.equal(w({ all: { read: true, send: 'ask' }, ais: { [AI]: { read: false } }, friends: { [TEST_B]: { read: { until: NOW + 60 } } }, peerAis: { [`${AI}>${PEER}`]: { until: NOW + 99 } } }), true, 'another AI');
   assert.equal(w({ all: { read: true, send: 'ask' }, ais: { [AI]: { read: false } }, friends: { [TEST_B]: { read: { until: NOW + 60 } } }, limits: { day: 500 } }), true, 'a higher limit');
   assert.equal(w({ all: { read: false }, ais: { [AI]: { read: false } }, friends: { [TEST_B]: { read: { until: NOW + 60 } } } }), false, 'narrower')
-  assert.equal(w({ all: { read: true, send: 'ask' }, ais: { [AI]: { read: false } }, friends: {} }), true, "a friend's own limit now follows");
   assert.equal(w({ all: { read: true, send: 'ask' }, ais: { [AI]: { read: false } }, friends: { [TEST_B]: { read: { until: NOW + 60 } } }, limits: { day: 10 } }), false, 'a lower limit');
 });
 

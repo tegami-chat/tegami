@@ -69,4 +69,18 @@ test('a profile card from before says nothing about noai', () => {
   assert.equal(O.profileNoAi({ avatar: null, noai: false }), false);
 });
 
+test('a message from a chat set to 「読ませる」 is readable although the sender refuses on the profile card', () => {
+  assert.equal(O.allowedForAi([['p', ME], ['readok']]), true);
+  assert.equal(O.allowedForAi([['p', ME]]), false);
+  assert.equal(O.allowedForAi([['readok'], ['noai']]), false, 'noai wins over the allow mark');
+  assert.equal(O.allowedForAi([['readok'], ['expiration', '1']]), false, 'a message that does not stay wins over it too');
+  assert.deepEqual(O.withReadOk([['p', F]]), [['p', F], ['readok']]);
+  assert.deepEqual(O.withReadOk([['readok']]), [['readok']]);
+  const people = [{ pubkey: F, noai: true }];
+  const list = [msg(F, 'だめ'), msg(F, 'いいよ', { aiok: true }), msg(F, '印と禁止', { aiok: true, noai: true })];
+  assert.deepEqual(O.aiReadable(list, people, ME).map((m) => m.text), ['いいよ']);
+  assert.equal(O.nothingToRead(list, { pubkey: F, noai: true }, ME), null);
+  assert.equal(O.nothingToRead([msg(F, 'だめ')], { pubkey: F, noai: true }, ME), 'optout');
+});
+
 console.log(`${n} passed`);

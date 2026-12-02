@@ -3144,11 +3144,11 @@ async function main() {
       await shot(p, 'settings-top', '設定の一覧。4つのまとまりと、今の状態');
       await p.getByRole('button', { name: 'AI', exact: true }).last().click();
       await waitText(p, 'すべてのAIの設定');
-      for (const word of ['自分のAI', 'クロード', 'スマホのAI', 'AIを追加', 'AIができること', 'AIが書いたメッセージにAIマークを付ける', '個別に設定したAIとトーク', 'AIがしたことの記録'])
+      for (const word of ['自分のAI', 'クロード', 'スマホのAI', 'AIを追加', 'AIができること', 'AIマークを付ける', '個別に設定したAIとトーク', 'AIがしたことの記録'])
         await waitText(p, word);
       for (const gone of ['AIモデル', 'AIの使用', 'AI友だち', '読むことと下書きだけにする'])
         assert(!(await text(p)).includes(gone), `${gone} is still on the AI screen`);
-      assert((await button(p, 'すべてのAIを停止').count()) === 0, 'stop shows while everything is off');
+      assert((await button(p, 'すべてのAIを停止').count()) === 1, 'the stop row is missing while my AI exists');
       await shot(p, 'settings-ai', 'AIの画面。自分のAI、すべてのAIの設定');
 
       // The step: four to pick, none of the stages the app has not opened yet.
@@ -3195,14 +3195,17 @@ async function main() {
       await p.getByText('テストB').first().click();
       await button(p, 'メニュー').click();
       await waitText(p, '送ったメッセージを相手のAIに読ませる');
-      await waitText(p, 'すべてのAIと同じ（下書きまで）');
       await shot(p, 'chat-info-ai', 'トークの情報。AIの見出しと3行');
+      assert(/AIができること\s*させない/.test(await text(p)), 'a chat does not start at させない');
       await button(p, 'AIができること').click();
-      await radio('何もさせない').click();
+      assert((await radio('させない（はじめの値）').getAttribute('aria-checked')) === 'true', 'a chat does not start at させない');
+      assert((await radio('すべてのAIと同じ（下書きまで）').count()) === 0, 'a chat offers 「同じ」 for what AI may do');
+      assert((await radio('何もさせない').count()) === 0 && (await radio('自分が確認して送るまで').count()) === 0, 'a chat offers a step the account does not allow');
+      await radio('返事の下書きまで').click();
       now = await perms();
-      assert(now.friends[b.hex].read === false && now.friends[b.hex].draft === false, 'the chat step was not saved');
-      await radio('すべてのAIと同じ（下書きまで）').click();
-      assert(!(await perms()).friends[b.hex], 'following again left the chat switches');
+      assert(isOn(now.friends[b.hex].read) && isOn(now.friends[b.hex].draft) && now.friends[b.hex].send === false, 'the chat step was not saved');
+      await radio('させない（はじめの値）').click();
+      assert(!(await perms()).friends[b.hex], 'going back to させない left the chat switches');
 
       // Nothing about models is kept any more.
       assert(!('models' in (await perms())), 'the saved settings have a model layer');
@@ -3255,13 +3258,14 @@ async function main() {
       assert((await perms()).all.send === true, 'sending was not turned on');
 
       // Stages the app has not opened (sending without asking, talking to other AIs) have no screen: set them as a test build does.
-      await p.evaluate(() => {
+      await p.evaluate((friend) => {
         const v = JSON.parse(__tegamiStore.getItem('tegami.ai.permissions'));
         v.all.autosend = true;
         v.all.otherAi = true;
+        v.friends = { ...v.friends, [friend]: { contacts: true, read: true, draft: true, send: true, autosend: true } };
         __tegamiStore.setItem('tegami.ai.permissions', JSON.stringify(v));
         return __tegamiStore.flush();
-      });
+      }, b.hex);
       await p.reload();
       await waitText(p, 'AIができること');
 
@@ -3356,15 +3360,15 @@ async function main() {
       const radio = (page, name) => page.getByRole('radio', { name, exact: true });
       const aiHex = await p.evaluate(() => JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').find((c) => c.model)?.pubkey);
 
-      // All AI may read; テストB may not; the AI itself may read.
+      // All AI may read; テストB is picked for reading; the AI itself may read.
       await p.goto(ORIGIN + '/ai/level?layer=all');
       await radio(p, '会話を読むまで').click();
       await p.goto(ORIGIN + `/ai/level?layer=friend&id=${b.hex}`);
-      await radio(p, '何もさせない').click();
+      await radio(p, '会話を読むまで').click();
       await p.goto(ORIGIN + `/ai/level?layer=ai&id=${aiHex}`);
       await radio(p, '会話を読むまで').click();
       const want = await perms(p);
-      assert(want.all.read === true && want.friends[b.hex].read === false && want.ais[aiHex].read === true, `settings were not saved: ${JSON.stringify(want)}`);
+      assert(want.all.read === true && want.friends[b.hex].read === true && want.ais[aiHex].read === true, `settings were not saved: ${JSON.stringify(want)}`);
       // A decision log on this device: it must not move.
       await p.evaluate(() => {
         __tegamiStore.setItem('tegami.ai.log', JSON.stringify([{ at: 1, ai: 'x', action: 'read', allowed: false, stoppedBy: 'all' }]));
@@ -3473,18 +3477,16 @@ async function main() {
         assert((await button(p, ASK).count()) === 0, 'the ask button shows while the switches are off');
         await plusShut();
 
-        // "All AI" on for drafting, but this friend set to 何もさせない: still nothing.
+        // "All AI" on for drafting, but this friend is not picked (させない, the first value): still nothing.
         const radio = (name) => p.getByRole('radio', { name, exact: true });
         await p.goto(ORIGIN + '/ai/level?layer=all');
         await radio('返事の下書きまで').click();
-        await p.goto(ORIGIN + `/ai/level?layer=friend&id=${b.hex}`);
-        await radio('何もさせない').click();
         await p.goto(ORIGIN + `/chat/${b.hex}`);
         await openPlus();
-        assert((await button(p, ASK).count()) === 0, 'the ask button shows while the friend is set to nothing');
+        assert((await button(p, ASK).count()) === 0, 'the ask button shows while the friend is not picked');
         await plusShut();
         await p.goto(ORIGIN + `/ai/level?layer=friend&id=${b.hex}`);
-        await radio('すべてのAIと同じ（下書きまで）').click();
+        await radio('返事の下書きまで').click();
 
         // Allowed: the first ask tells once that the chat leaves Tegami's encryption.
         await p.goto(ORIGIN + `/chat/${b.hex}`);
@@ -6133,7 +6135,7 @@ async function main() {
 
       // All off: the window says so, the friend sees no mark, and I still do.
       await p.goto(ORIGIN + '/ai');
-      await p.getByRole('switch', { name: 'AIが書いたメッセージにAIマークを付ける' }).click();
+      await p.getByRole('switch', { name: 'AIマークを付ける' }).click();
       await shot(p, 'ai-mark-all-off', '「AIマーク」を非表示にした画面');
       await ask({ to: b.hex, toName: 'テストB', text: '午後なら空いています。', reason: 'CHECK' });
       await hold.waitFor({ timeout: 15000 });

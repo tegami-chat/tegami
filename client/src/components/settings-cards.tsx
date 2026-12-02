@@ -47,7 +47,8 @@ const CARD_ROW = Symbol.for('tegami.settings-row');
 function isCardRow(child: ReactNode): child is ReactElement {
   return isValidElement(child) && !!(child.type as unknown as Record<symbol, boolean>)[CARD_ROW];
 }
-function cardRow<P extends object>(component: ComponentType<P>) {
+/** Marks a screen's own row component as a row of the card (a row that reads its own state must be marked). */
+export function cardRow<P extends object>(component: ComponentType<P>) {
   (component as unknown as Record<symbol, boolean>)[CARD_ROW] = true;
   return component;
 }

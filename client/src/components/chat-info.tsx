@@ -401,7 +401,7 @@ export function ChatInfo({ peer, onClose, panel = false }: { peer: string | unde
                     label="AIができること"
                     value={(() => {
                       const own = setLevel(aiPerm, { layer: 'friend', id: peer });
-                      return own === undefined ? `すべてのAIと同じ（${AI_LEVEL_SHORT[effectiveLevel(aiPerm, { layer: 'all' })]}）` : AI_LEVEL_SHORT[effectiveLevel(aiPerm, { layer: 'friend', id: peer })];
+                      return own === undefined ? 'させない' : AI_LEVEL_SHORT[effectiveLevel(aiPerm, { layer: 'friend', id: peer })];
                     })()}
                     onPress={() => router.push({ pathname: '/ai/level', params: { layer: 'friend', id: peer } } as unknown as Href)}
                     styles={s}

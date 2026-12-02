@@ -1,7 +1,7 @@
 import { router, type Href } from 'expo-router';
 import { useEffect } from 'react';
 
-import { ActionRow, LinkRow, SettingsPage, SettingsSection, SwitchRow } from '@/components/settings-ui';
+import { ActionRow, LinkRow, SettingsPage, SettingsSection, SwitchRow, cardRow } from '@/components/settings-ui';
 import { customTotal } from '@/lib/ai-custom';
 import { setAiMarkAll, useAiMark } from '@/lib/ai-mark';
 import { AI_LEVEL_SHORT, effectiveLevel, useAiPermissions } from '@/lib/ai-permissions';
@@ -13,7 +13,7 @@ import { displayName, isMyAi, useTegami } from '@/lib/tegami';
 const go = (path: string) => router.push(path as Href);
 
 /** One of my AIs: its name, and whether it is running now. */
-function AiRow({ pubkey, name }: { pubkey: string; name: string }) {
+const AiRow = cardRow(function AiRow({ pubkey, name }: { pubkey: string; name: string }) {
   const state = useAiAlive(pubkey);
   return (
     <LinkRow
@@ -24,7 +24,7 @@ function AiRow({ pubkey, name }: { pubkey: string; name: string }) {
       onPress={() => router.push({ pathname: '/ai/mine/[id]', params: { id: pubkey } } as unknown as Href)}
     />
   );
-}
+});
 
 /** AI: my own AIs, what all of them may do, and the way to stop them all. */
 export default function AiScreen() {
@@ -50,12 +50,13 @@ export default function AiScreen() {
 
       <SettingsSection title="すべてのAIの設定">
         <LinkRow label="AIができること" value={AI_LEVEL_SHORT[level]} testID="ai-level-row" onPress={() => go('/ai/level?layer=all')} />
-        <SwitchRow label="AIが書いたメッセージにAIマークを付ける" value={m.all} onChange={setAiMarkAll} />
+        <SwitchRow label="AIマークを付ける" value={m.all} onChange={setAiMarkAll} />
         <LinkRow label="個別に設定したAIとトーク" value={`${custom}件`} onPress={() => go('/ai/custom')} />
         <LinkRow label="AIがしたことの記録" onPress={() => go('/ai/log')} />
       </SettingsSection>
 
-      {level !== 'none' && (
+      {/* Hidden only when there is no AI of mine and nothing is allowed: then there is nothing to stop. */}
+      {(mine.length > 0 || level !== 'none') && (
         <SettingsSection>
           <ActionRow label="すべてのAIを停止" danger onPress={() => void stopAi()} />
         </SettingsSection>

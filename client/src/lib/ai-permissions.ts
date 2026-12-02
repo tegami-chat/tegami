@@ -7,7 +7,7 @@
 // Settings are layered, and every layer must allow an action:
 //   all AI   - one switch per action for every AI friend (shown as the whole account). Off by default.
 //   AI       - per AI friend. Follows the layer above unless set.
-//   friend   - per friend whose chats are touched. Follows the layers above unless set.
+//   friend   - per friend whose chats are touched. Off until the user picks the friend (it does not follow the layers above).
 // (A per-model layer existed until 2026-12-02; stored values for it are no longer read.)
 // A lower layer can only narrow what an upper layer allows, never widen it.
 //
@@ -281,7 +281,7 @@ export function aiWidened(prev: AiPermissions, next: AiPermissions, at = now()):
   for (const act of AI_ACTIONS) if (more(prev.all[act], next.all[act], false)) return true;
   for (const field of ['ais', 'friends'] as const) {
     const ids = new Set([...Object.keys(prev[field]), ...Object.keys(next[field])]);
-    for (const id of ids) for (const act of AI_ACTIONS) if (more(prev[field][id]?.[act], next[field][id]?.[act], true)) return true;
+    for (const id of ids) for (const act of AI_ACTIONS) if (more(prev[field][id]?.[act], next[field][id]?.[act], field !== 'friends')) return true;
   }
   for (const [id, g] of Object.entries(next.peerAis)) if (g.until > at && g.until > (prev.peerAis[id]?.until ?? 0)) return true;
   const a = aiLimits(prev);
@@ -354,10 +354,10 @@ export function rawValue(p: AiPermissions, scope: Scope, action: AiAction): Swit
   return p[tableOf(scope.layer)][scope.id]?.[action];
 }
 
-/** The switch as shown on screen: the AI and friend layers follow the layer above unless set. */
+/** The switch as shown on screen: the AI layer follows the layer above unless set; a friend is off until picked. */
 export function switchValue(p: AiPermissions, scope: Scope, action: AiAction, at = now()): boolean {
   const v = rawValue(p, scope, action);
-  if (scope.layer === 'ai' || scope.layer === 'friend') return v === undefined || level(v, at) > 0;
+  if (scope.layer === 'ai') return v === undefined || level(v, at) > 0;
   return level(v, at) > 0;
 }
 
@@ -405,7 +405,8 @@ export function effectiveLevel(p: AiPermissions, scope: Scope, at = now()): AiLe
   const all = setLevel(p, { layer: 'all' }, at) as AiLevel;
   if (scope.layer === 'all') return all;
   const own = setLevel(p, scope, at);
-  return own === undefined ? all : AI_LEVELS[Math.min(AI_LEVELS.indexOf(all), AI_LEVELS.indexOf(own))];
+  if (own === undefined) return scope.layer === 'friend' ? 'none' : all;
+  return AI_LEVELS[Math.min(AI_LEVELS.indexOf(all), AI_LEVELS.indexOf(own))];
 }
 
 /** How long the widest switch that is on stays on: the term shown under the steps. */
@@ -507,9 +508,10 @@ export function decideAi(p: AiPermissions, r: AiRequest, isFriend: (pubkey: stri
   if (byAi) return byAi;
   if (FRIEND_ACTIONS.includes(a)) {
     if (!r.friend || !isFriend(r.friend)) return { verdict: 'deny', by: 'stranger' };
-    // A friend that sets nothing follows the layers above (since 2026-12-02; before it was off until picked).
-    const byFriend = narrow(p.friends[r.friend]?.[a], 'friend');
-    if (byFriend) return byFriend;
+    // A friend is off until the user picks it: it never follows the layers above.
+    const f = p.friends[r.friend]?.[a];
+    if (level(f, at) === 0) return { verdict: 'deny', by: ranOut(f, at) ? 'expired' : 'friend' };
+    lv = Math.min(lv, level(f, at)) as 0 | 1 | 2;
   }
   if (a === 'otherAi') {
     if (!r.peer?.pubkey || !/^[0-9a-f]{64}$/.test(r.peer.pubkey)) return { verdict: 'deny', by: 'stranger' };

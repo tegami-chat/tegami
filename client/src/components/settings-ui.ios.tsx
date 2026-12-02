@@ -12,6 +12,8 @@ import { setMode, useMode, usePalette, type Mode } from '@/constants/theme';
 import { tapSelect } from '@/lib/haptics';
 
 export { settingsStyles };
+/** The SwiftUI list draws every child as a row, so a row component needs no mark. */
+export const cardRow = <C,>(component: C): C => component;
 
 const secondary = foregroundStyle({ type: 'hierarchical', style: 'secondary' });
 const tertiary = foregroundStyle({ type: 'hierarchical', style: 'tertiary' });

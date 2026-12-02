@@ -31,12 +31,30 @@ export function keptFromAi(tags: string[][]): boolean {
   return tags.some((t) => (STAY_AWAY_TAGS as readonly string[]).includes(t[0]));
 }
 
+/**
+ * The tag inside a rumor: "this message may be given to an AI". A chat that I set to 「読ませる」 puts it on
+ * each message I send there. The receiving app lets it win over the noai of my profile card, so one chat
+ * can allow what the whole account refuses. An app that does not know the tag ignores it and keeps
+ * refusing, which is the safe side. It never wins over the ["noai"] tag or a "does not stay" tag.
+ */
+export const READ_OK_TAG = ['readok'] as const;
+
+/** Whether a rumor's tags say the message may be given to an AI (and nothing keeps it away). */
+export function allowedForAi(tags: string[][]): boolean {
+  return tags.some((t) => t[0] === READ_OK_TAG[0]) && !keptFromAi(tags);
+}
+
+/** Adds the readok tag to tags, once. */
+export function withReadOk(tags: string[][]): string[][] {
+  return tags.some((t) => t[0] === READ_OK_TAG[0]) ? tags : [...tags, [...READ_OK_TAG]];
+}
+
 /** Adds the noai tag to tags, once. */
 export function withNoAi(tags: string[][]): string[][] {
   return tags.some((t) => t[0] === 'noai') ? tags : [...tags, [...NOAI_TAG]];
 }
 
-type Readable = { from: string; text: string; noai?: true; file?: unknown; call?: unknown; notice?: true };
+type Readable = { from: string; text: string; noai?: true; aiok?: true; file?: unknown; call?: unknown; notice?: true };
 type Person = { pubkey: string; noai?: true };
 
 /** Why nothing from a chat can be handed to an AI. */
@@ -48,7 +66,7 @@ export type NothingToRead = 'optout' | 'marked' | 'empty';
  */
 export function aiReadable<T extends Readable>(list: T[], people: Person[], me: string): T[] {
   const refused = new Set(people.filter((p) => p.noai).map((p) => p.pubkey));
-  return list.filter((m) => !m.noai && (m.from === me || !refused.has(m.from)));
+  return list.filter((m) => !m.noai && (m.from === me || m.aiok || !refused.has(m.from)));
 }
 
 /**
@@ -60,7 +78,8 @@ export function nothingToRead(list: Readable[], friend: Person | undefined, me: 
   if (!friend) return 'empty';
   const theirs = list.filter((m) => m.from === friend.pubkey && m.text && !m.file && !m.call && !m.notice);
   if (!theirs.length) return 'empty';
-  if (friend.noai) return 'optout';
+  // A friend who refuses on the profile card still has messages from the chats they set to 「読ませる」.
+  if (friend.noai && !theirs.some((m) => m.aiok && !m.noai)) return 'optout';
   if (theirs.every((m) => m.noai)) return 'marked';
   return null;
 }

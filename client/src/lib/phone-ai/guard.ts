@@ -102,7 +102,7 @@ export function recordPhoneAsk(peer: string, d: Date = new Date()) {
 
 // ---------- words of others ----------
 
-type Line = { from: string; text: string; noai?: true; file?: unknown; call?: unknown; notice?: true };
+type Line = { from: string; text: string; noai?: true; aiok?: true; file?: unknown; call?: unknown; notice?: true };
 type Person = { pubkey: string; name?: string; noai?: true };
 
 /** One friend's text as the AI gets it: cleaned, and marked as written by someone else. */
