@@ -758,10 +758,10 @@ async function main() {
       await known.context.close();
       const zero = await make('00000000-0000-0000-0000-000000000000');
       assert((await storage(zero.page))['tegami.vault'].includes('"aaguid":"unknown"'), 'zeros were not kept as unknown');
-      await gotoOpen(zero.page, '/settings/account', 'この端末のアカウント');
-      assert(!(await text(zero.page)).includes('パスキーの保存先'), 'a store is shown for an unknown one');
       await openSettings(zero.page);
       await waitText(zero.page, 'パスキー');
+      await gotoOpen(zero.page, '/settings/account', 'この端末のアカウント');
+      assert(!(await text(zero.page)).includes('パスキーの保存先'), 'a store is shown for an unknown one');
       await zero.context.close();
     });
 
