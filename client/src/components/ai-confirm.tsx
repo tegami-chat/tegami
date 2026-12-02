@@ -42,7 +42,7 @@ export function AiConfirm() {
   const c = usePalette();
   const s = styles(c);
   const ask = useAiAsk();
-  const { contacts } = useTegami();
+  const { contacts, revokePeerAi } = useTegami();
 
   // Time limits run out while the app is open too.
   useEffect(() => {
@@ -55,10 +55,11 @@ export function AiConfirm() {
   useEffect(() => {
     if (process.env.EXPO_PUBLIC_TEGAMI_TEST_HOOKS !== '1') return;
     const isFriend = (pk: string) => contacts.some((x) => x.pubkey === pk);
-    const g = globalThis as { __tegamiAskAi?: unknown; __tegamiGateAi?: unknown };
+    const g = globalThis as { __tegamiAskAi?: unknown; __tegamiGateAi?: unknown; __tegamiRevokePeerAi?: unknown };
     g.__tegamiAskAi = (r: AiRequest) => askAi(r, isFriend);
     g.__tegamiGateAi = (r: AiRequest) => gateAi(r, isFriend);
-  }, [contacts]);
+    g.__tegamiRevokePeerAi = revokePeerAi;
+  }, [contacts, revokePeerAi]);
 
   if (!ask) return null;
   const r = ask.request;

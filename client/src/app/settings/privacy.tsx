@@ -1,33 +1,31 @@
-import { Linking } from 'react-native';
+import { router, type Href } from 'expo-router';
 
-import { ActionRow, PersonRow, SettingsPage, SettingsSection, SwitchRow, TextRow } from '@/components/settings-ui';
-import { AiOptOutSections } from '@/components/ai-optout-settings';
-import { aiFeaturesShown } from '@/lib/features';
-import { personName, useTegami } from '@/lib/tegami';
+import { LinkRow, SettingsPage, SettingsSection, SwitchRow } from '@/components/settings-ui';
+import { chatsWithReadChoice } from '@/lib/ai-optout';
+import { useRefreshOnFocus } from '@/lib/focus-refresh';
+import { useTegami } from '@/lib/tegami';
 
-const STATS_URL = 'https://relay.tegami.chat/stats';
+const go = (path: string) => router.push(path as Href);
 
 export default function PrivacySettings() {
-  const { blocked, contacts, unblock, crashReports, setCrashReportsOn } = useTegami();
+  const { blocked, crashReports, setCrashReportsOn, myNoAi, setMyNoAi } = useTegami();
+  const { tick } = useRefreshOnFocus();
+  const chats = chatsWithReadChoice(tick).length;
   return (
     <SettingsPage>
-      <SettingsSection title="ブロックリスト">
-        {blocked.length === 0 ? (
-          <TextRow>ブロックしている人はいません</TextRow>
-        ) : (
-          blocked.map((pubkey) => <PersonRow key={pubkey} label={personName(pubkey, contacts)} actionLabel="ブロック解除" onAction={() => unblock(pubkey)} />)
-        )}
+      <SettingsSection>
+        <LinkRow label="ブロックした人" value={`${blocked.length}人`} onPress={() => go('/settings/blocked')} />
       </SettingsSection>
 
-      {/* The 「AIに読ませない」 setting lives on the AI page; where that page is hidden it is here. */}
-      {!aiFeaturesShown && <AiOptOutSections />}
-
-      <SettingsSection title="アプリが落ちた時" footer="報告には、エラーの内容だけが入ります。名前や会話は入りません。">
-        <SwitchRow label="Tegamiに報告を送る" value={crashReports} onChange={setCrashReportsOn} />
+      <SettingsSection
+        title="トーク相手のAI"
+        footer="オフにすると、相手が使っている公式のTegamiは、あなたのメッセージを下書きなどでAIに渡しません。改造したアプリには効きません。">
+        <SwitchRow label="送ったメッセージを相手のAIに読ませる" value={!myNoAi} onChange={(on) => void setMyNoAi(!on).catch(() => {})} />
+        <LinkRow label="個別に設定したトーク" value={`${chats}件`} onPress={() => go('/settings/read-chats')} />
       </SettingsSection>
 
-      <SettingsSection title="利用状況の統計">
-        <ActionRow label="送受信の数などを週ごとに見る" onPress={() => void Linking.openURL(STATS_URL)} />
+      <SettingsSection title="不具合の報告" footer="報告には、エラーの内容だけが入ります。名前や会話は入りません。">
+        <SwitchRow label="不具合が起きた時に報告を送る" value={crashReports} onChange={setCrashReportsOn} />
       </SettingsSection>
     </SettingsPage>
   );

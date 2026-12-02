@@ -42,7 +42,7 @@ export function refusalText(r: Refusal): string {
     case 'stopped':
       return 'AIを止めています。設定の「AI」でオンにしてください。';
     case 'noKey':
-      return '設定の「AIのAPIキー」でAPIキーを入れてください。';
+      return '設定の「AI」の「スマホのAI」でAPIキーを入れてください。';
     case 'daily':
       return `この相手には、今日はもう${PHONE_DAILY_MAX}回頼みました。明日またお使いください。`;
     case 'secret':

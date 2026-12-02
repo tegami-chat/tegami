@@ -101,7 +101,10 @@ function Shell() {
         <Stack.Screen name="settings/profile" options={{ title: 'プロフィール' }} />
         <Stack.Screen name="settings/account" options={{ title: 'アカウント' }} />
         <Stack.Screen name="settings/export-key" options={{ title: '秘密鍵を書き出す' }} />
+        <Stack.Screen name="settings/devices" options={{ title: 'ほかの端末で使う' }} />
         <Stack.Screen name="settings/privacy" options={{ title: 'プライバシー' }} />
+        <Stack.Screen name="settings/blocked" options={{ title: 'ブロックした人' }} />
+        <Stack.Screen name="settings/read-chats" options={{ title: '個別に設定したトーク' }} />
         <Stack.Screen name="settings/talk" options={{ title: 'トーク' }} />
         <Stack.Screen name="settings/terms" options={{ title: '利用規約' }} />
         <Stack.Screen name="settings/policy" options={{ title: 'プライバシーポリシー' }} />
@@ -110,9 +113,13 @@ function Shell() {
         <Stack.Screen name="link" options={{ title: '', headerLeft: () => null }} />
         <Stack.Screen name="strangers" options={{ title: '知らない人から', ...top }} />
         <Stack.Screen name="ai/index" options={{ title: 'AI' }} />
-        <Stack.Screen name="ai/[layer]/[id]" options={{ title: 'AIの権限' }} />
+        <Stack.Screen name="ai/mine/[id]" options={{ title: '' }} />
+        <Stack.Screen name="ai/level" options={{ title: 'AIができること' }} />
+        <Stack.Screen name="ai/mark" options={{ title: 'AIマーク' }} />
+        <Stack.Screen name="ai/read" options={{ title: '送ったメッセージを相手のAIに読ませる' }} />
+        <Stack.Screen name="ai/custom" options={{ title: '個別に設定したAIとトーク' }} />
         <Stack.Screen name="ai/log" options={{ title: 'AIの記録' }} />
-        <Stack.Screen name="ai/phone" options={{ title: 'AIのAPIキー' }} />
+        <Stack.Screen name="ai/phone" options={{ title: 'スマホのAI' }} />
         <Stack.Screen name="ai/phone-chat" options={{ title: 'AI' }} />
         <Stack.Screen name="ai-about/[id]" options={{ title: 'AIの詳しい情報' }} />
         <Stack.Screen name="call-network" options={{ title: '通話の中継' }} />

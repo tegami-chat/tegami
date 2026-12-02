@@ -75,7 +75,7 @@ export function flatten(section: Section, lists: AccountLists): Record<string, u
   if (section === 'a') {
     const ai = lists.ai;
     for (const [a, v] of Object.entries(ai.all)) out[`a:${JSON.stringify(['all', a])}`] = v;
-    for (const field of ['models', 'ais', 'friends'] as const)
+    for (const field of ['ais', 'friends'] as const)
       for (const [id, sw] of Object.entries(ai[field])) for (const [a, v] of Object.entries(sw)) out[`a:${JSON.stringify([field, id, a])}`] = v;
     for (const [id, v] of Object.entries(ai.peerAis)) out[`a:${JSON.stringify(['peerAis', id])}`] = v;
     for (const [key, v] of Object.entries(ai.limits ?? {})) out[`a:${JSON.stringify(['limits', key])}`] = v;
@@ -191,7 +191,6 @@ export function materialize(ledger: Ledger, current: AccountLists): AccountLists
 
   const raw: Record<string, Record<string, unknown>> & { all: Record<string, unknown>; peerAis: Record<string, unknown>; limits: Record<string, unknown> } = {
     all: {},
-    models: {},
     ais: {},
     friends: {},
     peerAis: {},
@@ -208,7 +207,7 @@ export function materialize(ledger: Ledger, current: AccountLists): AccountLists
     if (path[0] === 'all' && path.length === 2) raw.all[path[1]] = e.v;
     else if (path[0] === 'peerAis' && path.length === 2) raw.peerAis[path[1]] = e.v;
     else if (path[0] === 'limits' && path.length === 2) raw.limits[path[1]] = e.v;
-    else if (['models', 'ais', 'friends'].includes(path[0]) && path.length === 3) {
+    else if (['ais', 'friends'].includes(path[0]) && path.length === 3) {
       const table = raw[path[0]] as Record<string, Record<string, unknown>>;
       (table[path[1]] ??= {})[path[2]] = e.v;
     }

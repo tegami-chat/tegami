@@ -7,7 +7,7 @@ import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, Vi
 
 import { SystemSwitch } from '@/components/system-switch';
 
-import { ModelTag } from '@/components/ai-switches';
+import { ModelTag } from '@/components/ai-info';
 import { Avatar } from '@/components/avatar';
 import { Palette, usePalette } from '@/constants/theme';
 import { NativeQrScanner, scanQrFromLibrary } from '@/components/qr-scanner';

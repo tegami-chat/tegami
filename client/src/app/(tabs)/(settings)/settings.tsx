@@ -1,18 +1,19 @@
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { router, type Href } from 'expo-router';
 import { useState } from 'react';
-import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { Avatar } from '@/components/avatar';
 import { CustomRow, LinkRow, SettingsPage, SettingsSection, SwitchRow, ThemeRow, ValueRow, settingsStyles } from '@/components/settings-ui';
 import { Palette, usePalette } from '@/constants/theme';
-import { AI_ACTIONS, READ_ONLY, switchValue, useAiPermissions } from '@/lib/ai-permissions';
+import { AI_LEVEL_SHORT, effectiveLevel, useAiPermissions } from '@/lib/ai-permissions';
 import { useCallNetwork } from '@/lib/call-network';
 import { FEEDBACK_PUBKEY, openFeedback } from '@/lib/feedback';
 import { pushState, type PushState } from '@/lib/push';
 import { aiFeaturesShown } from '@/lib/features';
-import { usePhoneKeySaved } from '@/lib/phone-ai/ask';
 import { shortId, useTegami } from '@/lib/tegami';
+
+const STATS_URL = 'https://relay.tegami.chat/stats';
 
 /**
  * The top of the settings: one row per area. A row opens the area's own page, or is the switch
@@ -22,13 +23,10 @@ import { shortId, useTegami } from '@/lib/tegami';
 export default function Settings() {
   const c = usePalette();
   const s = { ...settingsStyles(c), ...styles(c) };
-  const { myName, myAvatar, me, protectedByPasskey, blocked, myNoAi, setNotifications, recoveryBehind } = useTegami();
-  const phoneKeySaved = usePhoneKeySaved();
+  const { myName, myAvatar, me, protectedByPasskey, setNotifications, recoveryBehind } = useTegami();
   const callNet = useCallNetwork();
   const aiPerm = useAiPermissions();
-  const aiOn = AI_ACTIONS.some((a) => switchValue(aiPerm, { layer: 'all' }, a));
-  const aiReadOnly = AI_ACTIONS.every((a) => switchValue(aiPerm, { layer: 'all' }, a) === READ_ONLY[a]);
-  const aiState = (!aiOn ? 'すべてオフ' : aiReadOnly ? '読むことと下書きだけ' : 'オン') + (myNoAi ? '、相手のAIに読ませない' : '');
+  const aiState = AI_LEVEL_SHORT[effectiveLevel(aiPerm, { layer: 'all' })];
 
   const [push, setPush] = useState<PushState>(() => pushState());
   const [pushBusy, setPushBusy] = useState(false);
@@ -73,9 +71,7 @@ export default function Settings() {
 
       <SettingsSection>
         <LinkRow icon="key" symbol="person.crop.circle" label="アカウント" value={protectedByPasskey ? 'パスキー' : Platform.OS === 'web' ? 'このブラウザ' : 'この端末'} onPress={() => go('/settings/account')} />
-        <LinkRow icon="shield" symbol="hand.raised" label="プライバシー" value={blocked.length ? `ブロック ${blocked.length}人` : undefined} onPress={() => go('/settings/privacy')} />
-        {aiFeaturesShown && <LinkRow icon="smart-toy" symbol="sparkles" label="AI" value={aiState} testID="ai-permissions-state" onPress={() => go('/ai')} />}
-        {aiFeaturesShown && <LinkRow icon="phone-iphone" symbol="key" label="AIのAPIキー" value={phoneKeySaved ? '設定済み' : undefined} onPress={() => go('/ai/phone')} />}
+        <LinkRow icon="devices" symbol="laptopcomputer.and.iphone" label="ほかの端末で使う" onPress={() => go('/settings/devices')} />
       </SettingsSection>
 
       <SettingsSection
@@ -91,6 +87,8 @@ export default function Settings() {
           <ValueRow icon="notifications-none" symbol="bell" label="通知" value={Platform.OS === 'web' ? '使えません' : 'まだ使えません'} />
         )}
         <LinkRow icon="chat-bubble-outline" symbol="bubble.left" label="トーク" onPress={() => go('/settings/talk')} />
+        <LinkRow icon="shield" symbol="hand.raised" label="プライバシー" onPress={() => go('/settings/privacy')} />
+        {aiFeaturesShown && <LinkRow icon="smart-toy" symbol="sparkles" label="AI" value={aiState} testID="ai-permissions-state" onPress={() => go('/ai')} />}
         {Platform.OS === 'web' && (
           <LinkRow icon="call" symbol="phone" label="通話の中継" value={(callNet.own ? '自分のサーバー' : 'Tegamiのサーバー') + (callNet.relayOnly ? '、常に中継' : '')} onPress={() => go('/call-network')} />
         )}
@@ -98,7 +96,8 @@ export default function Settings() {
       </SettingsSection>
 
       <SettingsSection>
-        <LinkRow icon="mail-outline" symbol="envelope" label="Tegamiへの意見" onPress={feedback} />
+        <LinkRow icon="mail-outline" symbol="envelope" label="意見を送る" onPress={feedback} />
+        <LinkRow icon="bar-chart" symbol="chart.bar" label="Tegami全体の利用状況" onPress={() => void Linking.openURL(STATS_URL)} />
         <LinkRow icon="description" symbol="doc.text" label="利用規約" onPress={() => go('/settings/terms')} />
         <LinkRow icon="privacy-tip" symbol="checkmark.shield" label="プライバシーポリシー" onPress={() => go('/settings/policy')} />
       </SettingsSection>

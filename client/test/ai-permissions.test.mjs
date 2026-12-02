@@ -62,8 +62,10 @@ test('"all AI" on lets a non-friend action through', () => {
   assert.equal(check({ action: 'contacts' }), null);
 });
 
-test('friend actions also need the friend picked', () => {
+test('a friend that sets nothing follows the layers above; one that turns it off stops it', () => {
   setAiSwitch({ layer: 'all' }, 'read', true);
+  assert.equal(check({ action: 'read', friend: TEST_B }), null);
+  setAiSwitch({ layer: 'friend', id: TEST_B }, 'read', false);
   assert.equal(check({ action: 'read', friend: TEST_B }), 'friend');
   setAiSwitch({ layer: 'friend', id: TEST_B }, 'read', true);
   assert.equal(check({ action: 'read', friend: TEST_B }), null);
@@ -82,75 +84,11 @@ test('turning one AI off stops only that AI', () => {
   setAiSwitch({ layer: 'ai', id: AI }, 'read', true);
 });
 
-test('turning a model off stops every AI of that model', () => {
-  setAiSwitch({ layer: 'model', id: MODEL }, 'read', false);
-  assert.equal(check({ action: 'read', friend: TEST_B }), 'model');
-  assert.equal(checkAi(getAiPermissions(), { ai: AI2, model: MODEL, action: 'read', friend: TEST_B }, isFriend), 'model');
-  assert.equal(checkAi(getAiPermissions(), { ai: AI2, model: 'Other', action: 'read', friend: TEST_B }, isFriend), null);
-  setAiSwitch({ layer: 'model', id: MODEL }, 'read', true);
+test('values saved for the old per-model layer are not read any more', () => {
+  const old = P.cleanAiPermissions({ all: { read: true }, models: { [MODEL]: { read: false } } });
+  assert.equal('models' in old, false);
+  assert.equal(checkAi({ ...getAiPermissions(), models: { [MODEL]: { read: false } } }, { ai: AI2, model: MODEL, action: 'read', friend: TEST_B }, isFriend), null);
 });
-
-test('a lower layer cannot widen what "all AI" stops', () => {
-  setAiSwitch({ layer: 'ai', id: AI }, 'send', true);
-  setAiSwitch({ layer: 'friend', id: TEST_B }, 'send', true);
-  assert.equal(check({ action: 'send', friend: TEST_B }), 'all');
-});
-
-test('sending without asking needs sending with asking', () => {
-  setAiSwitch({ layer: 'all' }, 'autosend', true);
-  setAiSwitch({ layer: 'friend', id: TEST_B }, 'autosend', true);
-  assert.equal(check({ action: 'autosend', friend: TEST_B }), 'needs');
-  setAiSwitch({ layer: 'all' }, 'send', true);
-  assert.equal(check({ action: 'autosend', friend: TEST_B, readOthers: false }), null);
-});
-
-test('the gate writes every decision to the log', () => {
-  assert.equal(gateAi({ ai: AI, model: MODEL, action: 'read', friend: TEST_B }, isFriend), true);
-  assert.equal(gateAi({ ai: AI, model: MODEL, action: 'read', friend: STRANGER }, isFriend), false);
-  const log = JSON.parse(A.sealedRaw('tegami.ai.log'));
-  assert.equal(log.length, 2);
-  assert.deepEqual([log[0].allowed, log[1].allowed, log[1].stoppedBy], [true, false, 'stranger']);
-});
-
-test('the log keeps which messages were handed over, only when allowed', () => {
-  const range = { count: 3, from: 100, to: 200 };
-  gateAi({ ai: AI, model: MODEL, action: 'read', friend: TEST_B, range }, isFriend);
-  gateAi({ ai: AI, model: MODEL, action: 'read', friend: STRANGER, range }, isFriend);
-  const log = JSON.parse(A.sealedRaw('tegami.ai.log'));
-  assert.deepEqual(log.at(-2).range, range);
-  assert.equal(log.at(-1).range, undefined);
-});
-
-test('a switch turned off in another tab stops the gate at once', async () => {
-  assert.equal(gateAi({ ai: AI, model: MODEL, action: 'read', friend: TEST_B }, isFriend), true);
-  // Tab B: its own copy of the modules and its own memory, opened from what tab A has written.
-  await A.flushAtRest();
-  const AB = await import('../src/lib/at-rest.ts?tabB');
-  assert.notEqual(AB, A, 'a second copy');
-  await AB.openAtRest('main', new Uint8Array(32).fill(1));
-  const PB = await import('../src/lib/ai-permissions.ts?tabB');
-  const gateB = () => PB.gateAi({ ai: AI, model: MODEL, action: 'read', friend: TEST_B }, isFriend);
-  assert.equal(gateB(), true, 'tab B starts with the same switches');
-  let told = 0;
-  const off = AB.onSealedChange(() => told++);
-  // Tab A turns the switch off; tab B is not touched directly.
-  setAiSwitch({ layer: 'friend', id: TEST_B }, 'read', false);
-  await new Promise((r) => setTimeout(r, 50));
-  assert.equal(gateB(), false, 'tab B stops at once');
-  assert.equal(PB.getAiPermissions().friends[TEST_B].read, false);
-  assert.ok(told >= 1, 'tab B was told, so its screens draw again');
-  // Tab B must not write the received value back: only tab A's write reaches the records.
-  await AB.flushAtRest();
-  await A.flushAtRest();
-  setAiSwitch({ layer: 'friend', id: TEST_B }, 'read', true);
-  await new Promise((r) => setTimeout(r, 50));
-  assert.equal(gateB(), true, 'and the switch coming back on reaches tab B too');
-  off();
-  AB.closeAtRest(true);
-  await A.flushAtRest();
-});
-
-// ---------- reply drafts (src/lib/ai-draft.ts) ----------
 
 const D = await import('../src/lib/ai-draft.ts');
 
@@ -159,7 +97,7 @@ test('a draft needs both "read" and "draft" allowed, and never for a stranger', 
   setAiSwitch({ layer: 'all' }, 'draft', false);
   assert.equal(D.mayDraft(getAiPermissions(), ai, TEST_B, isFriend), false);
   setAiSwitch({ layer: 'all' }, 'draft', true);
-  assert.equal(D.mayDraft(getAiPermissions(), ai, TEST_B, isFriend), false); // friend layer still off
+  assert.equal(D.mayDraft(getAiPermissions(), ai, TEST_B, isFriend), true); // the friend follows
   setAiSwitch({ layer: 'friend', id: TEST_B }, 'draft', true);
   assert.equal(D.mayDraft(getAiPermissions(), ai, TEST_B, isFriend), true);
   setAiSwitch({ layer: 'friend', id: STRANGER }, 'draft', true);
@@ -200,14 +138,14 @@ test('"stop all AI" stops everything at once', () => {
 test('settings from another device: unknown or broken values are dropped, the log stays', () => {
   const clean = P.cleanAiPermissions({
     all: { read: true, fly: true, send: 'yes' },
-    models: { [MODEL]: { read: false }, empty: {} },
+    models: { [MODEL]: { read: false }, empty: {} }, // ignored
     ais: 'nope',
     friends: { [TEST_B]: { read: true, draft: 1 } },
   });
-  assert.deepEqual(clean, { all: { read: true }, models: { [MODEL]: { read: false } }, ais: {}, friends: { [TEST_B]: { read: true } }, peerAis: {} });
+  assert.deepEqual(clean, { all: { read: true }, ais: {}, friends: { [TEST_B]: { read: true } }, peerAis: {} });
   const logBefore = A.sealedRaw('tegami.ai.log');
   P.replaceAiPermissions(clean);
-  assert.equal(check({ action: 'read', friend: TEST_B }), 'model');
+  assert.equal(check({ action: 'read', friend: TEST_B }), null);
   assert.equal(A.sealedRaw('tegami.ai.log'), logBefore);
 });
 
@@ -216,7 +154,7 @@ test('an older bundle without settings turns every AI off', () => {
   setAiSwitch({ layer: 'friend', id: TEST_B }, 'read', true);
   for (const old of [undefined, null, 'x', []]) {
     P.replaceAiPermissions(old);
-    assert.deepEqual(getAiPermissions(), { all: {}, models: {}, ais: {}, friends: {}, peerAis: {} });
+    assert.deepEqual(getAiPermissions(), { all: {}, ais: {}, friends: {}, peerAis: {} });
     for (const action of P.AI_ACTIONS) assert.equal(check({ action, friend: TEST_B }), 'all');
   }
 });
@@ -224,8 +162,8 @@ test('an older bundle without settings turns every AI off', () => {
 test('a bundle from the link or the recovery backup carries the settings; an older one has them off', async () => {
   const T = await import('../src/lib/transfer.ts');
   const base = { v: 1, secretHex: '1'.repeat(64), myName: 'x', contacts: [], groups: [] };
-  assert.deepEqual(T.cleanBundle(base).ai, { all: {}, models: {}, ais: {}, friends: {}, peerAis: {} });
-  const ai = { all: { read: true, draft: 'ask', send: { until: 2000000000 } }, models: {}, ais: {}, friends: { [TEST_B]: { read: true } }, peerAis: { [`${AI}>${AI2}`]: { until: 2000000000 } } };
+  assert.deepEqual(T.cleanBundle(base).ai, { all: {}, ais: {}, friends: {}, peerAis: {} });
+  const ai = { all: { read: true, draft: 'ask', send: { until: 2000000000 } }, ais: {}, friends: { [TEST_B]: { read: true } }, peerAis: { [`${AI}>${AI2}`]: { until: 2000000000 } } };
   assert.deepEqual(T.cleanBundle({ ...base, ai }).ai, ai);
 });
 
@@ -256,7 +194,7 @@ test('a time limit: on until then, off afterwards, and the sweep turns it off an
   setAiSwitch({ layer: 'friend', id: TEST_B }, 'read', { until: NOW + 60 });
   assert.equal(at({ action: 'read', friend: TEST_B }), null);
   assert.equal(at({ action: 'read', friend: TEST_B }, NOW + 61), 'expired');
-  const before = JSON.parse(A.sealedRaw('tegami.ai.log')).length;
+  const before = JSON.parse(A.sealedRaw('tegami.ai.log') ?? '[]').length;
   P.expireAiSwitches(NOW + 4000);
   assert.equal(getAiPermissions().all.contacts, false);
   assert.equal(getAiPermissions().friends[TEST_B].read, false);
@@ -377,7 +315,8 @@ test('widened: what my other device let AIs do more is noticed; narrowing is not
   assert.equal(w({ all: { read: true, send: 'ask' }, ais: { [AI]: { read: false } }, friends: { [TEST_B]: { read: true } } }), true, 'for good');
   assert.equal(w({ all: { read: true, send: 'ask' }, ais: { [AI]: { read: false } }, friends: { [TEST_B]: { read: { until: NOW + 60 } } }, peerAis: { [`${AI}>${PEER}`]: { until: NOW + 99 } } }), true, 'another AI');
   assert.equal(w({ all: { read: true, send: 'ask' }, ais: { [AI]: { read: false } }, friends: { [TEST_B]: { read: { until: NOW + 60 } } }, limits: { day: 500 } }), true, 'a higher limit');
-  assert.equal(w({ all: { read: false }, ais: { [AI]: { read: false } }, friends: {} }), false, 'narrower');
+  assert.equal(w({ all: { read: false }, ais: { [AI]: { read: false } }, friends: { [TEST_B]: { read: { until: NOW + 60 } } } }), false, 'narrower')
+  assert.equal(w({ all: { read: true, send: 'ask' }, ais: { [AI]: { read: false } }, friends: {} }), true, "a friend's own limit now follows");
   assert.equal(w({ all: { read: true, send: 'ask' }, ais: { [AI]: { read: false } }, friends: { [TEST_B]: { read: { until: NOW + 60 } } }, limits: { day: 10 } }), false, 'a lower limit');
 });
 

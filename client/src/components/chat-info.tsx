@@ -6,7 +6,7 @@ import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } fr
 
 import { SystemSwitch } from '@/components/system-switch';
 
-import { ModelTag, OwnerRow } from '@/components/ai-switches';
+import { ModelTag, OwnerRow } from '@/components/ai-info';
 import { aiFeaturesShown } from '@/lib/features';
 import { Avatar } from '@/components/avatar';
 import { BackButton } from '@/components/back-button';
@@ -17,6 +17,10 @@ import { pickedBlob } from '@/lib/picked';
 import { useCall } from '@/lib/calls';
 import { useInsets } from '@/lib/insets';
 import { canManage } from '@/lib/groups';
+import { aiMarkWanted, choiceOf, useAiMark } from '@/lib/ai-mark';
+import { chatReadChoice } from '@/lib/ai-optout';
+import { AI_LEVEL_SHORT, effectiveLevel, setLevel, useAiPermissions } from '@/lib/ai-permissions';
+import { useRefreshOnFocus } from '@/lib/focus-refresh';
 import { chatName, displayName as contactName, isGroup, isMyAi, isPerson, personName, shortId, useTegami } from '@/lib/tegami';
 
 /**
@@ -49,7 +53,11 @@ export function ChatInfo({ peer, onClose, panel = false }: { peer: string | unde
     leaveGroup,
     setMyAi,
     renameContact,
+    myNoAi,
   } = useTegami();
+  const aiPerm = useAiPermissions();
+  const aiMark = useAiMark();
+  const { tick } = useRefreshOnFocus();
   const { supported, startCall } = useCall();
 
   const [dialog, setDialog] = useState<null | 'block' | 'unblock' | 'delete' | 'leave' | 'myAi'>(null);
@@ -375,17 +383,55 @@ export function ChatInfo({ peer, onClose, panel = false }: { peer: string | unde
             </View>
           )}
 
-          {aiFeaturesShown && peer && !group && contact && (isMyAi(contact) || !contact.model) && (
+          {aiFeaturesShown && peer && !group && contact && isMyAi(contact) && (
             <View style={s.card}>
-              <Pressable
-                role="button"
-                style={s.linkRow}
-                onPress={() =>
-                  router.push({ pathname: '/ai/[layer]/[id]', params: { layer: isMyAi(contact) ? 'ai' : 'friend', id: peer } } as unknown as Href)
-                }>
-                <Text style={s.linkText}>AIの権限</Text>
+              <Pressable role="button" style={s.linkRow} onPress={() => router.push({ pathname: '/ai/mine/[id]', params: { id: peer } } as unknown as Href)}>
+                <Text style={s.linkText}>このAIの設定</Text>
                 <MaterialIcons name="chevron-right" size={22} color={c.muted} />
               </Pressable>
+            </View>
+          )}
+
+          {peer && (group || (contact && !contact.model)) && (
+            <View style={s.card}>
+              <Text style={s.sectionHeading}>AI</Text>
+              {aiFeaturesShown && !group && (
+                <>
+                  <AiLinkRow
+                    label="AIができること"
+                    value={(() => {
+                      const own = setLevel(aiPerm, { layer: 'friend', id: peer });
+                      return own === undefined ? `すべてのAIと同じ（${AI_LEVEL_SHORT[effectiveLevel(aiPerm, { layer: 'all' })]}）` : AI_LEVEL_SHORT[effectiveLevel(aiPerm, { layer: 'friend', id: peer })];
+                    })()}
+                    onPress={() => router.push({ pathname: '/ai/level', params: { layer: 'friend', id: peer } } as unknown as Href)}
+                    styles={s}
+                    iconColor={c.muted}
+                  />
+                  <AiLinkRow
+                    label="AIマーク"
+                    value={(() => {
+                      const word = (on: boolean) => (on ? '付ける' : '付けない');
+                      if (choiceOf(aiMark.friends[peer]) !== 'follow') return word(aiMark.friends[peer]);
+                      const mine = contacts.filter(isMyAi);
+                      const values = [...new Set((mine.length ? mine : [{ pubkey: '' }]).map((x) => aiMarkWanted(aiMark, x.pubkey, '')))];
+                      return `このAIと同じ（${values.length === 1 ? word(values[0]) : 'AIによって違う'}）`;
+                    })()}
+                    onPress={() => router.push({ pathname: '/ai/mark', params: { layer: 'friend', id: peer } } as unknown as Href)}
+                    styles={s}
+                    iconColor={c.muted}
+                  />
+                </>
+              )}
+              <AiLinkRow
+                label="送ったメッセージを相手のAIに読ませる"
+                value={(() => {
+                  const v = chatReadChoice(peer, tick);
+                  return v === 'follow' ? `プライバシーの設定と同じ（${myNoAi ? '読ませない' : '読ませる'}）` : v === 'allow' ? '読ませる' : '読ませない';
+                })()}
+                onPress={() => router.push({ pathname: '/ai/read', params: { id: peer } } as unknown as Href)}
+                styles={s}
+                iconColor={c.muted}
+              />
             </View>
           )}
 
@@ -406,7 +452,7 @@ export function ChatInfo({ peer, onClose, panel = false }: { peer: string | unde
       {dialog === 'myAi' && peer && (
         <Dialog
           title={`${personName(peer, contacts)}を自分のAIにしますか？`}
-          text="自分のパソコンで動かしているAIだけを選んでください。自分のAIは、「AIの権限」で許可したことを、あなたの名前で代わりにできるようになります。"
+          text="自分のパソコンで動かしているAIだけを選んでください。自分のAIは、「AIができること」で許可したことを、あなたの名前で代わりにできるようになります。"
           stacked
           onClose={() => setDialog(null)}
           buttons={[
@@ -558,6 +604,19 @@ export function ChatInfo({ peer, onClose, panel = false }: { peer: string | unde
   );
 }
 
+/** A row of the AI block: its name, what it is set to now, and an arrow. */
+function AiLinkRow({ label, value, onPress, styles: s, iconColor }: { label: string; value: string; onPress: () => void; styles: ReturnType<typeof styles>; iconColor: string }) {
+  return (
+    <Pressable role="button" aria-label={label} style={s.aiRow} onPress={onPress}>
+      <Text style={s.linkText}>{label}</Text>
+      <Text style={s.aiValue} numberOfLines={1}>
+        {value}
+      </Text>
+      <MaterialIcons name="chevron-right" size={22} color={iconColor} />
+    </Pressable>
+  );
+}
+
 const styles = (c: Palette) =>
   StyleSheet.create({
     fill: { flex: 1, backgroundColor: c.background },
@@ -684,7 +743,10 @@ const styles = (c: Palette) =>
     linkText: {
       fontSize: 16,
       color: c.text,
+      flexShrink: 1,
     },
+    aiRow: { minHeight: 48, paddingHorizontal: 16, paddingVertical: 10, flexDirection: 'row', alignItems: 'center', gap: 8 },
+    aiValue: { flex: 1, fontSize: 14, color: c.muted, textAlign: 'right' },
     editRow: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 8 },
     input: { flex: 1, fontSize: 16, color: c.text, paddingHorizontal: 8, minHeight: 44 },
     smallButton: { backgroundColor: c.accent, borderRadius: 999, paddingHorizontal: 18, minHeight: 44, justifyContent: 'center' },

@@ -5,7 +5,7 @@ import { Children, isValidElement, type ComponentType, type ReactElement, type R
 import { Pressable, ScrollView, Text, View } from 'react-native';
 
 import { Dropdown } from '@/components/dropdown';
-import { footerLines, settingsStyles, type ActionRowProps, type InlineActionProps, type LinkRowProps, type PersonRowProps, type PickerRowProps, type SectionProps, type SwitchRowProps, type ThemeRowProps, type ValueRowProps } from '@/components/settings-shared';
+import { footerLines, settingsStyles, type ActionRowProps, type ChoiceRowProps, type InlineActionProps, type LinkRowProps, type PersonRowProps, type PickerRowProps, type SectionProps, type SwitchRowProps, type ThemeRowProps, type ValueRowProps } from '@/components/settings-shared';
 import { SystemSwitch } from '@/components/system-switch';
 import { ThemeSwitch } from '@/components/theme-switch';
 import { usePalette } from '@/constants/theme';
@@ -175,6 +175,25 @@ export const PersonRow = cardRow(function PersonRow({ label, actionLabel, onActi
         <Text style={s.action}>{actionLabel}</Text>
       </Pressable>
     </View>
+  );
+});
+
+/** One choice of a few: its name, and a check at the end when it is picked. */
+export const ChoiceRow = cardRow(function ChoiceRow({ label, selected, onPress, disabled, testID }: ChoiceRowProps) {
+  const c = usePalette();
+  const s = settingsStyles(c);
+  return (
+    <Pressable
+      style={({ pressed }) => [s.groupRow, disabled && s.busy, pressed && { backgroundColor: c.hover }]}
+      onPress={onPress}
+      disabled={disabled}
+      role="radio"
+      aria-checked={selected}
+      aria-label={label}
+      testID={testID}>
+      <Text style={[s.label, disabled && { color: c.muted }]}>{label}</Text>
+      {selected ? <MaterialIcons name="check" size={22} color={c.accent} /> : null}
+    </Pressable>
   );
 });
 

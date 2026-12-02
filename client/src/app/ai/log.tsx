@@ -1,12 +1,12 @@
 import { FlatList, StyleSheet, Text, View } from 'react-native';
 
-import { AI_ACTION_LABEL } from '@/components/ai-switches';
+import { AI_ACTION_LABEL } from '@/components/ai-info';
 import { Palette, usePalette } from '@/constants/theme';
 import { useAiLog, type AiLogEntry, type AiRange, type GrantEnd, type Layer } from '@/lib/ai-permissions';
 import { personName, useTegami, type Contact } from '@/lib/tegami';
 
 const STOPPED_BY: Record<Layer, string> = {
-  all: '「AIの使用」でオフ',
+  all: 'すべてのAIの設定でオフ',
   model: '「AIモデル」の設定でオフ',
   ai: 'このAIの設定でオフ',
   friend: 'この友だちの設定でオフ',

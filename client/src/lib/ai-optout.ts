@@ -89,13 +89,41 @@ export function chatNoAi(peer: string): boolean {
 }
 /** The chats where every message I send carries the noai mark (this device). */
 export function noAiChats(): string[] {
-  return Object.keys(load<Record<string, boolean>>(k('noaiChats'), {}));
+  return Object.entries(load<Record<string, boolean>>(k('noaiChats'), {}))
+    .filter(([, v]) => v === true)
+    .map(([key]) => key);
 }
 export function saveChatNoAi(peer: string, on: boolean) {
   const all = { ...load<Record<string, boolean>>(k('noaiChats'), {}) };
   if (on) all[peer] = true;
   else delete all[peer];
   save(k('noaiChats'), all);
+}
+
+/**
+ * What one chat says about whether my words are given to AIs: 'follow' the setting of the whole
+ * account, 'allow' (true in `noaiChats` is "keep away", false is "let read") or 'deny'.
+ * Stored in the same table as before: a chat that never chose has no entry.
+ */
+export type ReadChoice = 'follow' | 'allow' | 'deny';
+export function chatReadChoice(peer: string, _tick = 0): ReadChoice {
+  const v = load<Record<string, boolean>>(k('noaiChats'), {})[peer];
+  return v === true ? 'deny' : v === false ? 'allow' : 'follow';
+}
+export function setChatReadChoice(peer: string, choice: ReadChoice) {
+  const all = { ...load<Record<string, boolean>>(k('noaiChats'), {}) };
+  if (choice === 'follow') delete all[peer];
+  else all[peer] = choice === 'deny';
+  save(k('noaiChats'), all);
+}
+/** The chats that chose for themselves, either way (the row 「個別に設定したトーク」). */
+export function chatsWithReadChoice(_tick = 0): string[] {
+  return Object.keys(load<Record<string, boolean>>(k('noaiChats'), {}));
+}
+/** Whether a message I send in this chat is kept away from AIs, given my setting for the whole account. */
+export function chatKeepsFromAi(peer: string, myAccountNoAi: boolean): boolean {
+  const c = chatReadChoice(peer);
+  return c === 'deny' || (c === 'follow' && myAccountNoAi);
 }
 
 /** Reads `noai` from a profile card's content: true, false, or undefined when the card says nothing. */

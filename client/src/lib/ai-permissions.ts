@@ -5,10 +5,10 @@
 // or sign a message in the user's name. Every switch can be changed at any time.
 //
 // Settings are layered, and every layer must allow an action:
-//   all AI   – one switch per action for every AI friend. Off by default.
-//   model    – per AI model (e.g. "Anthropic Claude"). Follows "all AI" unless set.
-//   AI       – per AI friend. Follows the layers above unless set.
-//   friend   – per friend whose chats are touched. Off until the user picks the friend.
+//   all AI   - one switch per action for every AI friend (shown as the whole account). Off by default.
+//   AI       - per AI friend. Follows the layer above unless set.
+//   friend   - per friend whose chats are touched. Follows the layers above unless set.
+// (A per-model layer existed until 2026-12-02; stored values for it are no longer read.)
 // A lower layer can only narrow what an upper layer allows, never widen it.
 //
 // A switch is off, on, on until a time (one hour, the rest of today), or "ask each time".
@@ -20,7 +20,7 @@
 //   - my AI talks to another person's AI for the first time (the answer is kept a while),
 //   - an AI sends a photo, video, file, voice or anything about money without asking first
 //     (this one cannot be turned off).
-// Turning "send without asking" on asks once, on the screen (components/ai-switches.tsx).
+// Turning "send without asking" on asks once, on the screen (settings, AI).
 //
 // Strangers are never reachable: reading a stranger's words while being able to send
 // in the user's name is how prompt injection steals data (the "lethal trifecta").
@@ -82,7 +82,6 @@ export type SwitchValue = boolean | 'ask' | { until: number };
 type Switches = Partial<Record<AiAction, SwitchValue>>;
 export type AiPermissions = {
   all: Switches;
-  models: Record<string, Switches>;
   ais: Record<string, Switches>;
   friends: Record<string, Switches>;
   /**
@@ -113,7 +112,7 @@ export type AiLogEntry = {
   stoppedBy?: Layer;
   /** Asked in the confirm window: what the user answered. */
   answer?: 'allowed' | 'denied';
-  /** A switch ran out: which layer and id it was on. */
+  /** A switch ran out: which layer and id it was on ('model' only in a log written before 2026-12-02). */
   expired?: { layer: 'all' | 'model' | 'ai' | 'friend'; id?: string };
   /** A permission with a time limit ended early because something about the AI changed (endAiGrants). */
   ended?: GrantEnd;
@@ -154,7 +153,7 @@ export type Layer =
    */
   | 'others';
 
-const EMPTY: AiPermissions = { all: {}, models: {}, ais: {}, friends: {}, peerAis: {} };
+const EMPTY: AiPermissions = { all: {}, ais: {}, friends: {}, peerAis: {} };
 const LOG_MAX = 1000;
 const now = () => Math.floor(Date.now() / 1000);
 
@@ -217,7 +216,6 @@ export function cleanAiPermissions(raw: unknown): AiPermissions {
     }
   return {
     all: switches(r.all),
-    models: table(r.models),
     ais: table(r.ais),
     friends: table(r.friends),
     peerAis,
@@ -281,10 +279,9 @@ export function aiWidened(prev: AiPermissions, next: AiPermissions, at = now()):
     return lb > la || (lb === la && ub > ua);
   };
   for (const act of AI_ACTIONS) if (more(prev.all[act], next.all[act], false)) return true;
-  for (const field of ['models', 'ais', 'friends'] as const) {
+  for (const field of ['ais', 'friends'] as const) {
     const ids = new Set([...Object.keys(prev[field]), ...Object.keys(next[field])]);
-    for (const id of ids)
-      for (const act of AI_ACTIONS) if (more(prev[field][id]?.[act], next[field][id]?.[act], field !== 'friends')) return true;
+    for (const id of ids) for (const act of AI_ACTIONS) if (more(prev[field][id]?.[act], next[field][id]?.[act], true)) return true;
   }
   for (const [id, g] of Object.entries(next.peerAis)) if (g.until > at && g.until > (prev.peerAis[id]?.until ?? 0)) return true;
   const a = aiLimits(prev);
@@ -319,10 +316,10 @@ export function useAiPermissions(): AiPermissions {
   return useSyncExternalStore(subscribe, getAiPermissions, getAiPermissions);
 }
 
-export type Scope = { layer: 'all' } | { layer: 'model' | 'ai' | 'friend'; id: string };
+export type Scope = { layer: 'all' } | { layer: 'ai' | 'friend'; id: string };
 
-function tableOf(layer: 'model' | 'ai' | 'friend') {
-  return layer === 'model' ? 'models' : layer === 'ai' ? 'ais' : 'friends';
+function tableOf(layer: 'ai' | 'friend') {
+  return layer === 'ai' ? 'ais' : 'friends';
 }
 
 /** Sets one switch: on, off, 'ask' (each time), or on until a time. */
@@ -357,11 +354,87 @@ export function rawValue(p: AiPermissions, scope: Scope, action: AiAction): Swit
   return p[tableOf(scope.layer)][scope.id]?.[action];
 }
 
-/** The switch as shown on screen: the model and AI layers follow the layer above unless set. */
+/** The switch as shown on screen: the AI and friend layers follow the layer above unless set. */
 export function switchValue(p: AiPermissions, scope: Scope, action: AiAction, at = now()): boolean {
   const v = rawValue(p, scope, action);
-  if (scope.layer === 'model' || scope.layer === 'ai') return v === undefined || level(v, at) > 0;
+  if (scope.layer === 'ai' || scope.layer === 'friend') return v === undefined || level(v, at) > 0;
   return level(v, at) > 0;
+}
+
+// ---------- the four steps of what an AI may do (the screen picks one step instead of six switches) ----------
+
+/**
+ * What AI may do, as one step the person picks: nothing, read (the friend list and the chats),
+ * draft (read, and write reply drafts) or send (draft, and send in my name after 送る). A step
+ * is the same thing as a set of the six switches, so the stored form does not change.
+ * Sending without asking and talking to other people's AIs are not steps: the app does not do them yet.
+ */
+export const AI_LEVELS = ['none', 'read', 'draft', 'send'] as const;
+export type AiLevel = (typeof AI_LEVELS)[number];
+const LEVEL_ACTIONS: AiAction[] = ['contacts', 'read', 'draft', 'send'];
+const LEVEL_ON: Record<AiLevel, AiAction[]> = { none: [], read: ['contacts', 'read'], draft: ['contacts', 'read', 'draft'], send: ['contacts', 'read', 'draft', 'send'] };
+/** The step's name on the screen where it is picked. */
+export const AI_LEVEL_NAME: Record<AiLevel, string> = { none: '何もさせない', read: '会話を読むまで', draft: '返事の下書きまで', send: '自分が確認して送るまで' };
+/** The step's short name, for a row's value and the brackets of 「〜と同じ」. */
+export const AI_LEVEL_SHORT: Record<AiLevel, string> = { none: '何もさせない', read: '会話を読むまで', draft: '下書きまで', send: '確認して送るまで' };
+/** The widest step the app can reach at its stage (AI_STAGE): sending is a later stage. */
+export const maxAiLevel = (stage = AI_STAGE): AiLevel => (aiStageAllows('send', stage) ? 'send' : 'draft');
+/** The steps the person can pick up to `top`, from the narrowest. */
+export const aiLevelsUpTo = (top: AiLevel, stage = AI_STAGE): AiLevel[] => {
+  const cap = Math.min(AI_LEVELS.indexOf(top), AI_LEVELS.indexOf(maxAiLevel(stage)));
+  return AI_LEVELS.slice(0, cap + 1);
+};
+
+const isOn = (v: SwitchValue | undefined, at: number) => level(v, at) > 0;
+
+/**
+ * The step one layer is set to, or undefined when an AI or a friend sets none of the four switches (it
+ * follows the layer above). The step is the widest one whose switches are on. A time limit that passed counts as off.
+ */
+export function setLevel(p: AiPermissions, scope: Scope, at = now()): AiLevel | undefined {
+  const raw = (a: AiAction) => rawValue(p, scope, a);
+  if (scope.layer !== 'all' && LEVEL_ACTIONS.every((a) => raw(a) === undefined)) return undefined;
+  if (isOn(raw('send'), at)) return 'send';
+  if (isOn(raw('draft'), at)) return 'draft';
+  if (isOn(raw('read'), at) || isOn(raw('contacts'), at)) return 'read';
+  return 'none';
+}
+
+/** The step in force for a layer: its own step, never wider than the step of "all AI". */
+export function effectiveLevel(p: AiPermissions, scope: Scope, at = now()): AiLevel {
+  const all = setLevel(p, { layer: 'all' }, at) as AiLevel;
+  if (scope.layer === 'all') return all;
+  const own = setLevel(p, scope, at);
+  return own === undefined ? all : AI_LEVELS[Math.min(AI_LEVELS.indexOf(all), AI_LEVELS.indexOf(own))];
+}
+
+/** How long the widest switch that is on stays on: the term shown under the steps. */
+export function levelTerm(p: AiPermissions, scope: Scope, at = now()): 'always' | 'today' | 'hour' {
+  const lv = setLevel(p, scope, at);
+  const act = lv ? [...LEVEL_ON[lv]].reverse().find((a) => isOn(rawValue(p, scope, a), at)) : undefined;
+  const v = act ? rawValue(p, scope, act) : undefined;
+  if (v && typeof v === 'object') return v.until === endOfToday() ? 'today' : 'hour';
+  return 'always';
+}
+
+/** Picks a step for one layer: the switches of the step are turned on (for the term), the others off. */
+export function setAiLevel(scope: Scope, lv: AiLevel, term: 'always' | 'today' | 'hour' = 'always') {
+  const on: SwitchValue = term === 'always' ? true : untilFor(term);
+  const values: Switches = {};
+  for (const a of LEVEL_ACTIONS) values[a] = LEVEL_ON[lv].includes(a) ? on : false;
+  setAiSwitches(scope, values);
+}
+
+/** Gives an AI or a friend back to the layer above: the four switches it set are taken away. */
+export function followAbove(scope: { layer: 'ai' | 'friend'; id: string }) {
+  const p = getAiPermissions();
+  const field = tableOf(scope.layer);
+  const rest = { ...p[field][scope.id] };
+  for (const a of LEVEL_ACTIONS) delete rest[a];
+  const table = { ...p[field] };
+  if (Object.keys(rest).length) table[scope.id] = rest;
+  else delete table[scope.id];
+  put({ ...p, [field]: table });
 }
 
 export type AiContent = {
@@ -430,15 +503,13 @@ export function decideAi(p: AiPermissions, r: AiRequest, isFriend: (pubkey: stri
     lv = Math.min(lv, l) as 0 | 1 | 2;
     return null;
   };
-  const byModel = r.model ? narrow(p.models[r.model]?.[a], 'model') : null;
-  if (byModel) return byModel;
   const byAi = narrow(p.ais[r.ai]?.[a], 'ai');
   if (byAi) return byAi;
   if (FRIEND_ACTIONS.includes(a)) {
     if (!r.friend || !isFriend(r.friend)) return { verdict: 'deny', by: 'stranger' };
-    const f = p.friends[r.friend]?.[a];
-    if (level(f, at) === 0) return { verdict: 'deny', by: ranOut(f, at) ? 'expired' : 'friend' };
-    lv = Math.min(lv, level(f, at)) as 0 | 1 | 2;
+    // A friend that sets nothing follows the layers above (since 2026-12-02; before it was off until picked).
+    const byFriend = narrow(p.friends[r.friend]?.[a], 'friend');
+    if (byFriend) return byFriend;
   }
   if (a === 'otherAi') {
     if (!r.peer?.pubkey || !/^[0-9a-f]{64}$/.test(r.peer.pubkey)) return { verdict: 'deny', by: 'stranger' };
@@ -568,7 +639,7 @@ export function askAi(r: AiRequest, isFriend: (pubkey: string) => boolean): Prom
 export function expireAiSwitches(at = now()) {
   const p = getAiPermissions();
   let changed = false;
-  const sweep = (sw: Switches, layer: 'all' | 'model' | 'ai' | 'friend', id?: string): Switches => {
+  const sweep = (sw: Switches, layer: 'all' | 'ai' | 'friend', id?: string): Switches => {
     let out = sw;
     for (const a of AI_ACTIONS) {
       if (!ranOut(sw[a], at)) continue;
@@ -586,11 +657,10 @@ export function expireAiSwitches(at = now()) {
     }
     return out;
   };
-  const sweepTable = (t: Record<string, Switches>, layer: 'model' | 'ai' | 'friend') =>
+  const sweepTable = (t: Record<string, Switches>, layer: 'ai' | 'friend') =>
     Object.fromEntries(Object.entries(t).map(([id, sw]) => [id, sweep(sw, layer, id)]));
   const next: AiPermissions = {
     all: sweep(p.all, 'all'),
-    models: sweepTable(p.models, 'model'),
     ais: sweepTable(p.ais, 'ai'),
     friends: sweepTable(p.friends, 'friend'),
     peerAis: Object.fromEntries(Object.entries(p.peerAis).filter(([, g]) => at < g.until)),

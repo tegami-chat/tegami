@@ -7,7 +7,7 @@ import { accessibilityIdentifier, accessibilityLabel, background, buttonStyle, d
 import { type ReactElement, type ReactNode } from 'react';
 import { View } from 'react-native';
 
-import { footerLines, settingsStyles, type ActionRowProps, type InlineActionProps, type LinkRowProps, type PersonRowProps, type PickerRowProps, type SectionProps, type SwitchRowProps, type ThemeRowProps, type ValueRowProps } from '@/components/settings-shared';
+import { footerLines, settingsStyles, type ActionRowProps, type ChoiceRowProps, type InlineActionProps, type LinkRowProps, type PersonRowProps, type PickerRowProps, type SectionProps, type SwitchRowProps, type ThemeRowProps, type ValueRowProps } from '@/components/settings-shared';
 import { setMode, useMode, usePalette, type Mode } from '@/constants/theme';
 import { tapSelect } from '@/lib/haptics';
 
@@ -114,6 +114,20 @@ export function PersonRow({ label, actionLabel, onAction, testID, actionAriaLabe
       <Spacer />
       <Button label={actionLabel} onPress={onAction} modifiers={[buttonStyle('borderless'), ...(actionAriaLabel ? [accessibilityLabel(actionAriaLabel)] : [])]} />
     </HStack>
+  );
+}
+
+/** One choice of a few: its name, and a check at the end when it is picked. */
+export function ChoiceRow({ label, selected, onPress, disabled: off, testID }: ChoiceRowProps) {
+  const c = usePalette();
+  return (
+    <Button onPress={onPress} modifiers={[buttonStyle('plain'), disabled(!!off), accessibilityLabel(label), ...(testID ? [accessibilityIdentifier(testID)] : [])]}>
+      <HStack spacing={8}>
+        <Text modifiers={off ? [secondary] : []}>{label}</Text>
+        <Spacer />
+        {selected ? <Image systemName="checkmark" size={15} modifiers={[foregroundStyle(c.accent)]} /> : <></>}
+      </HStack>
+    </Button>
   );
 }
 

@@ -28,6 +28,8 @@ export type PersonRowProps = { label: string; actionLabel: string; onAction: () 
 export type PickerOption = { value: string; label: string };
 export type PickerRowProps = { label: string; options: PickerOption[]; value: string; onChange: (value: string) => void; testID: string; optionTestID?: string };
 export type ThemeRowProps = Icons;
+/** One choice of a few, shown with a check when it is the one picked. */
+export type ChoiceRowProps = { label: string; selected: boolean; onPress: () => void; disabled?: boolean; testID?: string };
 
 export const settingsStyles = (c: Palette) =>
   StyleSheet.create({

@@ -1,6 +1,6 @@
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import * as ImagePicker from 'expo-image-picker';
-import { Stack, router, useIsFocused, useLocalSearchParams, type Href } from 'expo-router';
+import { Stack, router, useFocusEffect, useIsFocused, useLocalSearchParams, type Href } from 'expo-router';
 import { HeaderHeightContext } from 'expo-router/react-navigation';
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
 import { FlatList, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
@@ -16,7 +16,7 @@ import { ReportSheet } from '@/components/report-sheet';
 import { Palette, usePalette } from '@/constants/theme';
 import { pickedBlob } from '@/lib/picked';
 import { AI_DRAFT_MESSAGES, markReadNoticeSeen, mayDraft, readNoticeSeen } from '@/lib/ai-draft';
-import { chatNoAi, nothingToReadText, saveChatNoAi } from '@/lib/ai-optout';
+import { chatNoAi, nothingToReadText } from '@/lib/ai-optout';
 import { askPhoneAi, usePhoneKeySaved } from '@/lib/phone-ai/ask';
 import { DRAFT_MESSAGES, PhoneAiRefused, buildDraft, refusalText } from '@/lib/phone-ai/guard';
 import { ProviderError } from '@/lib/phone-ai/providers';
@@ -208,12 +208,11 @@ export default function Chat() {
   // 1:1 with a person (an AI friend cannot pick up). Groups later.
   const canCall = supported && !group && !!contact && !contact.model && !isBlocked;
   const thread = useMemo(() => messages.filter((m) => m.peer === peer).reverse(), [messages, peer]);
-  useEffect(() => setNoAiHere(!!peer && chatNoAi(peer)), [peer]);
-  const toggleNoAiHere = useCallback(() => {
-    if (!peer) return;
-    saveChatNoAi(peer, !noAiHere);
-    setNoAiHere(!noAiHere);
-  }, [peer, noAiHere]);
+  useFocusEffect(
+    useCallback(() => {
+      setNoAiHere(!!peer && chatNoAi(peer));
+    }, [peer]),
+  );
   // The mark on my messages is for a chat with a person; with my own setting on, every message has it.
   const canMarkNoAi = (group || (!!contact && !contact.model)) && !myNoAi;
   // AI friends allowed to read this chat and draft a reply. Only a 1:1 chat with a person.
@@ -1506,17 +1505,20 @@ ${text}` : text));
               ))}
 
             {canMarkNoAi && noAiHere && !recordPanel && (
-              <View style={s.replyBar} testID="noai-here">
+              <Pressable
+                role="button"
+                aria-label="AIに読ませない。設定を開く"
+                style={s.replyBar}
+                testID="noai-here"
+                onPress={() => peer && router.push(`/chat/${encodeURIComponent(peer)}/info` as Href)}>
                 <NoAiBadge size={14} color={c.accent} />
                 <View style={s.replyBody}>
                   <Text style={s.quoteName} numberOfLines={1}>
                     AIに読ませない
                   </Text>
                 </View>
-                <Pressable role="button" aria-label="「AIに読ませない」を解除" style={s.replyClose} onPress={toggleNoAiHere}>
-                  <MaterialIcons name="close" size={24} color={c.muted} />
-                </Pressable>
-              </View>
+                <MaterialIcons name="chevron-right" size={24} color={c.muted} />
+              </Pressable>
             )}
 
             {aiWaiting && !recordPanel && (
@@ -1545,22 +1547,6 @@ ${text}` : text));
                       <MaterialIcons name="description" size={24} color={c.text} />
                     </View>
                     <Text style={s.plusLabel}>ファイル</Text>
-                  </Pressable>
-                )}
-                {canMarkNoAi && (
-                  <Pressable
-                    role="switch"
-                    aria-checked={noAiHere}
-                    aria-label="AIに読ませない"
-                    style={s.plusItem}
-                    onPress={() => {
-                      setPlusOpen(false);
-                      toggleNoAiHere();
-                    }}>
-                    <View style={[s.plusIcon, noAiHere && s.plusIconOn]}>
-                      <NoAiBadge size={16} color={noAiHere ? c.onAccent : c.text} />
-                    </View>
-                    <Text style={s.plusLabel}>AIに読ませない</Text>
                   </Pressable>
                 )}
                 {invitableAis.map((ai) => (

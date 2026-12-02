@@ -13,7 +13,7 @@ import { pairWrap } from './ai-pair';
 import { AI_ALIVE_ASK_KIND, AI_ALIVE_KIND, ALIVE_ASK_TTL, asked as aliveAsked, askFailed as aliveAskFailed, mayAsk as aliveMayAsk, takeAlive, takeMessageFrom, takeStop } from './ai-alive';
 import { rumorIdMatches } from './rumor-id';
 import { OWNER_CARD_KIND, OWNER_CARD_RENEW, aiSelfOf, ownerCardTemplate, ownerOfMessage, type AiSelf, type OwnerMark } from './ai-owner';
-import { aiReadable, chatNoAi, keptFromAi, myNoAi, nothingToRead, profileNoAi, saveMyNoAi, withNoAi, type NothingToRead } from './ai-optout';
+import { aiReadable, chatKeepsFromAi, chatNoAi, chatReadChoice, keptFromAi, myNoAi, nothingToRead, profileNoAi, saveMyNoAi, withNoAi, type NothingToRead } from './ai-optout';
 import {
   aiStageAllows,
   aiWidened,
@@ -1900,7 +1900,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       // 「AIに読ませない」(lib/ai-optout.ts): my setting, this chat's switch, or the caller's mark.
       // Never in a chat with only my AI friends: those messages are written for the AI.
       const toAiOnly = members.every((m) => contactsRef.current.some((c) => c.pubkey === m && c.model));
-      const noai = !toAiOnly && (myNoAiRef.current || chatNoAi(peer) || extra.some((t) => t[0] === 'noai'));
+      const noai = !toAiOnly && (chatKeepsFromAi(peer, myNoAiRef.current) || extra.some((t) => t[0] === 'noai'));
       tags.push(...(noai ? withNoAi(extra) : extra.filter((t) => t[0] !== 'noai')));
       const rumor = nip59.createRumor({ kind, content, tags, created_at: at }, secret);
       if (noai) noAiSent.current.add(rumor.id);
@@ -2196,6 +2196,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       const { dim, name, duration, replyTo } = opts;
       // Decided now, while the chat's switch is as the person sees it (lib/ai-optout.ts).
       const noaiNow = chatNoAi(peer);
+      const allowNow = chatReadChoice(peer) === 'allow';
       const reply = replyTo ? replyTag(15, replyTo) : [];
       const at = Math.floor(Date.now() / 1000);
       let file: FileRef | null = null;
@@ -2244,7 +2245,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
           },
           pending: 'unsent',
           ...(replyTo ? { replyTo } : {}),
-          ...(noaiNow || (myNoAiRef.current && !contactsRef.current.some((c) => c.pubkey === peer && c.model)) ? { noai: true as const } : {}),
+          ...(noaiNow || (!allowNow && myNoAiRef.current && !contactsRef.current.some((c) => c.pubkey === peer && c.model)) ? { noai: true as const } : {}),
         });
       }
       void flush();

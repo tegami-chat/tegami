@@ -232,8 +232,6 @@ export function groupOfAiMessage(all: AiGroups, author: string, othersWithoutAut
  */
 export function myAiMayRead(p: AiPermissions, ai: { pubkey: string; model?: string }) {
   return (
-    switchValue(p, { layer: 'all' }, 'read') &&
-    (!ai.model || switchValue(p, { layer: 'model', id: ai.model }, 'read')) &&
-    switchValue(p, { layer: 'ai', id: ai.pubkey }, 'read')
+    switchValue(p, { layer: 'all' }, 'read') && switchValue(p, { layer: 'ai', id: ai.pubkey }, 'read')
   );
 }

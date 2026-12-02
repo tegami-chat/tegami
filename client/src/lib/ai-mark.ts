@@ -121,3 +121,8 @@ export function rememberMarked(id: string, by: AiBy) {
 export function markedBy(id: string): AiBy | undefined {
   return markedMap().get(id);
 }
+
+/** Takes back every AI's and every chat's own choice: all of them follow the whole account again. */
+export function resetAiMarkChoices() {
+  put({ ...getAiMark(), ais: {}, friends: {} });
+}

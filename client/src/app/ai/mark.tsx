@@ -1,0 +1,33 @@
+import { Stack, useLocalSearchParams } from 'expo-router';
+
+import { ChoiceRow, SettingsPage, SettingsSection } from '@/components/settings-ui';
+import { aiMarkWanted, choiceOf, setAiMarkChoice, useAiMark } from '@/lib/ai-mark';
+import { isMyAi, useTegami } from '@/lib/tegami';
+
+const word = (on: boolean) => (on ? '付ける' : '付けない');
+
+/** The AI mark for one AI or one chat: the same as above, or decided here. */
+export default function AiMarkScreen() {
+  const { layer, id } = useLocalSearchParams<{ layer: string; id: string }>();
+  const m = useAiMark();
+  const { contacts } = useTegami();
+  if (!id || (layer !== 'ai' && layer !== 'friend')) return null;
+
+  const choice = choiceOf((layer === 'ai' ? m.ais : m.friends)[id]);
+  // Above an AI is the whole account; above a chat is the AI that writes, which differs between my AIs.
+  const mine = contacts.filter(isMyAi);
+  const values = [...new Set((mine.length ? mine : [{ pubkey: '' }]).map((x) => aiMarkWanted(m, x.pubkey, '')))];
+  const above = layer === 'ai' ? word(m.all) : values.length === 1 ? word(values[0]) : 'AIによって違う';
+  const pick = (c: 'follow' | 'on' | 'off') => setAiMarkChoice(layer, id, c);
+
+  return (
+    <SettingsPage>
+      <Stack.Screen options={{ title: 'AIマーク' }} />
+      <SettingsSection>
+        <ChoiceRow label={`${layer === 'ai' ? 'すべてのAI' : 'このAI'}と同じ（${above}）`} selected={choice === 'follow'} onPress={() => pick('follow')} testID="mark-follow" />
+        <ChoiceRow label="付ける" selected={choice === 'on'} onPress={() => pick('on')} testID="mark-on" />
+        <ChoiceRow label="付けない" selected={choice === 'off'} onPress={() => pick('off')} testID="mark-off" />
+      </SettingsSection>
+    </SettingsPage>
+  );
+}
