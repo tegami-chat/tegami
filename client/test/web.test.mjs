@@ -730,6 +730,41 @@ async function main() {
       await u.context.close();
     });
 
+    await test('Passkey store: the AAGUID a new passkey reports is kept and its store is shown in the settings; all zeros shows just パスキー', async () => {
+      const make = async (uuid) => {
+        const u = await newUser(browser);
+        await u.context.addInitScript((id) => {
+          const orig = AuthenticatorAttestationResponse.prototype.getAuthenticatorData;
+          AuthenticatorAttestationResponse.prototype.getAuthenticatorData = function () {
+            const d = new Uint8Array(orig.call(this).slice(0));
+            const hex = id.replace(/-/g, '');
+            for (let i = 0; i < 16; i++) d[37 + i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+            return d.buffer;
+          };
+        }, uuid);
+        await u.page.reload();
+        await button(u.page, 'アカウントを作成').click();
+        await waitOpen(u.page);
+        return u;
+      };
+      const known = await make('08987058-cadc-4b81-b6e1-30de50dcbe96');
+      assert((await storage(known.page))['tegami.vault'].includes('08987058-cadc-4b81-b6e1-30de50dcbe96'), 'the vault did not keep the AAGUID');
+      await openSettings(known.page);
+      await waitText(known.page, 'Windows Hello');
+      await gotoOpen(known.page, '/settings/account', 'この端末のアカウント');
+      await waitText(known.page, 'パスキーの保存先');
+      assert((await text(known.page)).includes('Windows Hello'), 'the account page does not name the store');
+      await shot(known.page, 'passkey-store', '設定のアカウント。パスキーの保存先の名前が出る');
+      await known.context.close();
+      const zero = await make('00000000-0000-0000-0000-000000000000');
+      assert((await storage(zero.page))['tegami.vault'].includes('"aaguid":"unknown"'), 'zeros were not kept as unknown');
+      await gotoOpen(zero.page, '/settings/account', 'この端末のアカウント');
+      assert(!(await text(zero.page)).includes('パスキーの保存先'), 'a store is shown for an unknown one');
+      await openSettings(zero.page);
+      await waitText(zero.page, 'パスキー');
+      await zero.context.close();
+    });
+
     await test('Passkey name: a date-time name at create, the user handle kept in the vault, renamed through the Signal API when my name is set', async () => {
       const u = await newUser(browser);
       await u.context.addInitScript(() => {

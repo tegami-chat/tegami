@@ -7,6 +7,7 @@ import { bytesToHex, hexToBytes } from 'nostr-tools/utils';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 
 import { accounts, addAccount, describeAccount, readyAccounts, removeAccountHere } from './accounts';
+import { passkeyStoreName } from './passkey-stores';
 import { MOVE_KIND, MOVE_MAX_AGE_SECONDS, clearPendingMove, getPendingMove, readMove, setPendingMove, signMove } from './move';
 import { FEEDBACK_NAME, FEEDBACK_PUBKEY } from './feedback';
 import { AI_DRAFT_ASK_KIND, AI_DRAFT_KIND, draftAsk, parseDraft, wrapExpiring } from './ai-draft';
@@ -305,6 +306,8 @@ type TegamiState = {
   status: Status;
   me: string | null; // hex pubkey
   protectedByPasskey: boolean;
+  /** Where the passkey is kept (Windows Hello, iCloud キーチェーン, 1Password and so on), when it said so as it was made. */
+  passkeyStore?: string;
   npub: string | null;
   contacts: Contact[];
   groups: Group[];
@@ -1507,7 +1510,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       // Logging in with an existing passkey seals the key with that passkey; otherwise a new passkey is made
       // (named after the account when it is known).
       const c = login ?? (await createPasskey(moved?.myName));
-      const v = await seal(sk as Uint8Array<ArrayBuffer>, c.prf1, c.credentialId, c.userId);
+      const v = await seal(sk as Uint8Array<ArrayBuffer>, c.prf1, c.credentialId, c.userId, c.aaguid);
       const restored = takeRestoredKeys();
       // A new passkey's wrapped copy of the current recovery code, so this passkey can log in later.
       let wrap: { id: string; body: string } | undefined;
@@ -3750,6 +3753,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     status,
     me,
     protectedByPasskey: !!vault,
+    passkeyStore: passkeyStoreName(vault?.aaguid),
     npub: me ? nip19.npubEncode(me) : null,
     contacts,
     strangerCards,

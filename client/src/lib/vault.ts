@@ -9,12 +9,15 @@
 // Getting the key back after losing every device: recovery.ts (a recovery code the person keeps).
 // Logging in again with the passkey: passkey-login.ts (the recovery code, wrapped with a key from the passkey).
 
+import { aaguidToKeep } from './passkey-stores';
+
 export type Vault = {
   v: 1;
   credentialId: string; // base64url
   iv: string; // base64url
   ciphertext: string; // base64url
   userId?: string; // the passkey's user handle, base64url (used to rename the passkey; absent on older vaults)
+  aaguid?: string; // where the passkey is kept, as the UUID it reported when made, or 'unknown' (lib/passkey-stores.ts; absent on older vaults)
 };
 
 export class PasskeyUnsupportedError extends Error {}
@@ -51,11 +54,11 @@ async function aesKeyFromPrf(prf: BufferSource) {
   );
 }
 
-export async function seal(secret: Uint8Array<ArrayBuffer>, prf: BufferSource, credentialId: string, userId?: string): Promise<Vault> {
+export async function seal(secret: Uint8Array<ArrayBuffer>, prf: BufferSource, credentialId: string, userId?: string, aaguid?: string): Promise<Vault> {
   const key = await aesKeyFromPrf(prf);
   const iv = random(12);
   const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, secret);
-  return { v: 1, credentialId, iv: toB64u(iv), ciphertext: toB64u(ct), ...(userId ? { userId } : {}) };
+  return { v: 1, credentialId, iv: toB64u(iv), ciphertext: toB64u(ct), ...(userId ? { userId } : {}), ...(aaguid ? { aaguid } : {}) };
 }
 
 export async function open(vault: Vault, prf: BufferSource): Promise<Uint8Array> {
@@ -76,7 +79,7 @@ const WRAP_SALT = new TextEncoder().encode('tegami/recovery-wrap/v1');
 const PRF_BOTH = { eval: { first: PRF_SALT, second: WRAP_SALT } };
 
 /** What one passkey ceremony gives: which passkey, and its two PRF outputs (the second is missing on some stores). */
-export type Ceremony = { credentialId: string; prf1: ArrayBuffer; prf2?: ArrayBuffer; userId?: string };
+export type Ceremony = { credentialId: string; prf1: ArrayBuffer; prf2?: ArrayBuffer; userId?: string; aaguid?: string };
 
 function userHandleOf(cred: PublicKeyCredential): string | undefined {
   const h = (cred.response as AuthenticatorAssertionResponse).userHandle;
@@ -153,12 +156,19 @@ export async function createPasskey(displayName = ''): Promise<Ceremony> {
   })) as PublicKeyCredential | null;
   if (!cred) throw new Error('cancelled');
   const credentialId = toB64u(cred.rawId);
+  // Where the passkey is kept: only a creation reports it (a later use does not carry it).
+  let aaguid: string | undefined;
+  try {
+    aaguid = aaguidToKeep((cred.response as AuthenticatorAttestationResponse).getAuthenticatorData?.());
+  } catch {
+    // The browser cannot say: no store is shown.
+  }
   const prf = prfOf(cred);
   if (prf?.enabled === false) throw new PasskeyUnsupportedError('PRF not supported by this passkey');
   // Some platforms return the PRF output at creation, others only on the next use.
-  if (prf?.results?.first) return { credentialId, prf1: prf.results.first, ...(prf.results.second ? { prf2: prf.results.second } : {}), userId };
+  if (prf?.results?.first) return { credentialId, prf1: prf.results.first, ...(prf.results.second ? { prf2: prf.results.second } : {}), userId, ...(aaguid ? { aaguid } : {}) };
   try {
-    return { ...(await evaluateBoth(credentialId)), userId };
+    return { ...(await evaluateBoth(credentialId)), userId, ...(aaguid ? { aaguid } : {}) };
   } catch (e) {
     // The passkey was created, but using it again failed. Some password manager
     // extensions save a passkey yet cannot offer it back with PRF. A cancel here
@@ -171,7 +181,7 @@ export async function createPasskey(displayName = ''): Promise<Ceremony> {
 /** Creates a passkey and returns a vault holding `secret`. */
 export async function createVault(secret: Uint8Array<ArrayBuffer>, displayName = ''): Promise<Vault> {
   const c = await createPasskey(displayName);
-  return seal(secret, c.prf1, c.credentialId, c.userId);
+  return seal(secret, c.prf1, c.credentialId, c.userId, c.aaguid);
 }
 
 /** Asks for the passkey and returns the Nostr secret key. */

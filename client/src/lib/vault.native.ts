@@ -16,6 +16,7 @@ export type Vault = {
   iv: string; // base64url
   ciphertext: string; // base64url
   userId?: string; // the passkey's user handle, base64url (the same as vault.ts)
+  aaguid?: string; // where the passkey is kept (the same as vault.ts; the iPhone app makes no passkey)
 };
 
 export class PasskeyUnsupportedError extends Error {}

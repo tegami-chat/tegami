@@ -23,7 +23,7 @@ const STATS_URL = 'https://relay.tegami.chat/stats';
 export default function Settings() {
   const c = usePalette();
   const s = { ...settingsStyles(c), ...styles(c) };
-  const { myName, myAvatar, me, protectedByPasskey, setNotifications, recoveryBehind } = useTegami();
+  const { myName, myAvatar, me, protectedByPasskey, passkeyStore, setNotifications, recoveryBehind } = useTegami();
   const callNet = useCallNetwork();
   const aiPerm = useAiPermissions();
   const aiState = AI_LEVEL_SHORT[effectiveLevel(aiPerm, { layer: 'all' })];
@@ -70,7 +70,7 @@ export default function Settings() {
       </SettingsSection>
 
       <SettingsSection>
-        <LinkRow icon="key" symbol="person.crop.circle" label="アカウント" value={protectedByPasskey ? 'パスキー' : Platform.OS === 'web' ? 'このブラウザ' : 'この端末'} onPress={() => go('/settings/account')} />
+        <LinkRow icon="key" symbol="person.crop.circle" label="アカウント" value={protectedByPasskey ? (passkeyStore ?? 'パスキー') : Platform.OS === 'web' ? 'このブラウザ' : 'この端末'} onPress={() => go('/settings/account')} />
         <LinkRow icon="devices" symbol="laptopcomputer.and.iphone" label="ほかの端末で使う" onPress={() => go('/settings/devices')} />
       </SettingsSection>
 

@@ -5,7 +5,7 @@ import { Modal, Platform, Pressable, Share, StyleSheet, Text, View } from 'react
 import { AccountList } from '@/components/account-list';
 import { CodeScreen } from '@/components/code-screen';
 import { Dialog, DialogLayer } from '@/components/dialog';
-import { ActionRow, CustomRow, LinkRow, PersonRow, SettingsPage, SettingsSection, TextRow, settingsStyles } from '@/components/settings-ui';
+import { ActionRow, CustomRow, LinkRow, PersonRow, SettingsPage, SettingsSection, TextRow, ValueRow, settingsStyles } from '@/components/settings-ui';
 import { Palette, usePalette } from '@/constants/theme';
 import { DEVICE_SHOW_SECONDS, thisDevice } from '@/lib/devices';
 import { shortId, useTegami } from '@/lib/tegami';
@@ -17,6 +17,7 @@ export default function AccountSettings() {
   const {
     myName,
     protectedByPasskey,
+    passkeyStore,
     recoveryOn,
     makeRecoveryCode,
     turnOffRecovery,
@@ -271,6 +272,7 @@ export default function AccountSettings() {
         <CustomRow>
           <AccountList flat={Platform.OS === 'ios'} />
         </CustomRow>
+        {protectedByPasskey && passkeyStore ? <ValueRow label="パスキーの保存先" value={passkeyStore} /> : null}
       </SettingsSection>
 
       <SettingsSection
