@@ -5,8 +5,9 @@ import { Modal, Platform, Pressable, Share, StyleSheet, Text, View } from 'react
 import { AccountList } from '@/components/account-list';
 import { CodeScreen } from '@/components/code-screen';
 import { Dialog, DialogLayer } from '@/components/dialog';
-import { ActionRow, CustomRow, LinkRow, SettingsPage, SettingsSection, TextRow, settingsStyles } from '@/components/settings-ui';
+import { ActionRow, CustomRow, LinkRow, PersonRow, SettingsPage, SettingsSection, TextRow, settingsStyles } from '@/components/settings-ui';
 import { Palette, usePalette } from '@/constants/theme';
+import { DEVICE_SHOW_SECONDS, thisDevice } from '@/lib/devices';
 import { shortId, useTegami } from '@/lib/tegami';
 
 /** The account: which ones are on this device, how the key is kept, another device, recovery, deleting. */
@@ -25,6 +26,10 @@ export default function AccountSettings() {
     deleteAccount,
     prepareLogout,
     codeForLogout,
+    devices,
+    thisDeviceId,
+    deviceLogoutAsked,
+    askDeviceLogout,
   } = useTegami();
   const accountLabel = myName || (me ? shortId(me) : '');
   // 'logout' (the person can log back in with this passkey), 'logout-cannot' (they could not: write the code down
@@ -33,6 +38,9 @@ export default function AccountSettings() {
   const [logoutBusy, setLogoutBusy] = useState(false);
   // The recovery code shown before such a logout. Pressing 保管しました logs out.
   const [logoutCode, setLogoutCode] = useState<string | null>(null);
+  // The device whose logout the person is being asked to confirm.
+  const [logoutOf, setLogoutOf] = useState<{ id: string; n: string } | null>(null);
+  const [askFailed, setAskFailed] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteFailed, setDeleteFailed] = useState(false);
 
@@ -76,6 +84,29 @@ export default function AccountSettings() {
       setLogoutBusy(false);
     }
   }
+
+  async function askLogout() {
+    const target = logoutOf;
+    setLogoutOf(null);
+    if (!target) return;
+    setAskFailed(false);
+    try {
+      await askDeviceLogout(target.id);
+    } catch {
+      setAskFailed(true);
+    }
+  }
+
+  // This device is always in the list, even before its first record has gone out.
+  const nowSec = Math.floor(Date.now() / 1000);
+  const mine = thisDevice();
+  const rows = [
+    ...(devices.some((d) => d.id === thisDeviceId) ? [] : [{ id: thisDeviceId, n: mine.n, t: mine.t, at: nowSec }]),
+    ...devices,
+  ]
+    .filter((d) => nowSec - d.at < DEVICE_SHOW_SECONDS)
+    .sort((a, b) => b.at - a.at);
+  const usedAt = (at: number) => `最後に使った日時：${new Date(at * 1000).toLocaleString([], { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`;
 
   async function deleteEverywhere() {
     setConfirm(null);
@@ -145,7 +176,7 @@ export default function AccountSettings() {
         />
       )}
     </Modal>
-    <DialogLayer visible={!!confirm} onRequestClose={() => setConfirm(null)}>
+    <DialogLayer visible={!!confirm || !!logoutOf} onRequestClose={() => { setConfirm(null); setLogoutOf(null); }}>
       {confirm === 'logout' && (
         <Dialog
           title="ログアウトしますか？"
@@ -176,6 +207,17 @@ export default function AccountSettings() {
           buttons={[{ label: '閉じる', variant: 'outlined', onPress: () => setConfirm(null) }]}
         />
       )}
+      {logoutOf && (
+        <Dialog
+          title={`${logoutOf.n}からログアウトしますか？`}
+          text={`${logoutOf.n}にログアウトを頼みます。${logoutOf.n}が次にTegamiを開いた時に、その端末のアカウントとトークが消えます。電源が入っていない端末や、なくした端末は、頼みを受け取れないことがあります。なくした時は「新しいアカウントに引っ越す」を使ってください。`}
+          onClose={() => setLogoutOf(null)}
+          buttons={[
+            { label: 'キャンセル', variant: 'outlined', onPress: () => setLogoutOf(null) },
+            { label: '頼む', variant: 'danger', onPress: () => void askLogout() },
+          ]}
+        />
+      )}
       {confirm === 'everywhere' && (
         <Dialog
           title={`${accountLabel}のアカウントを削除しますか？`}
@@ -203,6 +245,23 @@ export default function AccountSettings() {
         <CustomRow>
           <AccountList flat={Platform.OS === 'ios'} />
         </CustomRow>
+      </SettingsSection>
+
+      <SettingsSection
+        title="ログイン中の端末"
+        footer={[askFailed && failed('ログアウトを頼む'), 'ほかの端末のログアウトは頼みです。その端末がTegamiを開くまで、アカウントは残ります。']}>
+        {rows.map((d) => (
+          <PersonRow
+            key={d.id}
+            testID={`device-${d.id === thisDeviceId ? 'this' : d.id}`}
+            label={d.n}
+            detail={usedAt(d.at)}
+            side={d.id === thisDeviceId ? 'この端末' : deviceLogoutAsked[d.id] && deviceLogoutAsked[d.id] >= d.at - 5 ? 'ログアウトを頼みました' : undefined}
+            actionLabel={d.id === thisDeviceId || (deviceLogoutAsked[d.id] && deviceLogoutAsked[d.id] >= d.at - 5) ? undefined : 'ログアウト'}
+            actionAriaLabel={`${d.n}からログアウト`}
+            onAction={() => setLogoutOf({ id: d.id, n: d.n })}
+          />
+        ))}
       </SettingsSection>
 
       <SettingsSection

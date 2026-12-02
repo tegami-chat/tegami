@@ -2,8 +2,8 @@
 // same props). A page is the system's inset grouped list, the one the Settings app uses: a SwiftUI
 // Form hosted in the screen, a Section for each block, and the system's own Toggle, Picker, Button
 // and Label for the rows. https://docs.expo.dev/versions/v57.0.0/sdk/ui/swift-ui/form/
-import { Button, Form, HStack, Host, Image, Label, Picker, RNHostView, Section, Spacer, Text, Toggle } from '@expo/ui/swift-ui';
-import { accessibilityIdentifier, accessibilityLabel, background, buttonStyle, disabled, foregroundStyle, labelsHidden, lineLimit, pickerStyle, scrollContentBackground, tag, tint } from '@expo/ui/swift-ui/modifiers';
+import { Button, Form, HStack, Host, Image, Label, Picker, RNHostView, Section, Spacer, Text, Toggle, VStack } from '@expo/ui/swift-ui';
+import { accessibilityIdentifier, accessibilityLabel, background, buttonStyle, disabled, font, foregroundStyle, labelsHidden, lineLimit, pickerStyle, scrollContentBackground, tag, tint } from '@expo/ui/swift-ui/modifiers';
 import { type ReactElement, type ReactNode } from 'react';
 import { View } from 'react-native';
 
@@ -111,12 +111,16 @@ export function ValueRow({ label, value, symbol }: ValueRowProps) {
 }
 
 /** A row with a name and one button at its end (unblock, switch off). */
-export function PersonRow({ label, actionLabel, onAction, testID, actionAriaLabel }: PersonRowProps) {
+export function PersonRow({ label, actionLabel, onAction, testID, actionAriaLabel, detail, side }: PersonRowProps) {
   return (
     <HStack spacing={8} modifiers={testID ? [accessibilityIdentifier(testID)] : []}>
-      <Text modifiers={[lineLimit(1)]}>{label}</Text>
+      <VStack alignment="leading" spacing={2}>
+        <Text modifiers={[lineLimit(1)]}>{label}</Text>
+        {detail ? <Text modifiers={[secondary, font({ size: 13 })]}>{detail}</Text> : <></>}
+      </VStack>
       <Spacer />
-      <Button label={actionLabel} onPress={onAction} modifiers={[buttonStyle('borderless'), ...(actionAriaLabel ? [accessibilityLabel(actionAriaLabel)] : [])]} />
+      {side ? <Text modifiers={[secondary]}>{side}</Text> : <></>}
+      {actionLabel && onAction ? <Button label={actionLabel} onPress={onAction} modifiers={[buttonStyle('borderless'), ...(actionAriaLabel ? [accessibilityLabel(actionAriaLabel)] : [])]} /> : <></>}
     </HStack>
   );
 }

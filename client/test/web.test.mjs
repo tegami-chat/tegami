@@ -5556,6 +5556,40 @@ async function main() {
       await u.context.close();
     });
 
+    await test('Devices: my devices list each other; 「ログアウト」 asks another one to remove the account; the asked device does', async () => {
+      const sk = generateSecretKey();
+      const device = async () => {
+        const u = await newUser(browser, { authenticator: false });
+        await u.page.evaluate((h) => localStorage.setItem('tegami.account', JSON.stringify({ secretHex: h })), Buffer.from(sk).toString('hex'));
+        await u.page.reload();
+        await waitOpen(u.page);
+        return u;
+      };
+      const a = await device();
+      const a2 = await device();
+      await gotoOpen(a.page, '/settings/account', 'ログイン中の端末');
+      // Each lists the other (a record goes out a moment after opening and arrives through the relay).
+      await a.page.getByTestId('device-this').waitFor();
+      await a.page.waitForFunction(() => document.querySelectorAll('[data-testid^="device-"]').length >= 2, null, { timeout: 20000 });
+      const row = await a.page.getByTestId('device-this').innerText();
+      assert(row.includes('この端末') && row.includes('最後に使った日時'), `this device's row: ${row}`);
+      await shot(a.page, 'devices-list', '設定のアカウントの「ログイン中の端末」。この端末とほかの端末が並ぶ');
+      await gotoOpen(a2.page, '/settings/account', 'ログイン中の端末');
+      await a2.page.waitForFunction(() => document.querySelectorAll('[data-testid^="device-"]').length >= 2, null, { timeout: 20000 });
+      // Ask the other one to log out: the dialog says it is a request.
+      await a.page.getByRole('button', { name: /からログアウト$/ }).click();
+      await waitText(a.page, 'に、ログアウトを頼みます'.replace('に、', 'に'));
+      await shot(a.page, 'devices-logout-dialog', '他の端末の「ログアウト」を押した時の確認（頼みであることを言う）');
+      await a.page.getByTestId('dialog').getByRole('button', { name: '頼む', exact: true }).click();
+      await waitText(a.page, 'ログアウトを頼みました');
+      // The asked device removes the account from itself the next time it hears (it is open, so at once).
+      await button(a2.page, 'アカウントを作成').waitFor({ timeout: 20000 });
+      assert((await sealedNames(a2.page)).length === 0, 'the asked device kept its records');
+      // The device that asked is still logged in.
+      assert(!(await text(a.page)).includes('アカウントを作成'), 'the device that asked was logged out');
+      for (const u of [a, a2]) await u.context.close();
+    });
+
     await test('Delete account: the relay forgets the key, its backup and its mailbox; another device of it is told; messages to it are not kept', async () => {
       const sk = generateSecretKey();
       const hex = getPublicKey(sk);

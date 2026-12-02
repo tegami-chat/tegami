@@ -103,6 +103,7 @@ import {
 } from './own-sync';
 import { bundleSecret, cleanStamps, sendTransfer, type Bundle } from './transfer';
 import { disablePush, enablePush, refreshPush, replaceSubscription, type PushState } from './push';
+import { DEVICE_KIND, DEVICE_LOGOUT_KIND, DEVICE_REFRESH_MS, DEVICE_SHOW_SECONDS, deviceId, mergeDevice, parseDevice, parseLogout, thisDevice, type DeviceInfo } from './devices';
 import { SIGNAL_KIND, freshSignal, wrapQuiet, wrapSignal } from './signal';
 import { type Page, catchUp } from './catch-up';
 import {
@@ -496,6 +497,14 @@ type TegamiState = {
    * the key (DELETE /account), then this device's copy. Throws when the relay did not confirm.
    */
   deleteAccount: () => Promise<void>;
+  /** The devices logged in to the open account that were heard from in the last 30 days, newest first (this one included). */
+  devices: DeviceInfo[];
+  /** This device's id in `devices`. */
+  thisDeviceId: string;
+  /** Ids of devices I asked to log out, with the time (seconds). */
+  deviceLogoutAsked: Record<string, number>;
+  /** Asks another of my devices to remove the account from itself. */
+  askDeviceLogout: (id: string) => Promise<void>;
 };
 
 const Ctx = createContext<TegamiState | null>(null);
@@ -695,6 +704,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const ledgerRef = useRef<Ledger | null>(null);
   // A ledger from my other device: applied by the code below the receiving effect.
   const applySyncRef = useRef<(remote: Ledger) => void>(() => {});
+  // A device record or a logout request from my own key (set by the code below deleteAccount).
+  const deviceRumorRef = useRef<(rumor: ReturnType<typeof nip59.createRumor>) => void>(() => {});
   // My「AIに読ませない」as my other device changed it (set by the code after setMyNoAi).
   const takeMyNoAiRef = useRef<(on: boolean) => void>(() => {});
 
@@ -1088,6 +1099,12 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
             stampsRef.current = list;
             setStamps(list);
             for (const st of list) void openFile(`stamp:${st.sha256}`, st).catch(() => {});
+            return;
+          }
+          if (rumor.kind === DEVICE_KIND || rumor.kind === DEVICE_LOGOUT_KIND) {
+            // My devices' records, and a request from one of them to log out another. Only from my own key.
+            if (rumor.pubkey !== me) return;
+            deviceRumorRef.current(rumor);
             return;
           }
           if (rumor.kind === ACCOUNT_SYNC_KIND) {
@@ -3486,9 +3503,74 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     await forgetPasskey(passkey);
   }, [secret, turnOffRecovery, removeFromDevice]);
 
+  // ---------- the devices logged in to this account (lib/devices.ts) ----------
+  const [devices, setDevices] = useState<DeviceInfo[]>(() => load<DeviceInfo[]>(k('devices'), []));
+  const [deviceLogoutAsked, setDeviceLogoutAsked] = useState<Record<string, number>>(() => load<Record<string, number>>(k('deviceLogoutAsked'), {}));
+  const thisDeviceId = useMemo(() => (loaded && secret ? deviceId() : ''), [loaded, secret]);
+  const devicesRef = useRef(devices);
+  devicesRef.current = devices;
+
+  /** Tells my other devices that this one is here: its name, its kind and the time. */
+  const sendDeviceRecord = useCallback(async () => {
+    if (!secret || !me || !pool.current || !thisDeviceId) return;
+    const now = Math.floor(Date.now() / 1000);
+    const { n, t } = thisDevice();
+    const rumor = nip59.createRumor({ kind: DEVICE_KIND, content: JSON.stringify({ v: 1, id: thisDeviceId, n, t }), tags: [['p', me]], created_at: now }, secret);
+    // This device's own row is made here, so it shows at once and without waiting for the relay.
+    const next = mergeDevice(devicesRef.current, { id: thisDeviceId, n, t, at: now }, now);
+    save(k('devices'), next);
+    setDevices(next);
+    await publishOne(pool.current, RELAYS, wrapQuiet(rumor, secret, me), authRef.current ?? undefined);
+  }, [secret, me, thisDeviceId]);
+  useEffect(() => {
+    if (!loaded || !secret || !thisDeviceId) return;
+    const send = () => void sendDeviceRecord().catch(() => {});
+    // The connection may not be up yet when the app opens: try again once a little later.
+    const first = setTimeout(send, 2500);
+    const timer = setInterval(send, DEVICE_REFRESH_MS);
+    return () => {
+      clearTimeout(first);
+      clearInterval(timer);
+    };
+  }, [loaded, secret, thisDeviceId, sendDeviceRecord]);
+
+  /** Asks another of my devices to remove this account from itself. */
+  const askDeviceLogout = useCallback(
+    async (id: string) => {
+      if (!secret || !me || !pool.current || id === thisDeviceId) return;
+      const now = Math.floor(Date.now() / 1000);
+      const rumor = nip59.createRumor({ kind: DEVICE_LOGOUT_KIND, content: JSON.stringify({ v: 1, to: id }), tags: [['p', me]], created_at: now }, secret);
+      if (!(await publishOne(pool.current, RELAYS, wrapQuiet(rumor, secret, me), authRef.current ?? undefined))) throw new Error('not sent');
+      const asked = { ...deviceLogoutAsked, [id]: now };
+      save(k('deviceLogoutAsked'), asked);
+      setDeviceLogoutAsked(asked);
+    },
+    [secret, me, thisDeviceId, deviceLogoutAsked],
+  );
+
+  deviceRumorRef.current = (rumor) => {
+    if (!loaded || !thisDeviceId) return;
+    if (rumor.kind === DEVICE_LOGOUT_KIND) {
+      // Meant for this device, and not an old request (the relay keeps envelopes 30 days).
+      if (parseLogout(rumor.content) !== thisDeviceId || Math.floor(Date.now() / 1000) - rumor.created_at > DEVICE_SHOW_SECONDS) return;
+      void removeFromDevice().catch(() => {});
+      return;
+    }
+    const d = parseDevice(rumor.content, rumor.created_at);
+    if (!d || d.id === thisDeviceId) return;
+    const next = mergeDevice(devicesRef.current, d);
+    if (JSON.stringify(next) === JSON.stringify(devicesRef.current)) return;
+    save(k('devices'), next);
+    setDevices(next);
+  };
+
   const value: TegamiState = {
     removeFromDevice,
     deleteAccount,
+    devices,
+    thisDeviceId,
+    deviceLogoutAsked,
+    askDeviceLogout,
     newCode,
     dismissNewCode,
     prepareLogout,

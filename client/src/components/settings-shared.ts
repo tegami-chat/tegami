@@ -24,7 +24,8 @@ export type SwitchRowProps = Icons & { label: string; value: boolean; onChange: 
 export type ActionRowProps = { label: string; onPress: () => void; danger?: boolean; disabled?: boolean };
 export type InlineActionProps = { label: string; onPress: () => void; danger?: boolean; disabled?: boolean; testID?: string };
 export type ValueRowProps = Icons & { label: string; value: string };
-export type PersonRowProps = { label: string; actionLabel: string; onAction: () => void; testID?: string; actionAriaLabel?: string };
+/** `detail` is a small second line under the name; `side` is plain text at the end where the action would be (a row with no action). */
+export type PersonRowProps = { label: string; actionLabel?: string; onAction?: () => void; testID?: string; actionAriaLabel?: string; detail?: string; side?: string };
 export type PickerOption = { value: string; label: string };
 export type PickerRowProps = { label: string; options: PickerOption[]; value: string; onChange: (value: string) => void; testID: string; optionTestID?: string };
 export type ThemeRowProps = Icons;

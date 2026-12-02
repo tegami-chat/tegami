@@ -165,16 +165,22 @@ export const ValueRow = cardRow(function ValueRow({ label, value, icon }: ValueR
 });
 
 /** A row with a name and one button at its end (unblock, switch off). */
-export const PersonRow = cardRow(function PersonRow({ label, actionLabel, onAction, testID, actionAriaLabel }: PersonRowProps) {
+export const PersonRow = cardRow(function PersonRow({ label, actionLabel, onAction, testID, actionAriaLabel, detail, side }: PersonRowProps) {
   const s = settingsStyles(usePalette());
   return (
     <View style={s.groupRow} testID={testID}>
-      <Text style={s.label} numberOfLines={1}>
-        {label}
-      </Text>
-      <Pressable style={s.inlineBtn} onPress={onAction} role="button" aria-label={actionAriaLabel}>
-        <Text style={s.action}>{actionLabel}</Text>
-      </Pressable>
+      <View style={{ flex: 1 }}>
+        <Text style={[s.label, { flex: 0 }]} numberOfLines={1}>
+          {label}
+        </Text>
+        {detail ? <Text style={s.note}>{detail}</Text> : null}
+      </View>
+      {side ? <Text style={s.rowValue}>{side}</Text> : null}
+      {actionLabel && onAction ? (
+        <Pressable style={s.inlineBtn} onPress={onAction} role="button" aria-label={actionAriaLabel}>
+          <Text style={s.action}>{actionLabel}</Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 });
