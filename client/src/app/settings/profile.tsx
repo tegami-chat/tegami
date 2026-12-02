@@ -49,7 +49,7 @@ export default function ProfileSettings() {
             style={[s.input, onPhone && s.inputInList]}
             value={myName}
             onChangeText={setMyName}
-            placeholder="相手に表示される名前"
+            placeholder="名前"
             placeholderTextColor={c.muted}
           />
         </CustomRow>

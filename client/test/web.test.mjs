@@ -149,12 +149,14 @@ function preferOpenScreen(page) {
   page.getByText = (...args) => find(...args).last();
 }
 
-async function newUser(browser, { prf = true, wrap = {}, authenticator = true, origin = ORIGIN, desktop = false } = {}) {
+async function newUser(browser, { prf = true, wrap = {}, authenticator = true, origin = ORIGIN, desktop = false, askName = false } = {}) {
   const context = await browser.newContext(
     SHOTS ? { viewport: { width: 390, height: 760 }, deviceScaleFactor: 2 } : NARROW ? { viewport: { width: 390, height: 760 } } : { viewport: { width: 1280, height: 800 } },
   );
   await context.addInitScript(wrapper(wrap));
   await context.addInitScript(RECORDER);
+  // The first account is asked for a name once (and the name goes out in profile cards); most tests are about something else, so it counts as asked.
+  if (!askName) await context.addInitScript(() => { try { localStorage.setItem('tegami.nameAsked', 'true'); } catch {} });
   // The desktop app's preload marks its window like this (desktop/preload.js).
   if (desktop) await context.addInitScript(() => { window.tegamiDesktop = { desktop: true }; });
   const page = await context.newPage();
@@ -256,8 +258,13 @@ const infoArea = (page) => (NARROW ? page : page.getByRole('complementary'));
 /** Leaves the person's details: back on a phone, the close button of the column on a desktop. */
 const closeInfo = (page) => button(page, NARROW ? '戻る' : '閉じる').click();
 
+/** The first screen of a new account asks for a name (and a picture, which is not needed): most tests just give one. */
+async function giveName(page, name = 'なまえ') {
+  await page.getByPlaceholder('名前', { exact: true }).fill(name);
+  await page.getByRole('button', { name: '次へ', exact: true }).click();
+}
 async function waitOpen(page) {
-  const skip = page.getByRole('button', { name: 'あとで決める' });
+  const skip = page.getByRole('heading', { name: 'プロフィールを設定' });
   const isOpen = () =>
     page.evaluate(() => {
       const t = document.body.innerText;
@@ -268,7 +275,7 @@ async function waitOpen(page) {
     // A new account's recovery code comes first; most tests do not care about it.
     if (await kept.isVisible().catch(() => false)) await kept.click().catch(() => {});
     // A new account is asked for a name first; most tests do not care about it.
-    else if (await skip.isVisible().catch(() => false)) await skip.click().catch(() => {});
+    else if (await skip.isVisible().catch(() => false)) await giveName(page).catch(() => {});
     else if (await isOpen().catch(() => false)) return;
     await page.waitForTimeout(100);
   }
@@ -276,11 +283,11 @@ async function waitOpen(page) {
 }
 /** A new account asks for a name first; tests that open an invite link right after starting skip it. */
 async function skipName(page) {
-  const skip = page.getByRole('button', { name: 'あとで決める' });
+  const skip = page.getByRole('heading', { name: 'プロフィールを設定' });
   const kept = page.getByRole('button', { name: '保管しました', exact: true });
   if (await kept.waitFor({ state: 'visible', timeout: 3000 }).then(() => true, () => false)) await kept.click();
   await skip.waitFor({ state: 'visible', timeout: 10000 }).catch(() => {});
-  if (await skip.isVisible().catch(() => false)) await skip.click();
+  if (await skip.isVisible().catch(() => false)) await giveName(page);
 }
 /** The moving link's key leaves the address bar (within a moment of loading). */
 async function keyLeavesAddressBar(page) {
@@ -423,7 +430,7 @@ async function stopRelay() {
   });
 }
 /** Every envelope on the dev relay addressed to this pubkey (read with a throwaway login). */
-function envelopesFor(hex) {
+function envelopesFor(hex, { loud = false } = {}) {
   const secret = generateSecretKey();
   return new Promise((ok, fail) => {
     const ws = new WebSocket(`ws://localhost:${RELAY_PORT}`);
@@ -444,10 +451,22 @@ function envelopesFor(hex) {
       } else if (m[0] === 'EOSE') {
         clearTimeout(timer);
         ws.close();
-        ok(found);
+        // loud: only what rings (messages), not the quiet records an account sends to its own key (its devices, its lists).
+        ok(loud ? found.filter((e) => !e.tags.some((t) => t[0] === 't' && t[1] === 'quiet')) : found);
       }
     });
   });
+}
+/** The count once it has stopped changing (a device's record to its own key goes out a few seconds after it opens). */
+async function settledEnvelopes(hex) {
+  let last = -1;
+  for (let i = 0; i < 12; i++) {
+    await new Promise((r) => setTimeout(r, 1000));
+    const n = (await envelopesFor(hex)).length;
+    if (i >= 3 && n === last) return n;
+    last = n;
+  }
+  return last;
 }
 const unreadBadges = (page) => page.locator('[data-testid="unread"]');
 /** A chat message (kind 14) from `secret` to `to`, as another Nostr app would write it. */
@@ -637,16 +656,41 @@ async function main() {
     });
 
     await test('Name screen: a new account is asked for a name once, and the name is kept', async () => {
-      const u = await newUser(browser, { prf: false });
+      const u = await newUser(browser, { prf: false, askName: true });
       await button(u.page, 'アカウントを作成').click();
       await button(u.page, 'パスキーを使わずに始める').click();
-      await waitText(u.page, '名前を入れてください');
-      await u.page.getByPlaceholder('相手に表示される名前').fill('テスト太郎');
-      await button(u.page, '決める').click();
+      await waitText(u.page, 'プロフィールを設定');
+      await shot(u.page, 'name-screen', 'アカウントを作った直後。名前を入れて「次へ」。丸いアイコンを押すと写真を選べる');
+      // Only 「名前」 in the field, no way to put it off, and 「次へ」 does not work while the name is empty.
+      const t = await text(u.page);
+      assert(!t.includes('あとで決める') && !t.includes('相手に表示される名前') && !t.includes('決める'), `old words on the name screen: ${t}`);
+      assert((await u.page.getByPlaceholder('名前', { exact: true }).count()) === 1, 'the field has no 「名前」');
+      assert(await button(u.page, '次へ').isDisabled(), '「次へ」 works with no name');
+      // A picture can be chosen here, the same way as in settings.
+      const png = Buffer.from(
+        await u.page.evaluate(() => {
+          const cv = document.createElement('canvas');
+          cv.width = 400;
+          cv.height = 300;
+          const g = cv.getContext('2d');
+          g.fillStyle = '#b5452f';
+          g.fillRect(0, 0, 400, 300);
+          return cv.toDataURL('image/png').split(',')[1];
+        }),
+        'base64',
+      );
+      const chooser = u.page.waitForEvent('filechooser');
+      await u.page.getByTestId('name-gate-avatar').click();
+      await (await chooser).setFiles({ name: 'avatar.png', mimeType: 'image/png', buffer: png });
+      await u.page.getByTestId('avatar-img').first().waitFor({ timeout: 15000 });
+      await u.page.getByPlaceholder('名前', { exact: true }).fill('テスト太郎');
+      assert(await button(u.page, '次へ').isEnabled(), '「次へ」 does not work with a name');
+      await button(u.page, '次へ').click();
       await u.page.waitForFunction(() => !!document.querySelector('[aria-label="友だち追加"], [role="tab"]'), null, { timeout: 15000 });
       await u.page.goto(ORIGIN + '/settings/profile');
       await u.page.waitForFunction(() => [...document.querySelectorAll('input')].some((i) => i.value === 'テスト太郎'), null, { timeout: 15000 });
-      assert(!(await text(u.page)).includes('名前を入れてください'), 'asked again');
+      assert(!(await text(u.page)).includes('プロフィールを設定'), 'asked again');
+      await u.page.getByTestId('avatar-img').last().waitFor({ timeout: 15000 });
     });
 
     await test('PRF at create: starts with one prompt, reopens with the passkey', async () => {
@@ -1985,7 +2029,7 @@ async function main() {
       // The warning shows on the top list; the name is one page below it (no reload in between).
       await button(a.page, '戻る').click();
       await a.page.getByRole('button', { name: 'プロフィール', exact: true }).last().click();
-      const nameBox = a.page.getByPlaceholder('相手に表示される名前');
+      const nameBox = a.page.getByPlaceholder('名前', { exact: true });
       const setName = async (n) => {
         await nameBox.fill(n);
         await button(a.page, '戻る').click();
@@ -2362,8 +2406,8 @@ async function main() {
       const bt = NARROW ? await text(b.page) : await b.page.getByRole('main').innerText();
       assert(bt.split('あとで届く').length === 2, 'the other person sees it more than once');
       assert(!bt.includes('やめる分'), 'the stopped message was delivered');
-      assert((await envelopesFor(b.hex)).length === 1, `envelopes for B: ${(await envelopesFor(b.hex)).length}`);
-      assert((await envelopesFor(a.hex)).length === 1, `envelopes for my own devices: ${(await envelopesFor(a.hex)).length}`);
+      assert((await envelopesFor(b.hex, { loud: true })).length === 1, `envelopes for B: ${(await envelopesFor(b.hex, { loud: true })).length}`);
+      assert((await envelopesFor(a.hex, { loud: true })).length === 1, `envelopes for my own devices: ${(await envelopesFor(a.hex, { loud: true })).length}`);
       assert((await a.page.evaluate(() => JSON.parse(__tegamiStore.getItem('tegami.outbox')))).length === 0, 'the outbox is not empty');
 
       // Offline in the browser (no network at all): waits, then goes when the network returns.
@@ -2416,7 +2460,7 @@ async function main() {
         return i && i.complete && i.naturalWidth === 400;
       }, null, { timeout: 15000 });
       assert((await b.page.locator('img[alt="写真"]').count()) === 1, 'more than one photo arrived');
-      assert((await envelopesFor(b.hex)).length === 1, 'more than one envelope for B');
+      assert((await envelopesFor(b.hex, { loud: true })).length === 1, 'more than one envelope for B');
       for (const u of [a, b]) await u.context.close();
     });
 
@@ -2993,7 +3037,7 @@ async function main() {
         await button(u.page, 'パスキーを使わずに始める').click();
         await waitOpen(u.page);
         await u.page.goto(ORIGIN + '/settings/profile');
-        await u.page.getByPlaceholder('相手に表示される名前').fill(name);
+        await u.page.getByPlaceholder('名前', { exact: true }).fill(name);
         await u.page.waitForTimeout(300);
         // Up to the settings list, then the account page with the list of accounts.
         await button(u.page, '戻る').click();
@@ -4463,7 +4507,7 @@ async function main() {
         const s = JSON.parse(__tegamiStore.getItem('tegami.syncSent') || 'null');
         return s && s.hash.includes(JSON.stringify(Object.keys(JSON.parse(__tegamiStore.getItem('tegami.sync'))).find((k) => k.startsWith('c:'))));
       }, null, { timeout: 15000 });
-      const cOwn = (await envelopesFor(c.hex)).length;
+      const cOwn = await settledEnvelopes(c.hex);
 
       await a.page.goto(ORIGIN + '/settings/profile');
       await waitText(a.page, 'アイコンを変更');
@@ -5664,7 +5708,7 @@ async function main() {
       assert(backupsBefore >= 1, 'setup: no backup');
       await button(a.page, '戻る').click();
       await a.page.getByRole('button', { name: 'プロフィール', exact: true }).last().click();
-      await a.page.getByPlaceholder('相手に表示される名前').fill('けすひと');
+      await a.page.getByPlaceholder('名前', { exact: true }).fill('けすひと');
       await button(a.page, '戻る').click();
       await a.page.getByRole('button', { name: 'アカウント', exact: true }).last().click();
       await button(a.page, 'アカウントを削除').click();
