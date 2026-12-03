@@ -28,8 +28,8 @@ export default function MyAiScreen() {
   const owner = o ? (o.pubkey === me ? '自分' : personName(o.pubkey, contacts)) : '未確認';
   const all = effectiveLevel(p, { layer: 'all' });
   const own = setLevel(p, { layer: 'ai', id });
-  const levelValue = own === undefined ? `すべての友だちAIと同じ：${AI_LEVEL_SHORT[all]}` : AI_LEVEL_SHORT[effectiveLevel(p, { layer: 'ai', id })];
-  const markValue = choiceOf(m.ais[id]) === 'follow' ? `すべての友だちAIと同じ：${word(m.all)}` : word(aiMarkWanted(m, id, ''));
+  const levelValue = own === undefined ? AI_LEVEL_SHORT[all] : AI_LEVEL_SHORT[effectiveLevel(p, { layer: 'ai', id })];
+  const markValue = choiceOf(m.ais[id]) === 'follow' ? word(m.all) : word(aiMarkWanted(m, id, ''));
   const open = (pathname: string) => router.push({ pathname, params: { layer: 'ai', id } } as unknown as Href);
   const stopped = effectiveLevel(p, { layer: 'ai', id }) === 'none';
 

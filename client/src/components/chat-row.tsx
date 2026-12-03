@@ -7,7 +7,7 @@ import { AiOnline, DesktopAiTag } from '@/components/ai-online';
 import { Avatar } from '@/components/avatar';
 import { Palette, usePalette } from '@/constants/theme';
 import type { FileRef } from '@/lib/files';
-import type { Message } from '@/lib/tegami';
+import { isMyAi, useTegami, type Message } from '@/lib/tegami';
 
 function time(at: number) {
   const d = new Date(at * 1000);
@@ -49,6 +49,8 @@ export function ChatRow({
   onLongPress?: () => void;
 }) {
   const c = usePalette();
+  // The own desktop AI shows the tag 「デスクトップ版」 in place of its model, like the API-key AI shows 「APIキー」.
+  const ownAi = useTegami().contacts.some((x) => x.pubkey === peer && isMyAi(x));
   const s = styles(c);
   const webMenu =
     Platform.OS === 'web' && onLongPress
@@ -72,7 +74,7 @@ export function ChatRow({
           <View style={s.nameRow}>
             <Text style={s.name} numberOfLines={1}>
               {name}
-              {model ? <Text style={s.model}>  {model}</Text> : null}
+              {model && !ownAi ? <Text style={s.model}>  {model}</Text> : null}
             </Text>
             {tag ?? (
               <>

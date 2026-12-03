@@ -88,5 +88,5 @@ const s = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 0 },
   // The ink of 「動いている」 sits a little low in its line box, so the dot goes 1px down to look level.
   dot: { width: 8, height: 8, borderRadius: 4, transform: [{ translateY: 1 }] },
-  text: { fontSize: 12, fontWeight: '500' },
+  text: { fontSize: 12, fontWeight: '500', flexShrink: 0 },
 });
