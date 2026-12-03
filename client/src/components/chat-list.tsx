@@ -336,7 +336,7 @@ export function ChatList({
                 <>
                   {aiFeaturesShown && aiWidenedAt > 0 && (
                     <Pressable style={s.strangers} onPress={() => router.push('/ai' as Href)} role="button" testID="ai-widened">
-                      <Text style={s.strangersText}>ほかの端末でAIの権限が増えました。心当たりがなければ設定の「AI」で確認してください。</Text>
+                      <Text style={s.strangersText}>ほかの端末でAIの権限が増えました。心当たりがなければ「AI」のタブで確認してください。</Text>
                       <MaterialIcons name="chevron-right" size={22} color={c.muted} />
                     </Pressable>
                   )}

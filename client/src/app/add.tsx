@@ -405,13 +405,13 @@ export default function Add() {
           {aiFeaturesShown && peer && pairCodeOf(invite) ? (
             <View style={s.mineRow}>
               <View style={{ flex: 1 }}>
-                <Text style={s.mineLabel}>自分のAIとして追加</Text>
+                <Text style={s.mineLabel}>自分の友だちAIとして追加</Text>
                 <Text style={s.model}>自分のパソコンに出たQRコードのときだけオン</Text>
               </View>
               <SystemSwitch
                 value={asMine}
                 onValueChange={setAsMine}
-                aria-label="自分のAIとして追加"
+                aria-label="自分の友だちAIとして追加"
               />
             </View>
           ) : null}

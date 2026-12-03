@@ -30,7 +30,7 @@ const T = {
   open: () => (JA() ? 'Tegamiを開く' : 'Open Tegami'),
   login: () => (JA() ? 'ログイン時に起動' : 'Open at login'),
   quit: () => (JA() ? '終了' : 'Quit'),
-  aiScreen: () => (JA() ? 'AIの友だち…' : 'AI friends…'),
+  aiScreen: () => (JA() ? '友だちAI…' : 'AI friends…'),
   stopAi: () => (JA() ? '止める' : 'Stop'),
   startAi: () => (JA() ? '動かす' : 'Start'),
   status: (s) =>
@@ -43,7 +43,7 @@ const T = {
     })[s] ?? s,
   newMessage: () => (JA() ? '新しいメッセージがあります' : 'You have a new message'),
   troubleTitle: (name) => (JA() ? `「${name}」のAIが起動できません` : `The AI "${name}" cannot start`),
-  troubleBody: () => (JA() ? '「AIの友だち」の画面を開いて、確かめてください。' : 'Open the AI friends screen to see why.'),
+  troubleBody: () => (JA() ? '「友だちAI」の画面を開いて、確かめてください。' : 'Open the AI friends screen to see why.'),
   restartToUpdate: () => (JA() ? '再起動して新しい版にする' : 'Restart to update'),
   updateReady: (v) => (JA() ? `新しい版（${v}）を入れる準備ができました` : `Tegami ${v} is ready`),
   updateBody: () => (JA() ? 'Tegamiを終了した時に入れ替わります。' : 'It is installed when Tegami quits.'),

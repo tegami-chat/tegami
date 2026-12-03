@@ -10,10 +10,10 @@ import { personName, type Contact } from '@/lib/tegami';
 export const AI_ACTION_LABEL: Record<AiAction, string> = {
   contacts: '友だちの一覧を見る',
   read: 'トークを読む',
-  draft: '返信の下書きを作る',
+  draft: '返事の下書きを作る',
   send: '確認してから送る',
   autosend: '確認なしで送る',
-  otherAi: 'ほかの人のAIと話す',
+  otherAi: '相手のAIと話す',
 };
 
 /**
@@ -77,10 +77,10 @@ export function OwnerRow({ contact, contacts, me, style }: { contact: Contact | 
     <View
       testID={o ? 'owner-signed' : 'owner-unknown'}
       accessible
-      aria-label={o ? `持ち主は${name}。署名を確かめました` : '持ち主は未確認。署名がありません'}
+      aria-label={o ? `動かしている人は${name}。署名を確かめました` : '動かしている人は未確認。署名がありません'}
       style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4 }}>
       <MaterialIcons name={o ? 'verified-user' : 'remove-moderator'} size={16} color={o ? c.accent : c.muted} />
-      <Text style={[style, o ? { color: c.text } : null]}>{o ? `持ち主：${name}` : '持ち主：未確認'}</Text>
+      <Text style={[style, o ? { color: c.text } : null]}>{o ? `動かしている人：${name}` : '動かしている人：未確認'}</Text>
     </View>
   );
 }

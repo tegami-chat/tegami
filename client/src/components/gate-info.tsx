@@ -16,7 +16,7 @@ const ALL_PILLARS: { icon: PillarIconName; title: string; body: string }[] = [
   {
     icon: 'ai-friend',
     title: 'AIを自由に使う',
-    body: '自分のAIを友だちとしてつなげられます。自宅のパソコンで動くAIをつなげば、AIがメッセージを読んだり送ったりできます。AIを使わないことも、相手のAIに自分のメッセージを読ませないことも、あなたの自由です。',
+    body: '自分の友だちAIを追加できます。デスクトップ版で動くAIをつなげば、AIがメッセージを読んだり送ったりできます。AIを使わないことも、相手のAIに自分のメッセージを読ませないことも、あなたの自由です。',
   },
   {
     icon: 'no-peeking',
@@ -38,14 +38,14 @@ const ALL_FEATURES = [
   'スマホとパソコンで同時利用',
   '機種変更の引き継ぎ',
   'ブロックと通報',
-  '自分のAIとトーク',
+  '友だちAIとトーク',
   '複数のアカウント',
   'トーク履歴をいつでも書き出し',
 ];
 
 // Where the AI screens are hidden (lib/features.ts), the page does not offer AI either.
 const PILLARS = aiFeaturesShown ? ALL_PILLARS : ALL_PILLARS.filter((p) => p.icon !== 'ai-friend');
-const FEATURES = aiFeaturesShown ? ALL_FEATURES : ALL_FEATURES.filter((f) => f !== '自分のAIとトーク');
+const FEATURES = aiFeaturesShown ? ALL_FEATURES : ALL_FEATURES.filter((f) => f !== '友だちAIとトーク');
 
 const STEPS = [
   { title: '「はじめる」を押す', body: '電話番号もメールアドレスもいりません。' },

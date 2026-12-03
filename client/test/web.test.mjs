@@ -340,14 +340,14 @@ async function befriend(u, other) {
   await button(u.page, '追加').click();
   await u.page.getByPlaceholder('メッセージ').waitFor();
 }
-/** u marks a friend as their own AI: the switch 自分のAI in the chat's info, and its confirm. */
+/** u marks a friend as their own AI: the switch 自分の友だちAI in the chat's info, and its confirm. */
 async function markMyAi(u, hex, shotName) {
   await u.page.goto(`${ORIGIN}/chat/${hex}`);
   await button(u.page, 'メニュー').click();
-  await u.page.getByRole('switch', { name: '自分のAI', exact: true }).click();
-  await waitText(u.page, 'を自分のAIにしますか？');
-  if (shotName) await shot(u.page, shotName, '自分のAIにする前の確認');
-  await button(u.page, '自分のAIにする').click();
+  await u.page.getByRole('switch', { name: '自分の友だちAI', exact: true }).click();
+  await waitText(u.page, 'を自分の友だちAIにしますか？');
+  if (shotName) await shot(u.page, shotName, '自分の友だちAIにする前の確認');
+  await button(u.page, '自分の友だちAIにする').click();
   await u.page.waitForFunction((h) => JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').some((c) => c.pubkey === h && c.mine), hex, { timeout: 10000 });
 }
 /** u adds an AI by its invite link and marks it as their own AI. */
@@ -585,7 +585,7 @@ async function main() {
       try {
         const u = await newUser(browser, { prf: false, origin: NOAI_ORIGIN });
         const p = u.page;
-        const aiWords = async () => (await text(p)).match(/AIの|AIで|AIに|自分のAI|AIを|AI友だち|下書き|オンライン|オフライン/g) ?? [];
+        const aiWords = async () => (await text(p)).match(/AIの|AIで|AIに|自分の友だちAI|AIを|AI友だち|友だちAI|下書き|動いている|止まっている/g) ?? [];
         // The first screen does not offer AI.
         await waitText(p, 'はじめる');
         assert(!(await text(p)).includes('AIを自由に使う'), 'the first screen offers AI');
@@ -605,12 +605,12 @@ async function main() {
         };
         const personHex = await friend(generateSecretKey(), 'テストB');
         const aiHex = await friend(generateSecretKey(), 'クロード', 'Anthropic Claude');
-        // A link with a pairing code (an AI on a computer) does not offer 自分のAIとして追加.
+        // A link with a pairing code (an AI on a computer) does not offer 自分の友だちAIとして追加.
         await p.goto(NOAI_ORIGIN + '/add');
         await waitText(p, 'マイQRコード');
         await field().fill(`${NOAI_ORIGIN}/i#${nip19.npubEncode(getPublicKey(generateSecretKey()))}&n=${encodeURIComponent('パソコンのAI')}&p=abcdefghabcdefgh`);
         await p.waitForTimeout(500);
-        assert(!(await text(p)).includes('自分のAIとして追加'), 'the pairing switch is shown');
+        assert(!(await text(p)).includes('自分の友だちAIとして追加'), 'the pairing switch is shown');
         // Chat list, a chat with a person, a chat with an AI, and the chat's info: no way into AI.
         await p.goto(NOAI_ORIGIN + '/');
         await p.waitForFunction(() => !!document.querySelector('[aria-label="友だち追加"], [role="tab"]'), null, { timeout: 15000 });
@@ -619,16 +619,16 @@ async function main() {
         for (const [hex, isPerson] of [[personHex, true], [aiHex, false]]) {
           await p.goto(`${NOAI_ORIGIN}/chat/${hex}`);
           await p.getByPlaceholder('メッセージ').waitFor();
-          assert(!/オンライン|オフライン/.test(await text(p)), 'online/offline is shown');
+          assert(!/動いている|止まっている/.test(await text(p)), 'online/offline is shown');
           await button(p, 'その他').click();
           await p.getByTestId('plus-panel').waitFor();
-          assert(!/下書きを頼む|AIで返事を書く|トークに呼ぶ/.test(await text(p)), 'AI items in the plus panel');
+          assert(!/下書きを頼む|AIで返事の下書きを作る|トークに呼ぶ/.test(await text(p)), 'AI items in the plus panel');
           await button(p, 'その他').click();
           await button(p, 'メニュー').click();
           await p.waitForTimeout(800);
           const t = await text(p);
           if (isPerson) assert(t.includes('通報'), `the chat info did not open: ${t.replace(/\s+/g, ' ').slice(0, 200)}`);
-          assert(!/AIの設定|AIができること|AIの詳しい情報|自分のAI/.test(t), `AI rows in the chat info: ${t.replace(/\s+/g, ' ').slice(0, 300)}`);
+          assert(!/AIの設定|AIに任せること|AIの詳しい情報|自分の友だちAI|友だちAI/.test(t), `AI rows in the chat info: ${t.replace(/\s+/g, ' ').slice(0, 300)}`);
         }
         // Settings: no AI rows. The 「AIに読ませない」 setting is in プライバシー instead.
         await p.goto(NOAI_ORIGIN + '/settings');
@@ -655,7 +655,7 @@ async function main() {
         await d.page.goto(NOAI_ORIGIN + '/settings');
         await (NARROW ? tabBtn(d.page, 'AI') : button(d.page, 'AI').first()).waitFor({ timeout: 10000 });
         await d.page.goto(NOAI_ORIGIN + '/ai');
-        await waitText(d.page, 'AIマーク');
+        await waitText(d.page, '友だちAI');
         await d.context.close();
       } finally {
         noai.close();
@@ -673,10 +673,10 @@ async function main() {
       await d.page.getByTestId('connect-name').waitFor({ timeout: 15000 });
       const t = await text(d.page);
       assert(t.includes('テストコード'), 'no name');
-      for (const w of ['AIの種類', 'Claude Code', '会社', 'Anthropic', 'アプリ', '自己申告', '持ち主になるアカウント', 'あとから許せること', '友だちにする', 'やめる']) assert(t.includes(w), `missing ${w}: ${t.replace(/\s+/g, ' ').slice(0, 300)}`);
+      for (const w of ['AIの種類', 'Claude Code', '会社', 'Anthropic', 'アプリ', '自己申告', 'つなぐアカウント', 'あとから任せられること', '追加する', 'やめる']) assert(t.includes(w), `missing ${w}: ${t.replace(/\s+/g, ' ').slice(0, 300)}`);
       assert(!t.includes('モデル'), 'a model row with no model');
       assert(!t.includes('マイQRコード') && !t.includes('招待リンク'), 'the add-friend screen is shown');
-      await shot(d.page, 'connect-ai', 'Tegamiでつなぐ。AIの名前と4つの情報、持ち主になるアカウント、あとから許せること');
+      await shot(d.page, 'connect-ai', 'Tegamiでつなぐ。AIの名前と4つの情報、つなぐアカウント、あとから任せられること');
       await d.page.getByTestId('connect-add').click();
       await d.page.getByPlaceholder('メッセージ').waitFor();
       assert(await d.page.evaluate((h) => JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').some((c) => c.pubkey === h && c.about?.kind === 'Claude' && c.about?.app === 'Claude Code'), aiHex), 'the facts were not kept');
@@ -2592,15 +2592,15 @@ async function main() {
         assert((await u.page.evaluate((l) => window.inviteFromQr(l), aiLink)) === aiLink, 'the QR code scan refused the pairing link');
         // My link carries my invite code once the relay has answered: the AI registers with it.
         await u.page.waitForFunction(() => /&c=[a-z2-9]+/.test(document.body.innerText), null, { timeout: 10000 });
-        // A pasted pairing link starts with 自分のAIとして追加 off: the person turns it on.
+        // A pasted pairing link starts with 自分の友だちAIとして追加 off: the person turns it on.
         await u.page.goto(ORIGIN + '/add');
         await waitText(u.page, 'マイQRコード');
         await u.page.getByPlaceholder('https://app.tegami.chat/i#npub…').fill(aiLink);
-        const asMine = u.page.getByRole('switch', { name: '自分のAIとして追加', exact: true });
+        const asMine = u.page.getByRole('switch', { name: '自分の友だちAIとして追加', exact: true });
         await asMine.waitFor();
         assert(!(await asMine.isChecked()), 'a pasted pairing link starts as my AI');
         await asMine.click();
-        await shot(u.page, 'ai-pair-add', 'QRコードでつなぐ時。自分のAIとして追加');
+        await shot(u.page, 'ai-pair-add', 'QRコードでつなぐ時。自分の友だちAIとして追加');
         await button(u.page, '追加').click();
         await u.page.getByPlaceholder('メッセージ').waitFor();
         const aiHex = nip19.decode(aiLink.match(/npub1[0-9a-z]+/)[0]).data;
@@ -2625,7 +2625,7 @@ async function main() {
       }
     });
 
-    await test('AI online: my AI shows オンライン while its watcher runs and オフライン after stop; people show neither', async () => {
+    await test('AI online: my AI shows 動いている while its watcher runs and 止まっている after stop; people show neither', async () => {
       const AGENT = join(ROOT, '../agent');
       const home = mkdtempSync(join(tmpdir(), 'tegami-agent-'));
       const env = { ...process.env, TEGAMI_AGENT_HOME: home, TEGAMI_RELAYS: `ws://localhost:${RELAY_PORT}` };
@@ -2658,17 +2658,19 @@ async function main() {
 
         // Nothing runs on the computer: asked when the list opens, no answer in 20 s is offline.
         await p.goto(ORIGIN + '/');
-        await waitWord('ai-online-row', 'オフライン');
+        await waitWord('ai-online-row', '止まっている');
         assert((await p.getByTestId('ai-online-row').count()) === 1, 'a person shows a state in the list');
+        assert((await p.getByTestId('desktop-ai-tag-row').innerText()) === 'デスクトップ版', 'my desktop AI has no tag in the list');
+        assert((await p.getByTestId('desktop-ai-tag-row').count()) === 1, 'a person shows the desktop tag in the list');
 
         // A watcher starts and says so on its own.
         watch = spawn(process.execPath, [join(AGENT, 'agent.mjs'), 'watch', '--command', `node "${join(AGENT, 'test/echo.mjs')}"`], { env, stdio: 'pipe' });
         await new Promise((r) => watch.stdout.once('data', r));
-        await waitWord('ai-online-row', 'オンライン');
-        assert((await word('ai-online-row').getAttribute('aria-label')) === 'オンライン', 'no accessible label');
+        await waitWord('ai-online-row', '動いている');
+        assert((await word('ai-online-row').getAttribute('aria-label')) === '動いている', 'no accessible label');
         await photo(p, 'list-online');
         await p.goto(`${ORIGIN}/chat/${aiHex}`);
-        await waitWord('ai-online-header', 'オンライン');
+        await waitWord('ai-online-header', '動いている');
         await photo(p, 'chat-online');
 
         // A person's chat shows neither word.
@@ -2676,22 +2678,22 @@ async function main() {
         await p.getByPlaceholder('メッセージ').waitFor();
         await p.waitForTimeout(1500);
         assert((await p.getByTestId('ai-online-header').count()) === 0, 'a person shows a state in the chat');
-        assert(!/オンライン|オフライン/.test(await p.getByTestId('chat-title').evaluate((e) => e.parentElement.textContent)), 'a person shows a state in the header');
+        assert(!/動いている|止まっている/.test(await p.getByTestId('chat-title').evaluate((e) => e.parentElement.textContent)), 'a person shows a state in the header');
 
         // `tegami-agent stop` tells the app at once.
         await p.goto(`${ORIGIN}/chat/${aiHex}`);
-        await waitWord('ai-online-header', 'オンライン');
+        await waitWord('ai-online-header', '動いている');
         cli('stop');
-        await waitWord('ai-online-header', 'オフライン');
+        await waitWord('ai-online-header', '止まっている');
         await photo(p, 'chat-offline');
         // And resume, with the watcher still running, says online again.
         cli('resume');
-        await waitWord('ai-online-header', 'オンライン');
+        await waitWord('ai-online-header', '動いている');
 
         // A watcher that is asked to end says offline first (not testable where SIGTERM cannot be caught).
         if (process.platform !== 'win32') {
           watch.kill('SIGTERM');
-          await waitWord('ai-online-header', 'オフライン');
+          await waitWord('ai-online-header', '止まっている');
         }
         await a.context.close();
         await h.context.close();
@@ -3289,47 +3291,47 @@ async function main() {
       assert(!(await text(p)).includes('AIのAPIキー'), 'the API key row is still in the settings list');
       await shot(p, 'settings-top', '設定の一覧。4つのまとまりと、今の状態');
       await openAi(p);
-      await waitText(p, 'すべてのAIの設定');
+      await waitText(p, 'すべての友だちAIの設定');
       assert((await p.getByTestId('ai-level-row').innerText()) === '何もさせない', 'the AI screen does not say nothing');
-      for (const word of ['自分のAI', 'クロード', 'スマホのAI', 'AIを追加', 'AIができること', 'AIマークを付ける', '個別に設定したAIとトーク', 'AIがしたことの記録'])
+      for (const word of ['友だちAI', 'クロード', '友だちAIを追加', 'AIに任せること', 'AIが書いたと表示する', '個別の設定', 'AIがしたことの記録'])
         await waitText(p, word);
       for (const gone of ['AIモデル', 'AIの使用', 'AI友だち', '読むことと下書きだけにする'])
         assert(!(await text(p)).includes(gone), `${gone} is still on the AI screen`);
-      assert((await button(p, 'すべてのAIを停止').count()) === 1, 'the stop row is missing while my AI exists');
-      await shot(p, 'settings-ai', 'AIの画面。自分のAI、すべてのAIの設定');
+      assert((await button(p, 'すべての友だちAIを止める').count()) === 1, 'the stop row is missing while my AI exists');
+      await shot(p, 'settings-ai', 'AIの画面。自分の友だちAI、すべての友だちAIの設定');
 
       // The step: four to pick, none of the stages the app has not opened yet.
-      await button(p, 'AIができること').click();
-      for (const word of ['何もさせない', '会話を読むまで', '返事の下書きまで', '自分が確認して送るまで']) await waitText(p, word);
-      for (const gone of ['確認なしで送る', 'ほかの人のAIと話す'])
+      await button(p, 'AIに任せること').click();
+      for (const word of ['何もさせない', 'トークを読むだけ', '返事の下書きを作る', '確認してから送る']) await waitText(p, word);
+      for (const gone of ['確認なしで送る', '相手のAIと話す'])
         assert(!(await text(p)).includes(gone), `${gone} is offered`);
       assert(await radio('何もさせない').getAttribute('aria-checked') === 'true', 'nothing is not picked at first');
       assert((await text(p)).includes('許可する期間') === false, 'the term shows while nothing is allowed');
-      await radio('返事の下書きまで').click();
+      await radio('返事の下書きを作る').click();
       let now = await perms();
       assert(isOn(now.all.contacts) && isOn(now.all.read) && isOn(now.all.draft) && !now.all.send, 'draft did not set the switches of its step');
       await waitText(p, '許可する期間');
       assert((await radio('ずっと').getAttribute('aria-checked')) === 'true', 'always is not picked');
-      await shot(p, 'ai-level', 'AIができること。4つの段階から1つ選ぶ。選ぶと期間が出る');
+      await shot(p, 'ai-level', 'AIに任せること。4つの段階から1つ選ぶ。選ぶと期間が出る');
       await p.goBack();
-      await p.waitForFunction(() => /下書きまで/.test(document.body.innerText));
-      assert(/下書きまで/.test(await p.getByTestId('ai-level-row').innerText()), 'the row does not show the step');
+      await p.waitForFunction(() => /返事の下書きを作る/.test(document.body.innerText));
+      assert(/返事の下書きを作る/.test(await p.getByTestId('ai-level-row').innerText()), 'the row does not show the step');
 
       // One AI: follows the whole account, may pick a narrower step, but never a wider one.
       await p.getByRole('button', { name: 'クロード', exact: true }).click();
-      await waitText(p, 'このAIの設定');
-      await waitText(p, 'すべてのAIと同じ：下書きまで');
-      for (const word of ['名前', '状態', '持ち主', 'AIマーク', 'このAIを停止', 'このAIの登録を解除']) await waitText(p, word);
-      await shot(p, 'ai-one', '1つのAIの画面。名前、状態、持ち主、このAIの設定');
-      await button(p, 'AIができること').click();
-      assert((await radio('すべてのAIと同じ（下書きまで）').getAttribute('aria-checked')) === 'true', 'the AI does not follow the account');
-      assert((await radio('自分が確認して送るまで').count()) === 0, 'a step wider than the account is offered');
-      await waitText(p, 'すべてのAIで下書きまでにしているため、これより先は選べません');
-      await shot(p, 'ai-one-level', '1つのAIのAIができること。すべてのAIで許した段階までしか選べない');
-      await radio('会話を読むまで').click();
+      await waitText(p, 'この友だちAIの設定');
+      await waitText(p, 'すべての友だちAIと同じ：返事の下書きを作る');
+      for (const word of ['名前', '状態', '動かしている人', 'AIが書いたと表示する', 'この友だちAIを止める', 'この友だちAIを外す']) await waitText(p, word);
+      await shot(p, 'ai-one', '1つのAIの画面。名前、状態、動かしている人、この友だちAIの設定');
+      await button(p, 'AIに任せること').click();
+      assert((await radio('すべての友だちAIと同じ（返事の下書きを作る）').getAttribute('aria-checked')) === 'true', 'the AI does not follow the account');
+      assert((await radio('確認してから送る').count()) === 0, 'a step wider than the account is offered');
+      await waitText(p, 'すべての友だちAIが「返事の下書きを作る」になっているため、これより先は選べません');
+      await shot(p, 'ai-one-level', '1つのAIのAIに任せること。すべてのAIで許した段階までしか選べない');
+      await radio('トークを読むだけ').click();
       now = await perms();
       assert(isOn(now.ais[aiHex].read) && now.ais[aiHex].draft === false, 'the AI step was not saved');
-      await radio('すべてのAIと同じ（下書きまで）').click();
+      await radio('すべての友だちAIと同じ（返事の下書きを作る）').click();
       assert(!(await perms()).ais[aiHex], 'following again left the AI switches');
       await p.goBack();
       await p.goBack();
@@ -3340,12 +3342,12 @@ async function main() {
       await button(p, 'メニュー').click();
       await waitText(p, '送ったメッセージを相手のAIに読ませる');
       await shot(p, 'chat-info-ai', 'トークの情報。AIの見出しと3行');
-      assert(/AIができること\s*させない/.test(await text(p)), 'a chat does not start at させない');
-      await button(p, 'AIができること').click();
+      assert(/AIに任せること\s*させない/.test(await text(p)), 'a chat does not start at させない');
+      await button(p, 'AIに任せること').click();
       assert((await radio('させない（はじめの値）').getAttribute('aria-checked')) === 'true', 'a chat does not start at させない');
-      assert((await radio('すべてのAIと同じ（下書きまで）').count()) === 0, 'a chat offers 「同じ」 for what AI may do');
-      assert((await radio('何もさせない').count()) === 0 && (await radio('自分が確認して送るまで').count()) === 0, 'a chat offers a step the account does not allow');
-      await radio('返事の下書きまで').click();
+      assert((await radio('すべての友だちAIと同じ（返事の下書きを作る）').count()) === 0, 'a chat offers 「同じ」 for what AI may do');
+      assert((await radio('何もさせない').count()) === 0 && (await radio('確認してから送る').count()) === 0, 'a chat offers a step the account does not allow');
+      await radio('返事の下書きを作る').click();
       now = await perms();
       assert(isOn(now.friends[b.hex].read) && isOn(now.friends[b.hex].draft) && now.friends[b.hex].send === false, 'the chat step was not saved');
       await radio('させない（はじめの値）').click();
@@ -3356,7 +3358,7 @@ async function main() {
 
       // Stopping every AI sets the account to 何もさせない, and the log starts empty.
       await p.goto(ORIGIN + '/ai');
-      await button(p, 'すべてのAIを停止').click();
+      await button(p, 'すべての友だちAIを止める').click();
       now = await perms();
       assert(['contacts', 'read', 'draft', 'send'].every((k) => now.all[k] === false), 'stop all AI left a switch on');
       await button(p, 'AIがしたことの記録').click();
@@ -3386,19 +3388,19 @@ async function main() {
 
       // How long: the term under the steps; one hour sets a time limit on every switch of the step.
       await p.goto(ORIGIN + '/ai/level?layer=all');
-      await radio('返事の下書きまで').click();
+      await radio('返事の下書きを作る').click();
       await radio('1時間だけ').click();
       let now = await perms();
       assert(typeof now.all.read?.until === 'number' && now.all.read.until > Date.now() / 1000 + 3500, 'one hour was not saved');
       assert(typeof now.all.draft?.until === 'number' && typeof now.all.contacts?.until === 'number' && now.all.send === false, 'the term did not reach every switch of the step');
       await waitText(p, 'まで）');
-      await shot(p, 'ai-terms', 'AIができること：下に「ずっと」「今日だけ」「1時間だけ」。1時間だけを選ぶと終わる時刻が出る');
+      await shot(p, 'ai-terms', 'AIに任せること：下に「ずっと」「今日だけ」「1時間だけ」。1時間だけを選ぶと終わる時刻が出る');
       await radio('今日だけ').click();
       assert(typeof (await perms()).all.read?.until === 'number', 'today was not saved');
       await radio('ずっと').click();
       assert((await perms()).all.read === true, 'back to always');
       // Picking a wider step keeps the term.
-      await radio('自分が確認して送るまで').click();
+      await radio('確認してから送る').click();
       assert((await perms()).all.send === true, 'sending was not turned on');
 
       // Stages the app has not opened (sending without asking, talking to other AIs) have no screen: set them as a test build does.
@@ -3411,7 +3413,7 @@ async function main() {
         return __tegamiStore.flush();
       }, b.hex);
       await p.reload();
-      await waitText(p, 'AIができること');
+      await waitText(p, 'AIに任せること');
 
       // Plain text goes without a window; a photo and money always ask, with to whom and what.
       // readOthers: false = the AI's session has read only the owner's own words (Rule of Two).
@@ -3443,9 +3445,9 @@ async function main() {
       // Another person's AI: asked the first time with its name and model, then kept.
       const peer = { pubkey: 'e'.repeat(64), name: 'テストCのAI', model: 'OpenAI GPT' };
       answer = await ask({ action: 'otherAi', peer });
-      await waitText(p, 'クロードがほかの人のAIと話そうとしています');
+      await waitText(p, 'クロードが相手のAIと話そうとしています');
       await waitText(p, 'OpenAI GPT');
-      await shot(p, 'ai-confirm-peer', '自分の AI が初めてほかの人のAIと話す時の確認');
+      await shot(p, 'ai-confirm-peer', '自分の AI が初めて相手のAIと話す時の確認');
       await button(p, '30日間許可').click();
       assert((await answer()) === true, 'the other AI was not allowed');
       assert((await perms()).peerAis[`${aiHex}>${'e'.repeat(64)}`]?.until > Date.now() / 1000 + 29 * 86400, '30 days were not kept');
@@ -3460,7 +3462,7 @@ async function main() {
         return __tegamiStore.flush();
       });
       await p.reload();
-      await waitText(p, 'AIができること');
+      await waitText(p, 'AIに任せること');
       answer = await ask({ action: 'read', friend: b.hex });
       await waitText(p, 'クロードがトークを読もうとしています');
       await button(p, '今回だけ許可').click();
@@ -3473,14 +3475,14 @@ async function main() {
         __tegamiStore.setItem('tegami.ai.permissions', JSON.stringify(v));
       });
       await p.reload();
-      await waitText(p, 'AIができること');
+      await waitText(p, 'AIに任せること');
       await p.waitForFunction(() => JSON.parse(__tegamiStore.getItem('tegami.ai.permissions')).all.contacts === false, null, { timeout: 5000 });
       await p.goto(ORIGIN + '/ai');
       await button(p, 'AIがしたことの記録').click();
       await waitText(p, '期間が終わったため、自動でオフに戻しました');
       await waitText(p, '写真や動画、ファイル、音声、リンクを含むメッセージや、お金の話に見えるメッセージは確認：許可しました');
-      await waitText(p, '初めて話すほかの人のAI：許可しました');
-      await waitText(p, 'クロード：ほかの人のAIと話す（テストCのAI）');
+      await waitText(p, '初めて話す相手のAI：許可しました');
+      await waitText(p, 'クロード：相手のAIと話す（テストCのAI）');
       assert(!(await p.getByText(/npub1/).count()), 'the log shows the other AI by its key');
       await waitText(p, 'クロード：メッセージを送る（テストB）');
       await shot(p, 'ai-log-levels', 'AIがしたことの記録：確認の答えと、期間が終わった許可');
@@ -3506,11 +3508,11 @@ async function main() {
 
       // All AI may read; テストB is picked for reading; the AI itself may read.
       await p.goto(ORIGIN + '/ai/level?layer=all');
-      await radio(p, '会話を読むまで').click();
+      await radio(p, 'トークを読むだけ').click();
       await p.goto(ORIGIN + `/ai/level?layer=friend&id=${b.hex}`);
-      await radio(p, '会話を読むまで').click();
+      await radio(p, 'トークを読むだけ').click();
       await p.goto(ORIGIN + `/ai/level?layer=ai&id=${aiHex}`);
-      await radio(p, '会話を読むまで').click();
+      await radio(p, 'トークを読むだけ').click();
       const want = await perms(p);
       assert(want.all.read === true && want.friends[b.hex].read === true && want.ais[aiHex].read === true, `settings were not saved: ${JSON.stringify(want)}`);
       // A decision log on this device: it must not move.
@@ -3533,8 +3535,8 @@ async function main() {
       assert(same(await perms(a2.page), want), 'the AI settings did not move with the link');
       assert((await log(a2.page)) === null, 'the AI log moved with the link');
       await a2.page.goto(ORIGIN + '/ai/level?layer=all');
-      await waitText(a2.page, '会話を読むまで');
-      assert((await radio(a2.page, '会話を読むまで').getAttribute('aria-checked')) === 'true', 'the screen on the new device shows it off');
+      await waitText(a2.page, 'トークを読むだけ');
+      assert((await radio(a2.page, 'トークを読むだけ').getAttribute('aria-checked')) === 'true', 'the screen on the new device shows it off');
       await a2.context.close();
       await p.getByText('閉じる').click().catch(() => {});
 
@@ -3549,7 +3551,7 @@ async function main() {
       const before = await backupData();
       assert(before, 'no backup on the relay');
       await p.goto(ORIGIN + '/ai/level?layer=all');
-      await radio(p, '返事の下書きまで').click();
+      await radio(p, '返事の下書きを作る').click();
       for (let i = 0; i < 100 && (await backupData()) === before; i++) await p.waitForTimeout(100);
       assert((await backupData()) !== before, 'the backup was not refreshed after an AI step changed');
       const after = await perms(p);
@@ -3624,19 +3626,19 @@ async function main() {
         // "All AI" on for drafting, but this friend is not picked (させない, the first value): still nothing.
         const radio = (name) => p.getByRole('radio', { name, exact: true });
         await p.goto(ORIGIN + '/ai/level?layer=all');
-        await radio('返事の下書きまで').click();
+        await radio('返事の下書きを作る').click();
         await p.goto(ORIGIN + `/chat/${b.hex}`);
         await openPlus();
         assert((await button(p, ASK).count()) === 0, 'the ask button shows while the friend is not picked');
         await plusShut();
         await p.goto(ORIGIN + `/ai/level?layer=friend&id=${b.hex}`);
-        await radio('返事の下書きまで').click();
+        await radio('返事の下書きを作る').click();
 
         // Allowed: the first ask tells once that the chat leaves Tegami's encryption.
         await p.goto(ORIGIN + `/chat/${b.hex}`);
         await waitText(p, 'あした映画いく？');
         await openPlus();
-        await shot(p, 'ai-draft-plus', '＋を押した時。AIができることで許した時だけ「クロードに下書きを頼む」が出る');
+        await shot(p, 'ai-draft-plus', '＋を押した時。AIに任せることで許した時だけ「クロードに下書きを頼む」が出る');
         await button(p, ASK).click();
         await waitText(p, 'AIにトークを読ませますか？');
         await shot(p, 'ai-draft-notice', '最初の1回だけ出るお知らせ');
@@ -3814,14 +3816,14 @@ async function main() {
         await button(bp, '送る').click();
         await bp.getByTestId('noai-mark').waitFor();
         assert((await bp.getByTestId('noai-mark').getByRole('img', { name: 'AIに読ませない' }).count()) === 1, 'the bubble mark has no 「AIに読ませない」 label');
-        // Settings lists the chat under「個別に設定したトーク」, and 同じ there gives it back to the account's setting.
+        // Settings lists the chat under「個別の設定」, and 同じ there gives it back to the account's setting.
         await bp.goto(ORIGIN + '/settings/read-chats');
         await waitText(bp, '読ませない');
-        await shot(bp, 'noai-chats', '設定のプライバシー。個別に設定したトークの一覧');
+        await shot(bp, 'noai-chats', '設定のプライバシー。個別の設定の一覧');
         await bp.getByRole('button', { name: 'あおい', exact: true }).click();
         await bp.getByTestId('read-follow').click();
         await bp.goBack();
-        await waitText(bp, '個別に設定したトークはありません');
+        await waitText(bp, '個別の設定はありません');
         await bp.goto(ORIGIN + `/chat/${a.hex}`);
         await waitText(bp, 'ひみつの文');
         assert((await bp.getByTestId('noai-here').count()) === 0, 'the chat is still marked after 解除 in settings');
@@ -3942,7 +3944,7 @@ async function main() {
         cli('send', 'テストB', '印の前');
         await waitText(bp, '印の前');
         await info();
-        await waitText(bp, '持ち主：未確認');
+        await waitText(bp, '動かしている人：未確認');
         await bp.getByTestId('owner-unknown').waitFor();
         await waitText(bp, '元の名前：クロード');
         await shot(bp, 'ai-owner-unknown', 'AIの友だちの画面。持ち主の署名が無い時。自分で付けた呼び名の下に元の名前');
@@ -3955,17 +3957,17 @@ async function main() {
         await bp.goto(`${ORIGIN}/chat/${aiHex}`);
         await waitText(bp, '印の後');
         await info();
-        await waitText(bp, '持ち主：あおい');
+        await waitText(bp, '動かしている人：あおい');
         await bp.getByTestId('owner-signed').waitFor();
         await noText(bp, 'ビデオ通話', 0);
         await shot(bp, 'ai-owner-signed', 'AIの友だちの画面。持ち主の署名を確かめた時');
-        await noText(bp, '持ち主：未確認', 500);
+        await noText(bp, '動かしている人：未確認', 500);
         // The details: what the signature proves, apart from what the AI says of itself.
         await button(bp, 'AIの詳しい情報').click();
         await waitText(bp, 'あおいが自分のアカウントの秘密鍵で署名しています。本名や本人確認の印ではありません。');
         await waitText(bp, 'claude-opus-5-5');
         const signed = await text(bp);
-        assert(signed.includes('署名で確かめた情報') && /持ち主\s*\S?\s*あおい/.test(signed) && signed.includes('あおいが自分のアカウントの秘密鍵で署名しています。本名や本人確認の印ではありません。'), `the signed part: ${signed}`);
+        assert(signed.includes('確認済みの情報') && /動かしている人\s*\S?\s*あおい/.test(signed) && signed.includes('あおいが自分のアカウントの秘密鍵で署名しています。本名や本人確認の印ではありません。'), `the signed part: ${signed}`);
         const self = signed;
         assert(/AIの名前\s*クロード/.test(self) && /使っているサービス\s*Anthropic Claude/.test(self) && /使っているAIモデル\s*claude-opus-5-5/.test(self), `the AI's own info: ${self}`);
         await shot(bp, 'ai-about', 'AIの詳しい情報の画面');
@@ -3973,16 +3975,16 @@ async function main() {
         await a.page.goto(`${ORIGIN}/chat/${aiHex}`);
         await button(a.page, 'メニュー').click();
         await waitText(a.page, 'Anthropic Claude');
-        await noText(a.page, '持ち主：', 500);
+        await noText(a.page, '動かしている人：', 500);
 
         // あおい takes the mark away: the card is taken back, and the next message says no owner.
-        await a.page.getByRole('switch', { name: '自分のAI', exact: true }).click();
+        await a.page.getByRole('switch', { name: '自分の友だちAI', exact: true }).click();
         await waitCard((c) => c === null);
         cli('send', 'テストB', '取り消しの後');
         await bp.goto(`${ORIGIN}/chat/${aiHex}`);
         await waitText(bp, '取り消しの後');
         await info();
-        await waitText(bp, '持ち主：未確認');
+        await waitText(bp, '動かしている人：未確認');
         await bp.getByTestId('owner-unknown').waitFor();
         await button(bp, 'AIの詳しい情報').click();
         await waitText(bp, '持ち主の署名がありません。');
@@ -4130,13 +4132,13 @@ async function main() {
       assert((await p.getByTestId('ai-proposal').count()) === 0, 'an ask from a friend with only a model name was shown');
 
       await p.goto(ORIGIN + '/ai');
-      await waitText(p, 'すべてのAIの設定');
+      await waitText(p, 'すべての友だちAIの設定');
       // The chat list beside the screen names the friend; the list of my AIs must not.
-      assert(!(await text(p)).split('自分のAI')[1].split('すべてのAIの設定')[0].includes('なのるAI'), 'a friend with only a model name is listed as my AI');
-      await shot(p, 'ai-other-ais', 'AIの画面：自分のAIではないAIは並べない');
+      assert(!(await text(p)).split('友だちAI')[1].split('すべての友だちAIの設定')[0].includes('なのるAI'), 'a friend with only a model name is listed as my AI');
+      await shot(p, 'ai-other-ais', 'AIの画面：自分の友だちAIではないAIは並べない');
 
       await markMyAi(a, ai.hex, 'ai-mark-mine');
-      await shot(p, 'ai-mark-mine-on', 'トークの相手の画面：自分のAIのスイッチ');
+      await shot(p, 'ai-mark-mine-on', 'トークの相手の画面：自分の友だちAIのスイッチ');
       const id = await ai.ask(25064, {});
       const list = (await ai.answer(25065, id)).friends;
       assert(JSON.stringify(list) === JSON.stringify([{ pubkey: b.hex, name: 'テストB' }]), `the friend list after marking: ${JSON.stringify(list)}`);
@@ -4152,7 +4154,7 @@ async function main() {
       const other = getPublicKey(generateSecretKey());
       await setPerms(p, { all: { read: true, otherAi: true }, peerAis: { [`${ai.hex}>${other}`]: { until: Math.floor(Date.now() / 1000) + 86400 } } });
       await p.goto(ORIGIN + '/ai');
-      await button(p, 'すべてのAIを停止').click();
+      await button(p, 'すべての友だちAIを止める').click();
       const content = (r) => JSON.parse(r.content);
       const got = await inboxOf(ai.sk, (rs) => rs.some((r) => r.kind === 25069) && rs.some((r) => r.kind === 25067 && content(r).peer === other && content(r).until === 0));
       const stop = got.filter((r) => r.kind === 25069).pop();
@@ -4163,7 +4165,7 @@ async function main() {
       assert(['contacts', 'read', 'draft', 'send'].every((k) => perms.all[k] === false), 'a switch stayed on');
 
       await p.goto(ORIGIN + '/ai/level?layer=all');
-      await p.getByRole('radio', { name: '会話を読むまで', exact: true }).click();
+      await p.getByRole('radio', { name: 'トークを読むだけ', exact: true }).click();
       await inboxOf(ai.sk, (rs) => rs.some((r) => r.kind === 25069 && content(r).stop === false));
       await a.context.close();
     });
@@ -4221,13 +4223,13 @@ async function main() {
 
       // A turns a switch on: A2 says so in one line on the list, until the AI screen is opened.
       await a.page.goto(ORIGIN + '/ai/level?layer=all');
-      await a.page.getByRole('radio', { name: '会話を読むまで', exact: true }).click();
+      await a.page.getByRole('radio', { name: 'トークを読むだけ', exact: true }).click();
       await a2.page.goto(ORIGIN + '/');
       await a2.page.getByTestId('ai-widened').waitFor({ timeout: 20000 });
-      await waitText(a2.page, 'ほかの端末でAIの権限が増えました。心当たりがなければ設定の「AI」で確認してください');
+      await waitText(a2.page, 'ほかの端末でAIの権限が増えました。心当たりがなければ「AI」のタブで確認してください');
       await shot(a2.page, 'ai-widened', 'トーク一覧：ほかの端末でAIの権限が広がった時の1行');
       await a2.page.getByTestId('ai-widened').click();
-      await waitText(a2.page, 'すべてのAIの設定');
+      await waitText(a2.page, 'すべての友だちAIの設定');
       await a2.page.goto(ORIGIN + '/');
       await waitText(a2.page, 'テストB');
       assert((await a2.page.getByTestId('ai-widened').count()) === 0, 'the line stayed after opening the AI screen');
@@ -6120,11 +6122,17 @@ async function main() {
       // No key yet: no ask button in the chat, and the screens say so.
       await button(p, 'その他').click();
       await p.getByTestId('plus-panel').waitFor();
-      assert((await button(p, 'AIで返事を書く').count()) === 0, 'the ask button shows without a key');
+      assert((await button(p, 'AIで返事の下書きを作る').count()) === 0, 'the ask button shows without a key');
       await button(p, 'その他').click();
       await p.goto(ORIGIN + '/ai');
-      await waitText(p, 'スマホのAI');
-      await shot(p, 'phone-ai-settings-row', 'AIの画面。キーを入れる前の「スマホのAI」の行');
+      await waitText(p, '友だちAIを追加');
+      assert((await p.getByTestId('ai-tab-phone-row').count()) === 0, 'the API key AI shows as a row without a key');
+      await button(p, '友だちAIを追加').click();
+      await waitText(p, 'デスクトップ版で追加');
+      await shot(p, 'phone-ai-settings-row', 'AIの画面。「友だちAIを追加」を押すと、APIキーで追加とデスクトップ版で追加の2つが出る');
+      await button(p, 'APIキーで追加').click();
+      await waitText(p, 'AnthropicのAPIキーを作る');
+      await p.goto(ORIGIN + '/ai');
       await p.goto(ORIGIN + '/ai/phone');
       await waitText(p, 'AnthropicのAPIキーを作る');
       await p.getByTestId('phone-provider').click();
@@ -6134,7 +6142,7 @@ async function main() {
       await shot(p, 'phone-ai-no-key', 'APIキーを入れる前の画面');
       assert((await p.getByTestId('phone-ai-row').count()) === 0, 'the AI row shows in the chat list without a key');
       await p.goto(ORIGIN + '/ai/phone-chat');
-      await waitText(p, '設定の「AI」の「スマホのAI」でAPIキーを入れてください');
+      await waitText(p, '「AI」のタブの「友だちAIを追加」から、APIキーを入れてください');
       await shot(p, 'phone-chat-no-key', 'APIキーが無い時の話す画面');
 
       // Save a (fake) key: only the last four characters are shown.
@@ -6152,8 +6160,10 @@ async function main() {
       await shot(p, 'phone-ai-remove-key', '「APIキーを削除」を押した時の確認');
       await button(p, 'キャンセル').click();
       await p.goto(ORIGIN + '/ai');
-      await waitText(p, '設定済み');
-      await shot(p, 'phone-ai-settings-row-with-key', 'APIキーを入れた後のAIの画面。「スマホのAI」に「設定済み」と出る');
+      await p.getByTestId('ai-tab-phone-row').waitFor();
+      const tabRow = await p.getByTestId('ai-tab-phone-row').innerText();
+      assert(tabRow === 'APIキー' && (await button(p, 'Claude').count()) === 1, `the row does not show the name and APIキー: ${tabRow}`);
+      await shot(p, 'phone-ai-settings-row-with-key', 'APIキーを入れた後のAIの画面。「友だちAI」の中に「Claude」と「APIキー」の行が出る');
 
       // The friend list now has the AI as a row like the other AI friends, named by the company, with 「APIキー」 beside it; it opens the own chat.
       // Nothing is said yet, so the chat list has no row for it.
@@ -6173,6 +6183,10 @@ async function main() {
       await button(p, '送る').click();
       await waitText(p, 'こんにちは。テストの答えです。');
       await shot(p, 'phone-chat-answer', '1往復した後の話す画面');
+      await button(p, 'トークを削除').click();
+      await waitText(p, 'トークを削除しますか？');
+      await button(p, 'キャンセル').click();
+      await waitText(p, 'テストの答えです');
       assert(asked.length === 1 && asked[0].key === KEY, 'the key did not go to the AI company');
       // After the talk the chat list has the row with the last line and the time, like any chat.
       await p.goto(ORIGIN + '/');
@@ -6248,14 +6262,14 @@ async function main() {
       await waitText(p, '来週どこかで会える？');
       await button(p, 'その他').click();
       await p.getByTestId('plus-panel').waitFor();
-      await shot(p, 'phone-draft-plus', '＋を押した時。キーがあると「AIで返事を書く」が出る');
-      await button(p, 'AIで返事を書く').click();
+      await shot(p, 'phone-draft-plus', '＋を押した時。キーがあると「AIで返事の下書きを作る」が出る');
+      await button(p, 'AIで返事の下書きを作る').click();
       await waitText(p, 'AIにトークを読ませますか？');
       await shot(p, 'phone-draft-notice', '最初の1回だけ出る確認');
       await button(p, 'キャンセル').click();
       assert(asked.length === 2, 'something went to the AI after キャンセル');
       await button(p, 'その他').click();
-      await button(p, 'AIで返事を書く').click();
+      await button(p, 'AIで返事の下書きを作る').click();
       await button(p, '読ませる').click();
       await p.waitForFunction(() => document.querySelector('textarea[placeholder="メッセージ"]')?.value === '水曜なら空いています。', null, { timeout: 15000 });
       await shot(p, 'phone-draft-in-composer', '案が入力欄に入った。まだ送られていない');
@@ -6285,16 +6299,16 @@ async function main() {
 
       // Stopping every AI is in the AI settings: the own chat refuses, and so does the chat.
       await p.goto(ORIGIN + '/ai');
-      await button(p, 'すべてのAIを停止').click();
+      await button(p, 'すべての友だちAIを止める').click();
       await p.goto(ORIGIN + '/ai/phone-chat');
       await waitText(p, 'AIを止めています');
-      await shot(p, 'phone-chat-stopped', '設定の「すべてのAIを停止」の後の話す画面');
+      await shot(p, 'phone-chat-stopped', '設定の「すべての友だちAIを止める」の後の話す画面');
       await p.goto(ORIGIN + `/chat/${b.hex}`);
       await waitText(p, '来週どこかで会える？');
       await button(p, 'その他').click();
-      await button(p, 'AIで返事を書く').click();
+      await button(p, 'AIで返事の下書きを作る').click();
       await waitText(p, 'AIを止めています');
-      await shot(p, 'phone-draft-stopped', '止めた後に「AIで返事を書く」を押した時の表示');
+      await shot(p, 'phone-draft-stopped', '止めた後に「AIで返事の下書きを作る」を押した時の表示');
       assert(asked.length === 4, 'something went to the AI after stop');
       for (const w of [a, b]) await w.context.close();
     });
@@ -6405,7 +6419,7 @@ async function main() {
 
       // All off: the window says so, the friend sees no mark, and I still do.
       await p.goto(ORIGIN + '/ai');
-      await p.getByRole('switch', { name: 'AIマークを付ける' }).click();
+      await p.getByRole('switch', { name: 'AIが書いたと表示する' }).click();
       await shot(p, 'ai-mark-all-off', '「AIマーク」を非表示にした画面');
       await ask({ to: b.hex, toName: 'テストB', text: '午後なら空いています。', reason: 'CHECK' });
       await hold.waitFor({ timeout: 15000 });
@@ -6432,10 +6446,10 @@ async function main() {
       assert((await text(b.page)).includes('Anthropic Claude') === false, 'the model stayed after the second press');
       await shot(p, 'ai-mark-my-screen', '送った本人の画面。印を付けずに送った分にも印が出る');
       await p.goto(`${ORIGIN}/ai/mark?layer=ai&id=${aiHex}`);
-      await waitText(p, 'AIマーク');
+      await waitText(p, 'AIが書いたと表示する');
       await shot(p, 'ai-mark-ai-layer', 'AI友だち1人のAIマークの画面');
       await p.goto(`${ORIGIN}/ai/mark?layer=friend&id=${b.hex}`);
-      await waitText(p, 'AIマーク');
+      await waitText(p, 'AIが書いたと表示する');
       await shot(p, 'ai-mark-friend-layer', '友だち1人のAIマークの画面');
       for (const w of [a, b]) await w.context.close();
     });

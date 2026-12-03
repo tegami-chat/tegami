@@ -374,9 +374,9 @@ export type AiLevel = (typeof AI_LEVELS)[number];
 const LEVEL_ACTIONS: AiAction[] = ['contacts', 'read', 'draft', 'send'];
 const LEVEL_ON: Record<AiLevel, AiAction[]> = { none: [], read: ['contacts', 'read'], draft: ['contacts', 'read', 'draft'], send: ['contacts', 'read', 'draft', 'send'] };
 /** The step's name on the screen where it is picked. */
-export const AI_LEVEL_NAME: Record<AiLevel, string> = { none: '何もさせない', read: '会話を読むまで', draft: '返事の下書きまで', send: '自分が確認して送るまで' };
+export const AI_LEVEL_NAME: Record<AiLevel, string> = { none: '何もさせない', read: 'トークを読むだけ', draft: '返事の下書きを作る', send: '確認してから送る' };
 /** The step's short name, for a row's value and the brackets of 「〜と同じ」. */
-export const AI_LEVEL_SHORT: Record<AiLevel, string> = { none: '何もさせない', read: '会話を読むまで', draft: '下書きまで', send: '確認して送るまで' };
+export const AI_LEVEL_SHORT: Record<AiLevel, string> = { none: '何もさせない', read: 'トークを読むだけ', draft: '返事の下書きを作る', send: '確認してから送る' };
 /** The widest step the app can reach at its stage (AI_STAGE): sending is a later stage. */
 export const maxAiLevel = (stage = AI_STAGE): AiLevel => (aiStageAllows('send', stage) ? 'send' : 'draft');
 /** The steps the person can pick up to `top`, from the narrowest. */

@@ -135,7 +135,7 @@ export function setChatReadChoice(peer: string, choice: ReadChoice) {
   else all[peer] = choice === 'deny';
   save(k('noaiChats'), all);
 }
-/** The chats that chose for themselves, either way (the row 「個別に設定したトーク」). */
+/** The chats that chose for themselves, either way (the row 「個別の設定」). */
 export function chatsWithReadChoice(_tick = 0): string[] {
   return Object.keys(load<Record<string, boolean>>(k('noaiChats'), {}));
 }

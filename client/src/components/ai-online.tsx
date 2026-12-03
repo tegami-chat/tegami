@@ -1,4 +1,4 @@
-// A small dot and 「オンライン」/「オフライン」 next to my own AI friend's name (lib/ai-alive.ts).
+// A small dot and 「動いている」/「止まっている」 next to my own AI friend's name (lib/ai-alive.ts).
 // Shows nothing for people, for other people's AIs, or until the AI has been heard from.
 
 import { useEffect } from 'react';
@@ -10,17 +10,32 @@ import { aiFeaturesShown } from '@/lib/features';
 import { PHONE_AI_TAG } from '@/lib/phone-ai/ask';
 import { isMyAi, useTegami } from '@/lib/tegami';
 
+/** The tag on the talk list row of an AI I run in the desktop app (the phone's AI has its own, below). */
+export const DESKTOP_AI_TAG = 'デスクトップ版';
+
 export function AiOnline({ pubkey, testID = 'ai-online' }: { pubkey: string; testID?: string }) {
   const c = usePalette();
   const state = useAiAlive(pubkey);
   if (!aiFeaturesShown || !state) return null;
-  const word = state === 'online' ? 'オンライン' : 'オフライン';
+  const word = state === 'online' ? '動いている' : '止まっている';
   const color = state === 'online' ? c.accent : c.muted;
   return (
     <View style={s.row} accessibilityLabel={word} aria-label={word} role="img" testID={testID}>
       <View style={[s.dot, { backgroundColor: color }]} />
       <Text style={[s.text, { color }]}>{word}</Text>
     </View>
+  );
+}
+
+/** The same small line for my own AI friend that runs in the desktop app. Shows nothing for anyone else. */
+export function DesktopAiTag({ pubkey, testID = 'desktop-ai-tag' }: { pubkey: string; testID?: string }) {
+  const c = usePalette();
+  const { contacts } = useTegami();
+  if (!aiFeaturesShown || !contacts.some((x) => x.pubkey === pubkey && isMyAi(x))) return null;
+  return (
+    <Text style={[s.text, { color: c.muted }]} testID={testID}>
+      {DESKTOP_AI_TAG}
+    </Text>
   );
 }
 
@@ -71,7 +86,7 @@ export function useAiAliveWatch(enabled = true) {
 
 const s = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 0 },
-  // The ink of 「オンライン」 sits a little low in its line box, so the dot goes 1px down to look level.
+  // The ink of 「動いている」 sits a little low in its line box, so the dot goes 1px down to look level.
   dot: { width: 8, height: 8, borderRadius: 4, transform: [{ translateY: 1 }] },
   text: { fontSize: 12, fontWeight: '500' },
 });

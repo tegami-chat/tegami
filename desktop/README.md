@@ -21,7 +21,7 @@ relay.tegami.chat, go to the network unchanged.
 
 ## One window: a rail and two views
 
-Left, a narrow rail (`rail/`) with "トーク" (Chats) and "AIの友だち" (AI friends). The AI item shows how many
+Left, a narrow rail (`rail/`) with "トーク" (Chats) and "友だちAI" (AI friends). The AI item shows how many
 AI friends run, and a warning mark when one is in trouble or signed out. Right, two views that both stay alive
 (switching reloads neither):
 
@@ -30,7 +30,7 @@ AI friends run, and a warning mark when one is in trouble or signed out. Right, 
 
 Who may call what: the rail's calls (`rail:*`) only from the rail's own view, the AI calls (`ai:*`)
 only from the AI screen's own view (the sender and its file:// address are checked). The web app's view has neither.
-The tray item "AIの友だち…" and the notification about an AI that cannot start show the window with the AI screen.
+The tray item "友だちAI…" and the notification about an AI that cannot start show the window with the AI screen.
 A connecting link ("Tegamiでつなぐ") shows the chats.
 
 ## What the shell adds

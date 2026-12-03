@@ -88,9 +88,9 @@ async function befriendMyAi(u, link) {
   const hex = nip19.decode(link.match(/npub1[0-9a-z]+/)[0]).data;
   await u.page.goto(`${ORIGIN}/chat/${hex}`);
   await button(u.page, 'メニュー').click();
-  await u.page.getByRole('switch', { name: '自分のAI', exact: true }).click();
-  await waitText(u.page, 'を自分のAIにしますか？');
-  await button(u.page, '自分のAIにする').click();
+  await u.page.getByRole('switch', { name: '自分の友だちAI', exact: true }).click();
+  await waitText(u.page, 'を自分の友だちAIにしますか？');
+  await button(u.page, '自分の友だちAIにする').click();
   await u.page.waitForFunction((h) => JSON.parse(localStorage.getItem('tegami.contacts') || '[]').some((c) => c.pubkey === h && c.mine), hex, { timeout: 10000 });
 }
 async function say(u, s) {

@@ -25,6 +25,15 @@ export function savePhoneChoice(c: PhoneChoice) {
   notifyPhoneAiChanged();
 }
 
+/** The chosen company's AI name while it has a saved key (the row in the AI tab), otherwise null. */
+export function usePhoneAiName(): string | null {
+  return useSyncExternalStore(
+    subscribePhoneAi,
+    () => (getKeyStore().get(phoneChoice().provider) ? PHONE_AI_NAME[phoneChoice().provider] : null),
+    () => null,
+  );
+}
+
 /** True while the chosen company has a saved key. Screens that show it update when a key or the choice changes. */
 export function usePhoneKeySaved(): boolean {
   return useSyncExternalStore(

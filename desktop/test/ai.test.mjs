@@ -73,7 +73,7 @@ async function main() {
     await until(() => webPage() && railPage(), 'the window did not open');
     assert((await sel()) === 'chats', 'the window does not start on the chats');
     // The app starts hidden in the tray (--hidden); the tray item shows it with the AI screen.
-    await app.evaluate(() => globalThis.__tegami.menu().items.find((i) => i.label === 'AIの友だち…').click());
+    await app.evaluate(() => globalThis.__tegami.menu().items.find((i) => i.label === '友だちAI…').click());
     assert((await sel()) === 'ai', 'the tray item did not select the AI screen');
     let page = null;
     await until(async () => (page = app.windows().find((w) => w.url().startsWith('file://') && w.url().endsWith('ai/index.html'))), 'the AI screen did not open');
@@ -105,7 +105,7 @@ async function main() {
       assert(radios.at(-1) === 'command', `last choice ${radios.at(-1)}`);
       assert(!/antigravity|agy/i.test(body), 'Antigravity is named');
       console.log(`     choices: ${radios.join(', ')}`);
-      await shot('01_AIを足す');
+      await shot('01_友だちAIを追加');
     });
 
     await test('the screen cannot reach the internet or call the app from a page of the web', async () => {
@@ -342,7 +342,7 @@ async function main() {
       });
       assert((await count()) === 1, `notified ${await count()} times`);
       const note = await app.evaluate(() => globalThis.__tegami.trouble[0]);
-      assert(note.title === '「Ichi」のAIが起動できません' && /AIの友だち/.test(note.body), JSON.stringify(note));
+      assert(note.title === '「Ichi」のAIが起動できません' && /友だちAI/.test(note.body), JSON.stringify(note));
       await app.evaluate(() => {
         const g = globalThis.__tegami.gateways;
         g.emit('change', 'ichi', 'stopped');
@@ -351,11 +351,11 @@ async function main() {
       assert((await count()) === 2, `notified ${await count()} times after a stop`);
     });
 
-    await test('the tray item "AIの友だち…" brings the window with the AI screen; the trouble notification does the same', async () => {
+    await test('the tray item "友だちAI…" brings the window with the AI screen; the trouble notification does the same', async () => {
       const clickTray = (label) => app.evaluate((_, l) => globalThis.__tegami.menu().items.find((i) => i.label === l).click(), label);
       await select('chats');
       await until(async () => (await railPage().locator('[aria-pressed=true]').getAttribute('data-item')) === 'chats', 'the rail did not follow');
-      await clickTray('AIの友だち…');
+      await clickTray('友だちAI…');
       assert((await sel()) === 'ai', 'the tray item did not select the AI screen');
       await until(async () => (await railPage().locator('[aria-pressed=true]').getAttribute('data-item')) === 'ai', 'the rail did not follow');
       assert(await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0].isVisible()), 'the window was not shown');

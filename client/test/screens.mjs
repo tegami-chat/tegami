@@ -121,7 +121,7 @@ try {
   await shot(a.page, 'friends');
   // The AI screen: the AI tab on a phone, the rail's AI button on a desktop (the build shows the AI screens).
   await a.page.getByRole('tab', { name: /^AI/ }).or(button(a.page, 'AI')).first().click();
-  await waitText(a.page, 'すべてのAIの設定');
+  await waitText(a.page, 'すべての友だちAIの設定');
   await shot(a.page, 'ai');
   await a.page.goto(ORIGIN + '/settings');
   await waitText(a.page, 'アカウント');

@@ -42,7 +42,7 @@ export class ProviderError extends Error {
   }
 }
 
-export const KEY_WRONG_TEXT = 'APIキーが正しくありません。設定の「AI」の「スマホのAI」で入れ直してください。';
+export const KEY_WRONG_TEXT = 'APIキーが正しくありません。「AI」のタブの「APIキーで追加」から入れ直してください。';
 export const LIMIT_TEXT = '使える回数の上限に達しています。しばらく待ってから、もう一度試してください。';
 
 async function send(f: typeof fetch, url: string, init: RequestInit): Promise<Response> {

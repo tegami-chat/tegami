@@ -4,7 +4,7 @@ import { ChoiceRow, SettingsPage, SettingsSection } from '@/components/settings-
 import { aiMarkWanted, choiceOf, setAiMarkChoice, useAiMark } from '@/lib/ai-mark';
 import { isMyAi, useTegami } from '@/lib/tegami';
 
-const word = (on: boolean) => (on ? '付ける' : '付けない');
+const word = (on: boolean) => (on ? '表示する' : '表示しない');
 
 /** The AI mark for one AI or one chat: the same as above, or decided here. */
 export default function AiMarkScreen() {
@@ -22,11 +22,11 @@ export default function AiMarkScreen() {
 
   return (
     <SettingsPage>
-      <Stack.Screen options={{ title: 'AIマーク' }} />
+      <Stack.Screen options={{ title: 'AIが書いたと表示する' }} />
       <SettingsSection>
-        <ChoiceRow label={`${layer === 'ai' ? 'すべてのAI' : 'このAI'}と同じ（${above}）`} selected={choice === 'follow'} onPress={() => pick('follow')} testID="mark-follow" />
-        <ChoiceRow label="付ける" selected={choice === 'on'} onPress={() => pick('on')} testID="mark-on" />
-        <ChoiceRow label="付けない" selected={choice === 'off'} onPress={() => pick('off')} testID="mark-off" />
+        <ChoiceRow label={`${layer === 'ai' ? 'すべての友だちAI' : 'この友だちAI'}と同じ（${above}）`} selected={choice === 'follow'} onPress={() => pick('follow')} testID="mark-follow" />
+        <ChoiceRow label="表示する" selected={choice === 'on'} onPress={() => pick('on')} testID="mark-on" />
+        <ChoiceRow label="表示しない" selected={choice === 'off'} onPress={() => pick('off')} testID="mark-off" />
       </SettingsSection>
     </SettingsPage>
   );

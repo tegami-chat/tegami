@@ -26,7 +26,7 @@ export default function AiCustomScreen() {
         <DialogLayer visible={confirm} onRequestClose={() => setConfirm(false)}>
           <Dialog
             title="すべて元に戻しますか？"
-            text="個別に設定したAIとトークが、すべてのAIの設定に従うようになります。"
+            text="個別の設定をすべて消して、すべての友だちAIの設定に従うようにします。"
             onClose={() => setConfirm(false)}
             buttons={[
               { label: 'キャンセル', variant: 'outlined', onPress: () => setConfirm(false) },
@@ -43,10 +43,10 @@ export default function AiCustomScreen() {
           />
         </DialogLayer>
       }>
-      <Stack.Screen options={{ title: '個別に設定したAIとトーク' }} />
+      <Stack.Screen options={{ title: '個別の設定' }} />
       {empty ? (
         <SettingsSection>
-          <TextRow>個別に設定したAIとトークはありません</TextRow>
+          <TextRow>個別の設定はありません</TextRow>
         </SettingsSection>
       ) : (
         <>

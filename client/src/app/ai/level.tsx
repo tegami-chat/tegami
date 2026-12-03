@@ -22,8 +22,8 @@ const TERMS = [
   { value: 'hour', label: '1時間だけ' },
 ] as const;
 
-/** What the footer says about the step above, in the words of the step ("下書きまで"). */
-const ABOVE: Record<AiLevel, string> = { none: '何もさせない設定', read: '会話を読むまで', draft: '下書きまで', send: '確認して送るまで' };
+/** What the footer says about the step above, in the words of the step ("返事の下書きを作る"). */
+const ABOVE: Record<AiLevel, string> = { none: '何もさせない', read: 'トークを読むだけ', draft: '返事の下書きを作る', send: '確認してから送る' };
 
 const hhmm = (s: number) => new Date(s * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
@@ -57,18 +57,18 @@ export default function AiLevelScreen() {
 
   return (
     <SettingsPage>
-      <Stack.Screen options={{ title: 'AIができること' }} />
+      <Stack.Screen options={{ title: 'AIに任せること' }} />
       <SettingsSection
         footer={
           scope.layer !== 'all' && upTo.length < aiLevelsUpTo(maxAiLevel()).length
-            ? `すべてのAIで${ABOVE[all]}にしているため、これより先は選べません`
+            ? `すべての友だちAIが「${ABOVE[all]}」になっているため、これより先は選べません`
             : undefined
         }>
         {scope.layer === 'friend' && (
           <ChoiceRow label="させない（はじめの値）" selected={own === undefined} onPress={() => followAbove(scope as { layer: 'ai' | 'friend'; id: string })} testID="level-follow" />
         )}
         {scope.layer === 'ai' && (
-          <ChoiceRow label={`すべてのAIと同じ（${above}）`} selected={own === undefined} onPress={() => followAbove(scope as { layer: 'ai' | 'friend'; id: string })} testID="level-follow" />
+          <ChoiceRow label={`すべての友だちAIと同じ（${above}）`} selected={own === undefined} onPress={() => followAbove(scope as { layer: 'ai' | 'friend'; id: string })} testID="level-follow" />
         )}
         {levels.map((lv) => (
           <ChoiceRow key={lv} label={AI_LEVEL_NAME[lv]} selected={own === lv} onPress={() => pick(lv)} testID={`level-${lv}`} />

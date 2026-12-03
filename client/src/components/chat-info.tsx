@@ -377,11 +377,11 @@ export function ChatInfo({ peer, onClose, panel = false }: { peer: string | unde
           {aiFeaturesShown && peer && !group && contact && (contact.model || isMyAi(contact)) && (
             <View style={s.card}>
               <View style={s.linkRow}>
-                <Text style={s.linkText}>自分のAI</Text>
+                <Text style={s.linkText}>自分の友だちAI</Text>
                 <SystemSwitch
                   value={isMyAi(contact)}
                   onValueChange={(on) => (on ? setDialog('myAi') : setMyAi(peer, false))}
-                  aria-label="自分のAI"
+                  aria-label="自分の友だちAI"
                 />
               </View>
             </View>
@@ -390,7 +390,7 @@ export function ChatInfo({ peer, onClose, panel = false }: { peer: string | unde
           {aiFeaturesShown && peer && !group && contact && isMyAi(contact) && (
             <View style={s.card}>
               <Pressable role="button" style={s.linkRow} onPress={() => router.push({ pathname: '/ai/mine/[id]', params: { id: peer } } as unknown as Href)}>
-                <Text style={s.linkText}>このAIの設定</Text>
+                <Text style={s.linkText}>この友だちAIの設定</Text>
                 <MaterialIcons name="chevron-right" size={22} color={c.muted} />
               </Pressable>
             </View>
@@ -402,7 +402,7 @@ export function ChatInfo({ peer, onClose, panel = false }: { peer: string | unde
               {aiFeaturesShown && !group && (
                 <>
                   <AiLinkRow
-                    label="AIができること"
+                    label="AIに任せること"
                     value={(() => {
                       const own = setLevel(aiPerm, { layer: 'friend', id: peer });
                       return own === undefined ? 'させない' : AI_LEVEL_SHORT[effectiveLevel(aiPerm, { layer: 'friend', id: peer })];
@@ -412,13 +412,13 @@ export function ChatInfo({ peer, onClose, panel = false }: { peer: string | unde
                     iconColor={c.muted}
                   />
                   <AiLinkRow
-                    label="AIマーク"
+                    label="AIが書いたと表示する"
                     value={(() => {
-                      const word = (on: boolean) => (on ? '付ける' : '付けない');
+                      const word = (on: boolean) => (on ? '表示する' : '表示しない');
                       if (choiceOf(aiMark.friends[peer]) !== 'follow') return word(aiMark.friends[peer]);
                       const mine = contacts.filter(isMyAi);
                       const values = [...new Set((mine.length ? mine : [{ pubkey: '' }]).map((x) => aiMarkWanted(aiMark, x.pubkey, '')))];
-                      return `このAIと同じ（${values.length === 1 ? word(values[0]) : 'AIによって違う'}）`;
+                      return `この友だちAIと同じ（${values.length === 1 ? word(values[0]) : 'AIによって違う'}）`;
                     })()}
                     onPress={() => router.push({ pathname: '/ai/mark', params: { layer: 'friend', id: peer } } as unknown as Href)}
                     styles={s}
@@ -455,13 +455,13 @@ export function ChatInfo({ peer, onClose, panel = false }: { peer: string | unde
 
       {dialog === 'myAi' && peer && (
         <Dialog
-          title={`${personName(peer, contacts)}を自分のAIにしますか？`}
-          text="自分のパソコンで動かしているAIだけを選んでください。自分のAIは、「AIができること」で許可したことを、あなたの名前で代わりにできるようになります。"
+          title={`${personName(peer, contacts)}を自分の友だちAIにしますか？`}
+          text="デスクトップ版で動かしているAIだけを選んでください。自分の友だちAIは、「AIに任せること」で許可したことを、あなたの名前で代わりにできるようになります。"
           stacked
           onClose={() => setDialog(null)}
           buttons={[
             {
-              label: '自分のAIにする',
+              label: '自分の友だちAIにする',
               variant: 'danger',
               onPress: () => {
                 setMyAi(peer, true);

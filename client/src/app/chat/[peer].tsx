@@ -322,7 +322,7 @@ export default function Chat() {
           setAiNothing(nothingToReadText(e.reason, contact ? displayName(contact) : ''));
           return;
         }
-        showToast(e instanceof AiNotAllowedError ? 'AIの権限で止めました。設定の「AI」で許可を変えられます。' : '頼めませんでした。もう一度試してください。');
+        showToast(e instanceof AiNotAllowedError ? 'AIの権限で止めました。「AI」のタブで許可を変えられます。' : '頼めませんでした。もう一度試してください。');
       }
     },
     [peer, askAiDraft, showToast, contact],
@@ -358,7 +358,7 @@ ${text}` : text));
         input.current?.focus();
       } catch (e) {
         if (e instanceof PhoneAiRefused || e instanceof ProviderError) showToast(e.message, 5000);
-        else showToast('AIに返事の案を頼めませんでした。もう一度試してください。');
+        else showToast('AIに返事の下書きを頼めませんでした。もう一度試してください。');
       } finally {
         setPhoneBusy(false);
       }
@@ -1611,7 +1611,7 @@ ${text}` : text));
                 {canPhoneAsk && (
                   <Pressable
                     role="button"
-                    aria-label="AIで返事を書く"
+                    aria-label="AIで返事の下書きを作る"
                     disabled={phoneBusy}
                     style={[s.plusItem, phoneBusy && s.disabled]}
                     onPress={() => void phoneAsk()}>
@@ -1619,7 +1619,7 @@ ${text}` : text));
                       <MaterialIcons name="edit-note" size={24} color={c.text} />
                     </View>
                     <Text style={s.plusLabel} numberOfLines={2}>
-                      AIで返事を書く
+                      AIで返事の下書きを作る
                     </Text>
                   </Pressable>
                 )}

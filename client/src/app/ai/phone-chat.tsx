@@ -4,6 +4,7 @@ import { Stack } from 'expo-router';
 import { HeaderHeightContext } from 'expo-router/react-navigation';
 import { Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
+import { Dialog } from '@/components/dialog';
 import { MenuSheet } from '@/components/menu-sheet';
 import { Palette, usePalette } from '@/constants/theme';
 import { useInsets } from '@/lib/insets';
@@ -37,6 +38,7 @@ export default function PhoneChatScreen() {
   const [stopped, setStopped] = useState(phoneAiStopped());
   const [choice, setChoice] = useState(() => phoneChoice());
   const [picking, setPicking] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const abort = useRef<AbortController | null>(null);
   const scroll = useRef<ScrollView>(null);
   const hasKey = !!getKeyStore().get(phoneChoice().provider);
@@ -116,13 +118,10 @@ export default function PhoneChatScreen() {
         {lines.length ? (
           <Pressable
             role="button"
-            aria-label="会話を削除"
+            aria-label="トークを削除"
             style={s.clear}
-            onPress={() => {
-              clearPhoneChat();
-              setLines([]);
-            }}>
-            <Text style={s.clearText}>会話を削除</Text>
+            onPress={() => setDeleting(true)}>
+            <Text style={s.clearText}>トークを削除</Text>
           </Pressable>
         ) : null}
       </ScrollView>
@@ -147,6 +146,25 @@ export default function PhoneChatScreen() {
           </Pressable>
         )}
       </View>
+      {deleting ? (
+        <Dialog
+          title="トークを削除しますか？"
+          text="この端末に残っているAIとのトークが消えます。戻せません。"
+          onClose={() => setDeleting(false)}
+          buttons={[
+            { label: 'キャンセル', variant: 'outlined', onPress: () => setDeleting(false) },
+            {
+              label: '削除',
+              variant: 'danger',
+              onPress: () => {
+                clearPhoneChat();
+                setLines([]);
+                setDeleting(false);
+              },
+            },
+          ]}
+        />
+      ) : null}
       {picking ? (
         <MenuSheet
           onClose={() => setPicking(false)}

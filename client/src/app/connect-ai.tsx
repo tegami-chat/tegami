@@ -90,8 +90,8 @@ export default function ConnectAi() {
       <AboutRows about={about} style={s.row} />
 
       <View style={s.section}>
-        <Text style={s.heading}>持ち主になるアカウント</Text>
-        <Pressable role="button" aria-label="持ち主になるアカウント" style={s.card} disabled={accounts.length < 2} onPress={() => setPicking((v) => !v)} testID="connect-owner">
+        <Text style={s.heading}>つなぐアカウント</Text>
+        <Pressable role="button" aria-label="つなぐアカウント" style={s.card} disabled={accounts.length < 2} onPress={() => setPicking((v) => !v)} testID="connect-owner">
           <Text style={s.rowText}>{current ? accountName(current) : myName || 'このアカウント'}</Text>
           {accounts.length > 1 ? <MaterialIcons name={picking ? 'expand-less' : 'expand-more'} size={22} color={c.muted} /> : null}
         </Pressable>
@@ -107,7 +107,7 @@ export default function ConnectAi() {
       </View>
 
       <View style={s.section}>
-        <Text style={s.heading}>あとから許せること</Text>
+        <Text style={s.heading}>あとから任せられること</Text>
         <View style={s.card}>
           <View style={s.list}>
             {CAN.map((k) => (
@@ -120,7 +120,7 @@ export default function ConnectAi() {
       </View>
 
       <Pressable role="button" style={[s.primary, !canAdd && s.off]} disabled={!canAdd} onPress={connect} testID="connect-add">
-        <Text style={s.primaryText}>友だちにする</Text>
+        <Text style={s.primaryText}>追加する</Text>
       </Pressable>
       <Pressable role="button" style={s.secondary} onPress={() => router.replace('/')} testID="connect-cancel">
         <Text style={s.secondaryText}>やめる</Text>

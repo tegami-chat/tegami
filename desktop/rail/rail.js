@@ -3,7 +3,7 @@
 (() => {
   const api = window.tegamiRail;
   const ja = navigator.language.startsWith('ja');
-  const label = ja ? { chats: 'トーク', ai: 'AIの友だち' } : { chats: 'Chats', ai: 'AI friends' };
+  const label = ja ? { chats: 'トーク', ai: '友だちAI' } : { chats: 'Chats', ai: 'AI friends' };
   document.documentElement.lang = ja ? 'ja' : 'en';
   for (const el of document.querySelectorAll('[data-label]')) el.textContent = label[el.dataset.label];
   for (const b of document.querySelectorAll('[data-item]')) {

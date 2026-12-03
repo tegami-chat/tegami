@@ -3,7 +3,7 @@ import { openChat, type PressState } from '@/lib/layout';
 import type { ReactNode } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { AiOnline } from '@/components/ai-online';
+import { AiOnline, DesktopAiTag } from '@/components/ai-online';
 import { Avatar } from '@/components/avatar';
 import { Palette, usePalette } from '@/constants/theme';
 import type { FileRef } from '@/lib/files';
@@ -37,7 +37,7 @@ export function ChatRow({
   avatar?: FileRef;
   last?: Pick<Message, 'at' | 'text'> & Partial<Pick<Message, 'file' | 'ai'>>;
   mark?: string;
-  /** Shown where an AI friend's 「オンライン」 would be (the phone's AI says it runs on an API key). */
+  /** Shown where an AI friend's 「動いている」 would be (the phone's AI says it runs on an API key). */
   tag?: ReactNode;
   /** Opens something other than the chat with `peer`. */
   onPress?: () => void;
@@ -74,7 +74,12 @@ export function ChatRow({
               {name}
               {model ? <Text style={s.model}>  {model}</Text> : null}
             </Text>
-            {tag ?? <AiOnline pubkey={peer} testID="ai-online-row" />}
+            {tag ?? (
+              <>
+                <DesktopAiTag pubkey={peer} testID="desktop-ai-tag-row" />
+                <AiOnline pubkey={peer} testID="ai-online-row" />
+              </>
+            )}
           </View>
           {last && <Text style={s.time}>{time(last.at)}</Text>}
         </View>

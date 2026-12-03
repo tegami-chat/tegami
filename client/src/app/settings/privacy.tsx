@@ -22,10 +22,10 @@ export default function PrivacySettings() {
       {/* With the AI screens (the phone's AI tab, the narrow browser's, the desktop window's) this is in the AI screen, with every other AI setting. The public browser version has no AI screen: it stays here. */}
       {Platform.OS === 'web' && !aiFeaturesShown && (
         <SettingsSection
-          title="トーク相手のAI"
+          title="相手のAI"
           footer="オフにすると、相手が使っている公式のTegamiは、あなたのメッセージを下書きなどでAIに渡しません。改造したアプリには効きません。">
           <SwitchRow label="送ったメッセージを相手のAIに読ませる" value={!myNoAi} onChange={(on) => void setMyNoAi(!on).catch(() => {})} />
-          <LinkRow label="個別に設定したトーク" value={`${chats}件`} onPress={() => go('/settings/read-chats')} />
+          <LinkRow label="個別の設定" value={`${chats}件`} onPress={() => go('/settings/read-chats')} />
         </SettingsSection>
       )}
 

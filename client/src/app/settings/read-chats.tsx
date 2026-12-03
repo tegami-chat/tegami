@@ -14,7 +14,7 @@ export default function ReadChatsSettings() {
     <SettingsPage>
       <SettingsSection>
         {rooms.length === 0 ? (
-          <TextRow>個別に設定したトークはありません</TextRow>
+          <TextRow>個別の設定はありません</TextRow>
         ) : (
           rooms.map((room) => (
             <LinkRow

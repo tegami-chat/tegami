@@ -25,10 +25,10 @@ export function AiAbout({ id }: { id: string }) {
     <ScrollView style={s.fill} contentContainerStyle={s.body}>
       {!mine && (
         <View testID="ai-signed">
-          <Text style={s.heading}>署名で確かめた情報</Text>
+          <Text style={s.heading}>確認済みの情報</Text>
           <View style={s.card}>
             <View style={s.row}>
-              <Text style={s.label}>持ち主</Text>
+              <Text style={s.label}>動かしている人</Text>
               <View style={s.value}>
                 <MaterialIcons name={o ? 'verified-user' : 'remove-moderator'} size={16} color={o ? c.accent : c.muted} />
                 <Text style={[s.valueText, !o && { color: c.muted }]}>{o ? owner : '未確認'}</Text>
@@ -39,7 +39,7 @@ export function AiAbout({ id }: { id: string }) {
         </View>
       )}
       <View testID="ai-self">
-        <Text style={s.heading}>AIが名乗っている情報</Text>
+        <Text style={s.heading}>AIが伝えている情報</Text>
         <View style={s.card}>
           {told.map(([label, value], i) => (
             <View key={label} style={[s.row, i > 0 && s.border]}>

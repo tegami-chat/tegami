@@ -6,16 +6,16 @@ import { useAiLog, type AiLogEntry, type AiRange, type GrantEnd, type Layer } fr
 import { personName, useTegami, type Contact } from '@/lib/tegami';
 
 const STOPPED_BY: Record<Layer, string> = {
-  all: 'すべてのAIの設定でオフ',
+  all: 'すべての友だちAIの設定でオフ',
   model: '「AIモデル」の設定でオフ',
-  ai: 'このAIの設定でオフ',
+  ai: 'この友だちAIの設定でオフ',
   friend: 'この友だちの設定でオフ',
   stranger: '相手が友だちではないため',
   needs: '「確認してから送る」がオフ',
   expired: '期間が終わったためオフ',
   ask: '毎回確認',
   always: '写真や動画、ファイル、音声、リンクを含むメッセージや、お金の話に見えるメッセージは確認',
-  firstPeer: '初めて話すほかの人のAI',
+  firstPeer: '初めて話す相手のAI',
   stage: 'このアプリではまだ使えない機能のため',
   limit: '送る量の上限に達したため',
   secret: '秘密鍵、復旧コード、カード番号に見えるメッセージのため',
@@ -24,7 +24,7 @@ const STOPPED_BY: Record<Layer, string> = {
 
 /** Why a permission given for a while ended early (lib/ai-permissions.ts endAiGrants). */
 const ENDED: Record<GrantEnd, string> = {
-  unmarked: '「自分のAI」の印を外したため',
+  unmarked: '「自分の友だちAI」をオフにしたため',
   removed: '友だちから削除したため',
   model: 'AIが名乗るモデルが変わったため',
   owner: 'AIが持ち主をあなたと名乗らなくなったため',

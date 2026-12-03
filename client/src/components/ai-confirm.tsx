@@ -13,10 +13,10 @@ import { personName, useTegami } from '@/lib/tegami';
 const ASKING: Record<AiAction, string> = {
   contacts: '友だちの一覧を見ようとしています',
   read: 'トークを読もうとしています',
-  draft: '返信の下書きを作ろうとしています',
+  draft: '返事の下書きを作ろうとしています',
   send: 'メッセージを送ろうとしています',
   autosend: 'メッセージを送ろうとしています',
-  otherAi: 'ほかの人のAIと話そうとしています',
+  otherAi: '相手のAIと話そうとしています',
 };
 
 const KIND_LABEL: Record<AiContent['kind'], string> = {
@@ -70,7 +70,7 @@ export function AiConfirm() {
   let title: string;
   let buttons: { label: string; answer: AiAnswer; main?: boolean }[];
   if (ask.why === 'firstPeer') {
-    title = `${ai}がほかの人のAIと話そうとしています`;
+    title = `${ai}が相手のAIと話そうとしています`;
     buttons = [
       { label: '30日間許可', answer: 'month', main: true },
       { label: '今日だけ許可', answer: 'day' },

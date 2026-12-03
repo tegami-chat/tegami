@@ -5,9 +5,9 @@
   const ja = navigator.language.startsWith('ja');
   const S = ja
     ? {
-        title: 'AIの友だち',
-        add: 'AIを足す',
-        none: 'まだAIの友だちはいません。',
+        title: '友だちAI',
+        add: '友だちAIを追加',
+        none: 'まだ友だちAIはいません。',
         running: '動いている',
         waiting: '起動し直すところ',
         trouble: '起動に失敗し続けている',

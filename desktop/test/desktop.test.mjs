@@ -109,10 +109,10 @@ async function main() {
       assert((await page.evaluate(() => fetch('/', { method: 'POST' }).then((r) => r.status))) === 405, 'POST to the app host');
     });
 
-    await test('the rail shows "トーク" and "AIの友だち"; the rail switches the two views without reloading either', async () => {
+    await test('the rail shows "トーク" and "友だちAI"; the rail switches the two views without reloading either', async () => {
       const rail = pageOf(/rail[/]index[.]html$/);
       const ai = pageOf(/ai[/]index[.]html$/);
-      assert((await rail.locator('.label').allInnerTexts()).join('|') === 'トーク|AIの友だち', await rail.locator('.label').allInnerTexts());
+      assert((await rail.locator('.label').allInnerTexts()).join('|') === 'トーク|友だちAI', await rail.locator('.label').allInnerTexts());
       const pressed = () => rail.locator('[aria-pressed=true]').getAttribute('data-item');
       assert((await pressed()) === 'chats', 'chats is not selected at the start');
       const visible = () => app.evaluate(() => Object.fromEntries(Object.entries(globalThis.__tegami.views()).map(([k, v]) => [k, v.getVisible()])));

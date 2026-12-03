@@ -40,9 +40,9 @@ export class PhoneAiRefused extends Error {
 export function refusalText(r: Refusal): string {
   switch (r) {
     case 'stopped':
-      return 'AIを止めています。設定の「AI」でオンにしてください。';
+      return '友だちAIを止めています。「AI」のタブで動かしてください。';
     case 'noKey':
-      return '設定の「AI」の「スマホのAI」でAPIキーを入れてください。';
+      return '「AI」のタブの「友だちAIを追加」から、APIキーを入れてください。';
     case 'daily':
       return `この相手には、今日はもう${PHONE_DAILY_MAX}回頼みました。明日またお使いください。`;
     case 'secret':

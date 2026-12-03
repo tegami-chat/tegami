@@ -7,11 +7,11 @@ import { liveOwner } from '@/lib/ai-owner';
 import { useAiAlive } from '@/lib/ai-alive';
 import { displayName, personName, useTegami } from '@/lib/tegami';
 
-const word = (on: boolean) => (on ? '付ける' : '付けない');
+const word = (on: boolean) => (on ? '表示する' : '表示しない');
 
 function StateRow({ pubkey }: { pubkey: string }) {
   const state = useAiAlive(pubkey);
-  return <ValueRow label="状態" value={state ? (state === 'online' ? 'オンライン' : 'オフライン') : '分かりません'} />;
+  return <ValueRow label="状態" value={state ? (state === 'online' ? '動いている' : '止まっている') : '分かりません'} />;
 }
 
 /** One of my AIs: who it is, what it may do, its mark, and the way to stop it or take it off my list. */
@@ -28,8 +28,8 @@ export default function MyAiScreen() {
   const owner = o ? (o.pubkey === me ? '自分' : personName(o.pubkey, contacts)) : '未確認';
   const all = effectiveLevel(p, { layer: 'all' });
   const own = setLevel(p, { layer: 'ai', id });
-  const levelValue = own === undefined ? `すべてのAIと同じ：${AI_LEVEL_SHORT[all]}` : AI_LEVEL_SHORT[effectiveLevel(p, { layer: 'ai', id })];
-  const markValue = choiceOf(m.ais[id]) === 'follow' ? `すべてのAIと同じ：${word(m.all)}` : word(aiMarkWanted(m, id, ''));
+  const levelValue = own === undefined ? `すべての友だちAIと同じ：${AI_LEVEL_SHORT[all]}` : AI_LEVEL_SHORT[effectiveLevel(p, { layer: 'ai', id })];
+  const markValue = choiceOf(m.ais[id]) === 'follow' ? `すべての友だちAIと同じ：${word(m.all)}` : word(aiMarkWanted(m, id, ''));
   const open = (pathname: string) => router.push({ pathname, params: { layer: 'ai', id } } as unknown as Href);
   const stopped = effectiveLevel(p, { layer: 'ai', id }) === 'none';
 
@@ -39,18 +39,18 @@ export default function MyAiScreen() {
       <SettingsSection>
         <ValueRow label="名前" value={name} />
         <StateRow pubkey={id} />
-        <ValueRow label="持ち主" value={owner} />
+        <ValueRow label="動かしている人" value={owner} />
       </SettingsSection>
 
-      <SettingsSection title="このAIの設定">
-        <LinkRow label="AIができること" value={levelValue} testID="ai-level-row" onPress={() => open('/ai/level')} />
-        <LinkRow label="AIマーク" value={markValue} onPress={() => open('/ai/mark')} />
+      <SettingsSection title="この友だちAIの設定">
+        <LinkRow label="AIに任せること" value={levelValue} testID="ai-level-row" onPress={() => open('/ai/level')} />
+        <LinkRow label="AIが書いたと表示する" value={markValue} onPress={() => open('/ai/mark')} />
       </SettingsSection>
 
       <SettingsSection>
-        {!stopped && <ActionRow label="このAIを停止" danger onPress={() => setAiLevel({ layer: 'ai', id }, 'none')} />}
+        {!stopped && <ActionRow label="この友だちAIを止める" danger onPress={() => setAiLevel({ layer: 'ai', id }, 'none')} />}
         <ActionRow
-          label="このAIの登録を解除"
+          label="この友だちAIを外す"
           danger
           onPress={() => {
             setMyAi(id, false);
