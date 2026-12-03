@@ -68,7 +68,6 @@ async function main() {
     const railPage = () => app.windows().find((w) => /rail[/]index[.]html$/.test(w.url()));
     const sel = () => app.evaluate(() => globalThis.__tegami.selected());
     const select = (which) => app.evaluate((_, w) => globalThis.__tegami.select(w), which);
-    const railCount = async () => ((await railPage().locator('#count').isVisible()) ? Number(await railPage().locator('#count').innerText()) : 0);
     await until(() => app.evaluate(() => !!globalThis.__tegami.gateways), 'the AI screen was not set up');
     await until(() => webPage() && railPage(), 'the window did not open');
     assert((await sel()) === 'chats', 'the window does not start on the chats');
@@ -126,8 +125,8 @@ async function main() {
       await shot('02_2人');
     });
 
-    await test('the rail shows how many AI friends run (2), with no warning mark', async () => {
-      await until(async () => (await railCount()) === 2, `rail count ${await railCount()}`);
+    await test('the rail shows no number on the AI icon (it would read as unread messages), and no warning mark', async () => {
+      assert((await railPage().locator('#count').count()) === 0, 'a number on the AI icon');
       assert(!(await railPage().locator('#warn').isVisible()), 'a warning mark with nothing wrong');
     });
 
@@ -203,12 +202,10 @@ async function main() {
     await test('stop one: it stops, the other keeps running, and it can start again', async () => {
       await (await open('Ichi')).locator('[data-act=stop]').click();
       await until(async () => (await (await open('Ichi')).locator('[data-status]').getAttribute('data-status')) === 'stopped', 'Ichi did not stop');
-      await until(async () => (await railCount()) === 1, `the rail count did not follow the stop: ${await railCount()}`);
       assert(!existsSync(join(AGENTS, 'ichi', 'watch.pid')), 'the lock was kept');
       assert((await (await open('Ni')).locator('[data-status]').getAttribute('data-status')) === 'running', 'Ni stopped too');
       await (await open('Ichi')).locator('[data-act=start]').click();
       await until(async () => (await (await open('Ichi')).locator('[data-status]').getAttribute('data-status')) === 'running', 'Ichi did not start again');
-      await until(async () => (await railCount()) === 2, `the rail count did not follow the start: ${await railCount()}`);
     });
 
     await test('the tray menu lists each AI friend with its state', async () => {
@@ -280,13 +277,13 @@ async function main() {
       await shot('05_QR');
     });
 
-    await test('the four facts show under the name, decided by what was added (Codex), with the self-declared tag; none for a bare command', async () => {
+    await test('the four facts show under the name, decided by what was added (Codex), with no extra tag; none for a bare command', async () => {
       const made = await page.evaluate(() => window.tegamiAi.create({ name: 'Kodo', backend: { type: 'codex' } }));
       assert(made.ok, JSON.stringify(made));
       const side = await open('Kodo');
       const rows = await side.locator('[data-facts] .fact').evaluateAll((l) => l.map((x) => x.innerText.replace(/\s+/g, ' ')));
       assert(JSON.stringify(rows) === JSON.stringify(['AIの種類 ChatGPT', 'アプリ Codex', '会社 OpenAI']), rows.join(' | '));
-      assert(/自己申告/.test(await side.innerText()), 'no self-declared tag');
+      assert(!/自己申告/.test(await side.innerText()), 'a self-declared tag');
       assert((await (await open('Ichi')).locator('[data-facts]').count()) === 0, 'facts for a bare command');
       await page.evaluate((id) => window.tegamiAi.stop({ id }), made.id);
       await app.evaluate(() => (globalThis.__tegami.confirm = true));
@@ -303,6 +300,62 @@ async function main() {
       await main.evaluate(() => localStorage.setItem('tegami.accounts', JSON.stringify({ v: 1, current: 'a', list: [{ id: 'a' }] })));
       await until(async () => (await (await open('Ichi')).locator('[data-as]').count()) === 0, 'the label stayed with no name');
       await main.evaluate((v) => (v === null ? localStorage.removeItem('tegami.accounts') : localStorage.setItem('tegami.accounts', v)), keep);
+    });
+
+    await test('already the friend of the account in the window: only "テストAとつながっています", no button; another account: the button', async () => {
+      const main = webPage();
+      const keep = await main.evaluate(() => localStorage.getItem('tegami.accounts'));
+      const { finalizeEvent, generateSecretKey, getPublicKey } = createRequire(join(ROOT, '..', 'agent', 'package.json'))('nostr-tools/pure');
+      const sk = generateSecretKey();
+      const me = getPublicKey(sk);
+      const ai = JSON.parse(readFileSync(join(AGENTS, 'ichi', 'key.json'), 'utf8')).pubkey;
+      const card = finalizeEvent({ kind: 25070, created_at: Math.floor(Date.now() / 1000), content: '', tags: [['p', ai], ['expiration', String(Math.floor(Date.now() / 1000) + 3600)]] }, sk);
+      writeFileSync(join(AGENTS, 'ichi', 'owner-card.json'), JSON.stringify({ at: 1, card }));
+      await main.evaluate((pk) => localStorage.setItem('tegami.accounts', JSON.stringify({ v: 1, current: 'a', list: [{ id: 'a', name: 'テストA', pubkey: pk }] })), me);
+      await (await open('Ichi')).locator('[data-connected]').filter({ hasText: 'テストAとつながっています' }).waitFor();
+      assert((await (await open('Ichi')).locator('[data-act=connect]').count()) === 0, 'the connect button stayed');
+      await page.evaluate(() => document.getElementById('pane').scrollTo(0, 0));
+      await wait(300);
+      await shot('08_つながっている');
+      await main.evaluate((pk) => localStorage.setItem('tegami.accounts', JSON.stringify({ v: 1, current: 'b', list: [{ id: 'b', name: 'テストB', pubkey: pk }] })), getPublicKey(generateSecretKey()));
+      await (await open('Ichi')).locator('[data-act=connect]').waitFor();
+      assert((await (await open('Ichi')).locator('[data-connected]').count()) === 0, 'connected with another account');
+      assert(/テストBとしてつなぎます/.test(await (await open('Ichi')).innerText()), 'the account is not named before the button');
+      await page.evaluate(() => document.getElementById('pane').scrollTo(0, 0));
+      await wait(300);
+      await shot('09_つながっていない');
+      rmSync(join(AGENTS, 'ichi', 'owner-card.json'));
+      await main.evaluate((v) => (v === null ? localStorage.removeItem('tegami.accounts') : localStorage.setItem('tegami.accounts', v)), keep);
+    });
+
+    await test('name and icon: renamed in the screen (the facts stay), a picture chosen, then back to the robot', async () => {
+      const side = await open('Ichi');
+      await side.locator('[data-field=rename]').fill('いちばん');
+      await side.locator('[data-act=rename]').click();
+      await until(async () => (await page.locator('.item[data-id]', { hasText: 'いちばん' }).count()) === 1, 'the list did not take the new name');
+      assert(JSON.parse(readFileSync(join(AGENTS, 'ichi', 'profile.json'), 'utf8')).name === 'いちばん', 'profile.json kept the old name');
+      await app.evaluate((_, f) => (globalThis.__tegami.pictureFile = f), join(ROOT, 'build', 'icon.png'));
+      const now = await open('いちばん');
+      await wait(2500);
+      await now.locator('[data-act=choose-picture]').click();
+      await until(async () => (await page.locator('.item[data-id] [data-avatar=own] img').count()) === 1, 'the picture did not show in the list');
+      await until(async () => (await (await open('いちばん')).locator('.head [data-avatar=own] img').count()) === 1, 'the picture did not show at the top');
+      const png = readFileSync(join(AGENTS, 'ichi', 'avatar.png'));
+      assert(png.readUInt32BE(16) === 256 && png.readUInt32BE(20) === 256, 'the picture was not made 256 px square');
+      await page.evaluate(() => document.getElementById('pane').scrollTo(0, 0));
+      await wait(300);
+      await shot('10_名前とアイコンを変えた');
+      await (await open('いちばん')).locator('[data-act=reset-picture]').click();
+      await until(async () => (await page.locator('.item[data-id] [data-avatar=own]').count()) === 0, 'the picture stayed');
+      assert(!existsSync(join(AGENTS, 'ichi', 'avatar.png')), 'avatar.png stayed');
+      assert(await (await open('いちばん')).locator('[data-act=reset-picture]').isHidden(), 'the reset button shows with no picture');
+      // The gateway starts again after each change: the screen takes the next press once that is done.
+      await until(async () => (await (await open('いちばん')).locator('[data-status]').getAttribute('data-status')) === 'running', 'not running after the picture went', 20000);
+      await wait(2500);
+      await (await open('いちばん')).locator('[data-field=rename]').fill('Ichi');
+      await (await open('いちばん')).locator('[data-act=rename]').click();
+      await until(async () => (await page.locator('.item[data-id]', { hasText: 'Ichi' }).count()) === 1, 'the name did not go back');
+      await until(async () => (await (await open('Ichi')).locator('[data-status]').getAttribute('data-status')) === 'running', 'Ichi did not run again after the changes', 20000);
     });
 
     await test('old Task Scheduler tasks: one notice naming them; nothing is removed until the button; then the app runs the friend', async () => {

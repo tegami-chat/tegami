@@ -20,6 +20,10 @@ contextBridge.exposeInMainWorld('tegamiAi', {
   remove: call('ai:remove'),
   qr: call('ai:qr'),
   account: call('ai:account'),
+  rename: call('ai:rename'),
+  picture: call('ai:picture'),
+  choosePicture: call('ai:picture-choose'),
+  resetPicture: call('ai:picture-reset'),
   oldTasks: call('ai:oldtasks'),
   removeOldTasks: call('ai:oldtasks-remove'),
 });

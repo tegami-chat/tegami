@@ -2,13 +2,14 @@
 // make the link that connects one to its owner, ask one once, remove one. Each AI friend has its
 // own folder under agentsRoot() (lib.mjs), and its own gateway process (gateway.mjs, `watch`).
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { aboutOf } from './about.mjs';
+import { aboutOf, withModel } from './about.mjs';
 import { BACKENDS, backendLabel, loadBackend, loadKeys, saveBackend, saveKey } from './backends.mjs';
 import { createGateway } from './gateway.mjs';
 import { DEFAULT_INSTRUCTIONS, MAX_INSTRUCTIONS, SAFETY_LINES, loadInstructions, permissions, resetInstructions, saveInstructions } from './instructions.mjs';
-import { Agent, SETTING_RANGE, agentsRoot, forget, loadSettings, saveSettings } from './lib.mjs';
+import { Agent, OWNER_CARD_KIND, SETTING_RANGE, agentsRoot, forget, loadSettings, saveSettings } from './lib.mjs';
+import { verifyEvent } from 'nostr-tools/pure';
 
 const read = (dir, file, fallback) => {
   try {
@@ -42,7 +43,32 @@ export function saveShell(id, patch) {
   return next;
 }
 
-/** The AI friends made on this computer: { id, name, model, backend, autostart, owner, alive }. */
+/**
+ * Who this AI friend is connected to as its owner, by what the owner's app handed over (owner-card.json,
+ * kept in plain text): the pubkey of a card signed by that key for this AI, or null. The card is
+ * checked again here (the signature, and that it names this AI); its expiry is not (connected stays connected).
+ */
+export function ownerOf(dir, aiPubkey) {
+  const card = read(dir, 'owner-card.json', null)?.card;
+  if (!card || typeof card !== 'object' || card.kind !== OWNER_CARD_KIND || !aiPubkey) return null;
+  if (!Array.isArray(card.tags) || !card.tags.some((t) => t[0] === 'p' && t[1] === aiPubkey)) return null;
+  try {
+    return verifyEvent(card) ? card.pubkey : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The time the owner's picture for this AI was last changed (avatar.png), or 0 when it uses the default. */
+const pictureAt = (dir) => {
+  try {
+    return Math.floor(statSync(join(dir, 'avatar.png')).mtimeMs);
+  } catch {
+    return 0;
+  }
+};
+
+/** The AI friends made on this computer: { id, name, model, about, backend, autostart, owner, picture, alive }. */
 export function listFriends() {
   const root = agentsRoot();
   if (!existsSync(root)) return [];
@@ -53,11 +79,15 @@ export function listFriends() {
     if (!existsSync(join(dir, 'key.json'))) continue;
     const profile = read(dir, 'profile.json', { name: id, model: '' });
     const backend = read(dir, 'backend.json', { type: 'claude-code' });
+    const key = read(dir, 'key.json', {});
     out.push({
       id,
       name: profile.name,
       model: profile.model,
-      about: profile.about ?? aboutOf(backend),
+      // Claude Code and Codex choose their own model: it is known once one of them answered (model.json).
+      about: withModel(profile.about ?? aboutOf(backend), read(dir, 'model.json', null)?.model),
+      owner: ownerOf(dir, key.pubkey),
+      picture: pictureAt(dir),
       backend: backend.type,
       autostart: loadShell(id).autostart,
       paired: !!read(dir, 'owner-card.json', null) || existsSync(join(dir, 'contacts.json')),
@@ -119,6 +149,48 @@ export function removeFriend(id) {
   for (const file of ['key.json', 'keys.json', 'vault.json']) forget(read(dir, file, null));
   rmSync(dir, { recursive: true, force: true });
   return true;
+}
+
+/**
+ * Gives an AI friend another name (what its friends see: its profile card and the tag on its messages).
+ * The four facts stay as they are: they come from what was added, not from the name.
+ */
+export function renameFriend(id, name) {
+  const dir = folder(id);
+  if (!existsSync(join(dir, 'key.json'))) throw new Error('Unknown AI friend.');
+  const shown = String(name ?? '').replace(/\s+/g, ' ').trim().slice(0, 40);
+  if (!shown) throw new Error('Give the AI a name.');
+  const profile = read(dir, 'profile.json', { name: id, model: '' });
+  writeFileSync(join(dir, 'profile.json'), JSON.stringify({ ...profile, name: shown }, null, 2));
+  return shown;
+}
+
+/** The biggest picture kept (a PNG made small by the desktop app first). */
+export const MAX_PICTURE = 512 * 1024;
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+/** Sets the picture of an AI friend (PNG bytes), or goes back to the default with null. */
+export function setFriendPicture(id, png) {
+  const dir = folder(id);
+  if (!existsSync(join(dir, 'key.json'))) throw new Error('Unknown AI friend.');
+  const file = join(dir, 'avatar.png');
+  if (png === null) {
+    rmSync(file, { force: true });
+    return 0;
+  }
+  const bytes = Buffer.from(png);
+  if (bytes.length > MAX_PICTURE || !bytes.subarray(0, 8).equals(PNG)) throw new Error('The picture must be a PNG up to 512 KB.');
+  writeFileSync(file, bytes);
+  return pictureAt(dir);
+}
+
+/** The owner's picture of an AI friend (PNG bytes), or null when it uses the default. */
+export function friendPicture(id) {
+  try {
+    return readFileSync(join(folder(id), 'avatar.png'));
+  } catch {
+    return null;
+  }
 }
 
 /** The settings the screen may change. tools, modelCheck and the MCP ones stay with `tegami-agent setting`. */

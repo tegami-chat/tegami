@@ -24,8 +24,11 @@
         modelL: 'モデル',
         appL: 'アプリ',
         companyL: '会社',
-        declared: '自己申告',
         asOwner: (n) => `${n}としてつなぎます`,
+        connected: (n) => `${n}とつながっています`,
+        profile: 'プロフィール',
+        changePicture: 'アイコンを変更',
+        defaultPicture: '元のアイコンに戻す',
         phone: 'スマホでつなぐ',
         name: '名前',
         make: '友だちにする',
@@ -80,8 +83,11 @@
         modelL: 'Model',
         appL: 'App',
         companyL: 'Company',
-        declared: 'Self-declared',
         asOwner: (n) => `Connects as ${n}`,
+        connected: (n) => `Connected with ${n}`,
+        profile: 'Profile',
+        changePicture: 'Change icon',
+        defaultPicture: 'Use the original icon',
         phone: 'Connect a phone',
         name: 'Name',
         make: 'Make a friend',
@@ -134,6 +140,32 @@
     d.setAttribute('d', 'M20 9V7a2 2 0 0 0-2-2h-3V3a3 3 0 0 0-6 0v2H6a2 2 0 0 0-2 2v2a2 2 0 0 0-2 2v4a2 2 0 0 0 2 2v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2a2 2 0 0 0 2-2v-4a2 2 0 0 0-2-2zm-5.5 7a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm-5 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zM12 5a1 1 0 1 1 0-2 1 1 0 0 1 0 2z');
     svg.append(d);
     return svg;
+  }
+  // No official logos (Claude, OpenAI, Gemini ...): each company's trademark rules ask for its permission
+  // before an app shows its logo (checked 2026-12-03; anthropic.com/legal/trademark-guidelines,
+  // openai.com/brand and the others in desktop/README.md). The robot is the default; the owner may choose a picture.
+  // The owner's own pictures: id -> { at, src } (asked once per change of avatar.png).
+  const pictures = new Map();
+  function avatar(f, big) {
+    const box = el('span', { class: `avatar${big ? ' big' : ''}`, 'data-avatar': f.picture ? 'own' : 'robot' });
+    if (f.picture) {
+      const p = pictures.get(f.id);
+      if (p?.at === f.picture && p.src) box.append(el('img', { src: p.src, alt: '' }));
+      else {
+        box.append(robot());
+        if (p?.at !== f.picture) {
+          pictures.set(f.id, { at: f.picture, src: '' });
+          api.picture({ id: f.id }).then((r) => {
+            if (r.ok && r.src) {
+              pictures.set(f.id, { at: f.picture, src: r.src });
+              drawn = '';
+              refresh();
+            }
+          });
+        }
+      }
+    } else box.append(robot());
+    return box;
   }
   function plus() {
     const n = document.createElement('span');
@@ -256,7 +288,7 @@
     return el(
       'button',
       { class: `item${sel === f.id && !adding ? ' on' : ''}`, 'data-id': f.id, onclick: () => choose(f.id) },
-      el('span', { class: 'avatar' }, robot()),
+      avatar(f, false),
       el('span', { class: 'who' }, el('span', { class: 'name', text: f.name }), el('span', { class: 'sub', text: st.label })),
       el('span', { class: `dot ${st.cls}`, 'data-dot': f.status }),
     );
@@ -271,28 +303,106 @@
       [S.companyL, about?.company],
     ].filter(([, v]) => v);
     if (!rows.length) return [];
-    return [
-      el('div', { class: 'facts', 'data-facts': '' }, ...rows.map(([k, v]) => el('div', { class: 'fact' }, el('span', { class: 'k', text: k }), el('span', { class: 'v', text: v })))),
-      el('span', { class: 'tag', text: S.declared }),
-    ];
+    return [el('div', { class: 'facts', 'data-facts': '' }, ...rows.map(([k, v]) => el('div', { class: 'fact' }, el('span', { class: 'k', text: k }), el('span', { class: 'v', text: v }))))];
   }
 
   let accountName = '';
+  let accountKey = '';
+
+  // Like act, but never dropped while another action runs (a press of 保存 during a restart still counts).
+  async function now(fn) {
+    try {
+      await fn();
+    } finally {
+      drawn = '';
+      await refresh();
+    }
+  }
+
+  // The name and icon of one AI friend, built once and kept like the panel (what is being typed stays).
+  const profiles = new Map(); // id -> { box, input, reset }
+  function profileOf(f) {
+    let p = profiles.get(f.id);
+    if (!p) {
+      const sayBox = el('div', { class: 'note' });
+      const say = (t, error) => {
+        sayBox.textContent = t;
+        sayBox.className = `note${error ? ' error' : ''}`;
+      };
+      const input = el('input', { type: 'text', maxlength: '40', 'data-field': 'rename', 'aria-label': S.name });
+      input.value = f.name;
+      const save = el('button', {
+        class: 'primary',
+        text: S.save,
+        'data-act': 'rename',
+        onclick: () =>
+          now(async () => {
+            const r = await api.rename({ id: f.id, name: input.value });
+            if (r.ok) {
+              input.value = r.name;
+              say(S.saved);
+            } else say(r.error, true);
+          }),
+      });
+      const change = el('button', {
+        text: S.changePicture,
+        'data-act': 'choose-picture',
+        onclick: () =>
+          now(async () => {
+            const r = await api.choosePicture({ id: f.id });
+            if (!r.ok) say(r.error, true);
+            else if (r.changed) say(S.saved);
+          }),
+      });
+      const reset = el('button', {
+        text: S.defaultPicture,
+        'data-act': 'reset-picture',
+        onclick: () =>
+          now(async () => {
+            const r = await api.resetPicture({ id: f.id });
+            if (r.ok) {
+              pictures.delete(f.id);
+              say(S.saved);
+            } else say(r.error, true);
+          }),
+      });
+      const box = el(
+        'div',
+        { class: 'card', 'data-profile': f.id },
+        el('label', { class: 'field' }, el('span', { class: 'k', text: S.name }), el('span', { class: 'row' }, el('span', { class: 'grow' }, input), save)),
+        el('div', { class: 'row' }, change, reset),
+        sayBox,
+      );
+      p = { box, input, reset, shown: f.name };
+      profiles.set(f.id, p);
+    }
+    // A name changed elsewhere shows here, unless it is being typed.
+    if (p.shown !== f.name && document.activeElement !== p.input) p.input.value = f.name;
+    p.shown = f.name;
+    p.reset.hidden = !f.picture;
+    return p.box;
+  }
 
   function pane(f) {
     const note = notes.get(f.id);
     const st = stateOf(f);
+    const connected = !!accountKey && f.owner === accountKey;
     if (!panels.has(f.id)) panels.set(f.id, buildPanel(f.id));
     const auto = el('label', { class: 'row' }, el('input', { type: 'checkbox', checked: f.autostart, 'data-act': 'auto', onchange: (e) => act(async () => void (await api.autostart({ id: f.id, on: e.target.checked }))) }), text(S.auto));
     return el(
       'div',
       { class: 'card-wrap', 'data-id': f.id },
-      el('div', { class: 'head' }, el('span', { class: 'avatar big' }, robot()), el('span', { class: 'name', text: f.name }), el('span', { class: `status ${st.cls}`, text: st.label, 'data-status': f.status }), ...facts(f.about)),
+      el('div', { class: 'head' }, avatar(f, true), el('span', { class: 'name', text: f.name }), el('span', { class: `status ${st.cls}`, text: st.label, 'data-status': f.status }), ...facts(f.about)),
       el(
         'div',
         { class: 'actions' },
-        accountName && el('div', { class: 'as', 'data-as': '', text: S.asOwner(accountName) }),
-        el('button', { class: 'primary', text: S.connect, 'data-act': 'connect', onclick: () => act(async () => void (await api.connect({ id: f.id }))) }),
+        // Already the friend of the account open in the window: only say so. Otherwise the button that connects.
+        connected
+          ? el('div', { class: 'connected', 'data-connected': '', text: S.connected(accountName || '') })
+          : [
+              accountName && el('div', { class: 'as', 'data-as': '', text: S.asOwner(accountName) }),
+              el('button', { class: 'primary', text: S.connect, 'data-act': 'connect', onclick: () => act(async () => void (await api.connect({ id: f.id }))) }),
+            ],
         el(
           'div',
           { class: 'pair' },
@@ -331,6 +441,8 @@
       ),
       note && el('div', { class: `note${note.error ? ' error' : ''}`, 'data-note': '', text: note.text }),
       qrs.has(f.id) && el('div', { class: 'qr', 'data-qr': '' }, el('img', { src: qrs.get(f.id).src, alt: 'QR', width: '220', height: '220' }), el('div', { class: 'note', text: S.qrNote })),
+      el('h3', { text: S.profile }),
+      profileOf(f),
       el('h3', { text: S.detail }),
       el('div', { class: 'card' }, auto, panels.get(f.id)),
       el('div', { class: 'row' }, el('span', { class: 'grow' }), el('button', {
@@ -378,6 +490,7 @@
   let friends = [];
   function render() {
     for (const id of [...panels.keys()]) if (!friends.some((f) => f.id === id)) panels.delete(id);
+    for (const id of [...profiles.keys()]) if (!friends.some((f) => f.id === id)) profiles.delete(id);
     if (!friends.some((f) => f.id === sel)) sel = null;
     // With nothing chosen, the first AI is shown; with none at all, the screen to add one.
     if (!adding && !sel && friends.length) sel = friends[0].id;
@@ -400,8 +513,11 @@
     if (old.ok) oldIds = old.ids;
     // Not drawn again when nothing shown has changed (the heartbeat time changes every minute).
     const acc = await api.account();
-    if (acc.ok) accountName = acc.name || '';
-    const sign = JSON.stringify([r.list.map(({ alive, ...rest }) => rest), [...notes.entries()], sel, adding, [...qrs.keys()], oldIds, oldFailed, accountName]);
+    if (acc.ok) {
+      accountName = acc.name || '';
+      accountKey = acc.pubkey || '';
+    }
+    const sign = JSON.stringify([r.list.map(({ alive, ...rest }) => rest), [...notes.entries()], sel, adding, [...qrs.keys()], oldIds, oldFailed, accountName, accountKey]);
     if (sign === drawn) return;
     drawn = sign;
     renderNotice();

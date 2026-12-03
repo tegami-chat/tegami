@@ -150,7 +150,9 @@ try {
   await friend.send(agentPk, 'やあ');
   await new Promise((r) => setTimeout(r, 2500));
   check('the AI does not reply to a stranger', stranger.inbox.length === 0);
-  check('the AI does not reply to a contact who is not trusted', friend.inbox.length === 0);
+  // A contact (trusted or not) gets the AI's profile card (its name, kind 10100) when the watcher starts; never a reply.
+  check('the AI does not reply to a contact who is not trusted', friend.rumors.filter((r) => r.kind !== 10100).length === 0);
+  check('a contact gets the profile card of the AI, with its name', friend.rumors.some((r) => r.kind === 10100 && typeof JSON.parse(r.content).name === 'string'));
 
   const second = spawn(process.execPath, [join(ROOT, 'agent.mjs'), 'watch', '--command', 'node -e 0'], { env, stdio: 'ignore' });
   const code = await new Promise((r) => second.on('exit', r));
