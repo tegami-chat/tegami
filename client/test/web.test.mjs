@@ -5650,8 +5650,9 @@ async function main() {
       // The one left is removed from settings: the first screen, with nothing kept.
       // This one has no passkey to log back in with: the code is shown first, and 保管しました logs out.
       await button(u.page, 'ログアウト').click();
-      await waitText(u.page, 'このパスキーでは、またログインできません');
-      await shot(u.page, 'remove-here-dialog', '設定の「ログアウト」を押した時の確認（パスキーでまたログインできない時）');
+      await waitText(u.page, 'ログアウトすると、このアカウントに戻れません');
+      assert((await text(u.page)).includes('この端末にだけ鍵があります。'), 'the body for a device without a passkey');
+      await shot(u.page, 'remove-here-dialog', '設定の「ログアウト」を押した時の確認（パスキーが無い端末）');
       await button(u.page, '復旧コードを表示').click();
       await waitText(u.page, 'パスワード管理アプリか紙に保管してください');
       await button(u.page, '保管しました').click();
