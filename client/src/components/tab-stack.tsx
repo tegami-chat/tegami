@@ -13,7 +13,18 @@ import { useWide } from '@/lib/layout';
  * `solidHeader` (iPhone) gives the bar an opaque background: the settings list is a SwiftUI Form that UIKit
  * cannot track, so a glass bar would let its rows scroll under the title; an opaque one clips them instead.
  */
-export function TabStack({ title, alwaysHeader = false, solidHeader = false }: { title: string; alwaysHeader?: boolean; solidHeader?: boolean }) {
+export function TabStack({
+  title,
+  alwaysHeader = false,
+  solidHeader = false,
+  largeTitle = true,
+}: {
+  title: string;
+  alwaysHeader?: boolean;
+  solidHeader?: boolean;
+  /** false: no large title, so the search field sits right under the bar (the トーク tab, like LINE). */
+  largeTitle?: boolean;
+}) {
   const c = usePalette();
   const wide = useWide();
   return (
@@ -28,7 +39,7 @@ export function TabStack({ title, alwaysHeader = false, solidHeader = false }: {
         // system. Android keeps the plain bar.
         ...(Platform.OS === 'ios'
           ? {
-              headerLargeTitleEnabled: true,
+              headerLargeTitleEnabled: largeTitle,
               headerLargeTitleShadowVisible: false,
               ...(solidHeader ? { headerTransparent: false, headerStyle: { backgroundColor: c.background } } : {}),
             }

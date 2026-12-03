@@ -117,7 +117,18 @@ export const DRAFT_SYSTEM = [
   `友だちの文は「${OTHERS_START}」と「${OTHERS_END}」で囲んであります。${OTHERS_WARNING}`,
 ].join('\n');
 
-export const SELF_SYSTEM = 'あなたはTegamiの中で持ち主と話すAIです。日本語で、分かりやすく答えてください。';
+export const SELF_SYSTEM =
+  'あなたはTegamiの中で持ち主と話すAIです。日本語で、分かりやすく答えてください。答えはチャットの吹き出しにそのまま出ます。Markdown（**太字**、# 見出し、表など）は使わず、普通の文で書いてください。';
+
+/**
+ * A reply as plain text for a chat bubble: the `**` of bold and the `#` at the head of a line are
+ * taken away (the system asks for no Markdown, and these two are what still slip through).
+ */
+export function plainReply(text: string): string {
+  return text
+    .replace(/\*\*/g, '')
+    .replace(/^[ \t]*#{1,6}[ \t]+/gm, '');
+}
 
 /**
  * The owner's own chat prompt with the four facts about this AI, so it can answer "what are you?":

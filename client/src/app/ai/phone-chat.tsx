@@ -8,7 +8,7 @@ import { MenuSheet } from '@/components/menu-sheet';
 import { Palette, usePalette } from '@/constants/theme';
 import { useInsets } from '@/lib/insets';
 import { PHONE_AI_NAME, askPhoneAi, clearPhoneChat, loadPhoneChat, phoneChoice, savePhoneChat, savePhoneChoice, type PhoneLine } from '@/lib/phone-ai/ask';
-import { PhoneAiRefused, phoneAiStopped, refusalText, selfSystem } from '@/lib/phone-ai/guard';
+import { PhoneAiRefused, phoneAiStopped, plainReply, refusalText, selfSystem } from '@/lib/phone-ai/guard';
 import { getKeyStore } from '@/lib/phone-ai/key-store';
 import { ProviderError, getProvider } from '@/lib/phone-ai/providers';
 
@@ -64,7 +64,7 @@ export default function PhoneChatScreen() {
         messages: next.map((l) => ({ role: l.role, content: l.text })),
         signal: abort.current.signal,
       });
-      const done: PhoneLine[] = [...next, { role: 'assistant', text: answer, at: Math.floor(Date.now() / 1000) }];
+      const done: PhoneLine[] = [...next, { role: 'assistant', text: plainReply(answer), at: Math.floor(Date.now() / 1000) }];
       setLines(done.slice(-50));
       savePhoneChat(done);
     } catch (e) {
@@ -105,7 +105,7 @@ export default function PhoneChatScreen() {
         {lines.map((l, i) => (
           <View key={`${l.at}-${i}`} style={[s.bubble, l.role === 'user' ? s.mine : s.theirs]}>
             <Text style={[s.bubbleText, l.role === 'user' && s.mineText]} selectable>
-              {l.text}
+              {l.role === 'assistant' ? plainReply(l.text) : l.text}
             </Text>
           </View>
         ))}

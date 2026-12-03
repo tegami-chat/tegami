@@ -5,9 +5,10 @@ import { useWide } from '@/lib/layout';
 import { useTegami } from '@/lib/tegami';
 
 /**
- * The phone's three tabs: トーク, 友だち, 設定, on the system's own tab bar (UITabBar on iPhone,
- * with the iOS 26 glass look; Material's navigation bar on Android). Each tab holds a stack of its
- * own for the navigation bar (`(home)`, `(friends)` and `(settings)` `_layout.tsx`). Everything else
+ * The phone's three tabs: トーク (the chats and the friends, switched at its top left), AI, 設定, on
+ * the system's own tab bar (UITabBar on iPhone, with the iOS 26 glass look; Material's navigation bar
+ * on Android). Each tab holds a stack of its own for the navigation bar (`(home)`, `(ai)` and
+ * `(settings)` `_layout.tsx`; `(friends)` is kept, hidden, for the browser's tabs). Everything else
  * (a chat, the settings pages, adding a friend) is pushed over them by the root stack, so the bar is
  * hidden there. The browser has its own file, `_layout.web.tsx`.
  * The desktop layout has its own rail, so there the bar is hidden.
@@ -28,9 +29,11 @@ export default function TabsLayout() {
         {/* No badge at all when nothing is unread: the bar drew "0" for a hidden one. */}
         {unreadAll > 0 && <NativeTabs.Trigger.Badge>{unreadAll > 99 ? '99+' : String(unreadAll)}</NativeTabs.Trigger.Badge>}
       </NativeTabs.Trigger>
-      <NativeTabs.Trigger name="(friends)">
-        <NativeTabs.Trigger.Label>友だち</NativeTabs.Trigger.Label>
-        <NativeTabs.Trigger.Icon sf={{ default: 'person.2', selected: 'person.2.fill' }} md="group" />
+      {/* The friends list is the トーク tab's other half (the switch at its top left); the route stays for the browser. */}
+      <NativeTabs.Trigger name="(friends)" hidden />
+      <NativeTabs.Trigger name="(ai)">
+        <NativeTabs.Trigger.Label>AI</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Icon sf={{ default: 'sparkles', selected: 'sparkles' }} md="smart_toy" />
       </NativeTabs.Trigger>
       <NativeTabs.Trigger name="(settings)">
         <NativeTabs.Trigger.Label>設定</NativeTabs.Trigger.Label>

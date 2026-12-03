@@ -6179,7 +6179,7 @@ async function main() {
       assert(asked[0].body.messages.at(-1).content === 'こんにちは', 'the ask carried other words');
       assert(asked[0].body.model === 'claude-sonnet-5-5', 'the default model was not Sonnet');
       // The system that actually goes out tells the AI what it is and where it runs.
-      for (const w of ['AIの種類：Claude', 'モデル：Claude Sonnet 5.5', '作った会社：Anthropic', 'iPhone', 'APIキー', '把握していない'])
+      for (const w of ['AIの種類：Claude', 'モデル：Claude Sonnet 5.5', '作った会社：Anthropic', 'iPhone', 'APIキー', '把握していない', 'Markdown'])
         assert(String(asked[0].body.system).includes(w), `the system sent does not say ${w}: ${asked[0].body.system}`);
 
       // Pick another model from the header: the next ask uses it.

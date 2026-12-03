@@ -260,5 +260,12 @@ test('自分のAIとの会話は50件まで暗号化して残る', async () => {
   assert.deepEqual(Q.loadPhoneChat(), []);
 });
 
+test('返事のMarkdownの太字と行頭の見出しの記号は取り除かれ、指示文はMarkdownを使わないように言う', () => {
+  assert.equal(G.plainReply('私は **Claude Haiku 5.5** です。'), '私は Claude Haiku 5.5 です。');
+  assert.equal(G.plainReply('## 答え\n本文の # はそのまま\n  # 次'), '答え\n本文の # はそのまま\n次');
+  assert.equal(G.plainReply('#タグ のような語は残る'), '#タグ のような語は残る');
+  assert.ok(G.selfSystem({ model: 'm', company: 'c', kind: 'k' }).includes('Markdown'));
+});
+
 await chain;
 console.log(`${n} passed`);

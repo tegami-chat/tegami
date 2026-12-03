@@ -61,6 +61,8 @@ export default function TabsLayout() {
           tabBarIcon: ({ color, size }) => <MaterialIcons name="people" size={size} color={color} />,
         }}
       />
+      {/* The phone's AI tab: the browser opens the AI page from the settings instead. */}
+      <Tabs.Screen name="(ai)" options={{ href: null }} />
       <Tabs.Screen
         name="(settings)"
         options={{

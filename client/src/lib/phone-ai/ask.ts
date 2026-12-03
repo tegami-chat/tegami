@@ -5,7 +5,7 @@ import { useSyncExternalStore } from 'react';
 
 import { findSecret } from '../ai-screen';
 import { k, load, save } from '../storage';
-import { PhoneAiRefused, phoneAiStopped, phoneMayAsk, recordPhoneAsk } from './guard';
+import { PhoneAiRefused, phoneAiStopped, phoneMayAsk, plainReply, recordPhoneAsk } from './guard';
 import { getKeyStore, notifyPhoneAiChanged, subscribePhoneAi, type ProviderId } from './key-store';
 import { callProvider, getProvider, hasProvider, type ChatMessage } from './providers';
 
@@ -109,5 +109,7 @@ export function usePhoneAiRow(): { name: string; last?: PhoneLine } | null {
   );
   if (!hasKey) return null;
   void version;
-  return { name: PHONE_AI_NAME[phoneChoice().provider], last: loadPhoneChat().slice(-1)[0] };
+  const last = loadPhoneChat().slice(-1)[0];
+  // A reply saved before the Markdown was taken out shows plain in the list too.
+  return { name: PHONE_AI_NAME[phoneChoice().provider], last: last && last.role === 'assistant' ? { ...last, text: plainReply(last.text) } : last };
 }

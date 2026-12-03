@@ -88,7 +88,8 @@ export default function Settings() {
         )}
         <LinkRow icon="chat-bubble-outline" symbol="bubble.left" label="トーク" onPress={() => go('/settings/talk')} />
         <LinkRow icon="shield" symbol="hand.raised" label="プライバシー" onPress={() => go('/settings/privacy')} />
-        {aiFeaturesShown && <LinkRow icon="smart-toy" symbol="sparkles" label="AI" value={aiState} testID="ai-permissions-state" onPress={() => go('/ai')} />}
+        {/* The phone has an AI tab of its own; the browser and the desktop window keep the row here. */}
+        {aiFeaturesShown && Platform.OS === 'web' && <LinkRow icon="smart-toy" symbol="sparkles" label="AI" value={aiState} testID="ai-permissions-state" onPress={() => go('/ai')} />}
         {Platform.OS === 'web' && (
           <LinkRow icon="call" symbol="phone" label="通話の中継" value={(callNet.own ? '自分のサーバー' : 'Tegamiのサーバー') + (callNet.relayOnly ? '、常に中継' : '')} onPress={() => go('/call-network')} />
         )}
