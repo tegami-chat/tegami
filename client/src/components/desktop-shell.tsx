@@ -6,15 +6,16 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Avatar } from '@/components/avatar';
 import { ChatList } from '@/components/chat-list';
 import { Palette, usePalette } from '@/constants/theme';
-import { setListTab, useListTab, type PressState } from '@/lib/layout';
+import { aiFeaturesShown } from '@/lib/features';
+import { setListTab, type PressState } from '@/lib/layout';
 import { useTegami } from '@/lib/tegami';
 
 /** Width of the chat list column (Telegram 260 to 540, Signal 280 to 380). */
 const LIST_WIDTH = 340;
 
 /**
- * The desktop layout (a wide browser window): a rail of icons on the far left, the chat list
- * beside it, and the screen that is open (a chat, settings, adding a friend) taking the rest.
+ * The desktop layout (a wide browser window): a rail of icons on the far left (トーク, AI when the AI
+ * screens are shown, 設定), the chat list (the chats or the friends, switched at its top) beside it, and the screen that is open (a chat, settings, adding a friend) taking the rest.
  */
 export function DesktopShell({ children }: { children: ReactNode }) {
   const c = usePalette();
@@ -36,13 +37,13 @@ function Rail() {
   const c = usePalette();
   const s = styles(c);
   const { myName, myAvatar, unread } = useTegami();
-  const tab = useListTab();
   const path = usePathname();
   const unreadAll = Object.values(unread).reduce((n, x) => n + x, 0);
 
-  const inSettings = path.startsWith('/settings') || path.startsWith('/ai') || path === '/call-network';
-  const showList = (next: 'chats' | 'friends') => {
-    setListTab(next);
+  const inSettings = path.startsWith('/settings') || path === '/call-network';
+  const inAi = path === '/ai' || path.startsWith('/ai/');
+  const showChats = () => {
+    setListTab('chats');
     // From a page that is not a chat, go back to the list's own empty screen.
     if (!path.startsWith('/chat/') && path !== '/') router.navigate('/' as Href);
   };
@@ -52,9 +53,8 @@ function Rail() {
       <Pressable role="button" aria-label="自分" style={s.me} onPress={() => router.push('/settings' as Href)}>
         <Avatar name={myName || '自分'} file={myAvatar} size={40} />
       </Pressable>
-      <RailButton icon="chat-bubble" label="トーク" on={tab === 'chats' && !inSettings} count={unreadAll} onPress={() => showList('chats')} />
-      <RailButton icon="people" label="友だち" on={tab === 'friends' && !inSettings} onPress={() => showList('friends')} />
-      <RailButton icon="person-add" label="友だち追加" on={path === '/add'} onPress={() => router.push('/add' as Href)} />
+      <RailButton icon="chat-bubble" label="トーク" on={!inSettings && !inAi} count={unreadAll} onPress={showChats} />
+      {aiFeaturesShown && <RailButton icon="smart-toy" label="AI" on={inAi} onPress={() => router.push('/ai' as Href)} />}
       <View style={s.grow} />
       <RailButton icon="settings" label="設定" on={inSettings} onPress={() => router.push('/settings' as Href)} />
     </View>

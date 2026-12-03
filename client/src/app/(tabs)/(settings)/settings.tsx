@@ -6,11 +6,9 @@ import { Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-nati
 import { Avatar } from '@/components/avatar';
 import { CustomRow, LinkRow, SettingsPage, SettingsSection, SwitchRow, ThemeRow, ValueRow, settingsStyles } from '@/components/settings-ui';
 import { Palette, usePalette } from '@/constants/theme';
-import { AI_LEVEL_SHORT, effectiveLevel, useAiPermissions } from '@/lib/ai-permissions';
 import { useCallNetwork } from '@/lib/call-network';
 import { FEEDBACK_PUBKEY, openFeedback } from '@/lib/feedback';
 import { pushState, type PushState } from '@/lib/push';
-import { aiFeaturesShown } from '@/lib/features';
 import { shortId, useTegami } from '@/lib/tegami';
 
 const STATS_URL = 'https://relay.tegami.chat/stats';
@@ -25,8 +23,6 @@ export default function Settings() {
   const s = { ...settingsStyles(c), ...styles(c) };
   const { myName, myAvatar, me, protectedByPasskey, passkeyStore, setNotifications, recoveryBehind } = useTegami();
   const callNet = useCallNetwork();
-  const aiPerm = useAiPermissions();
-  const aiState = AI_LEVEL_SHORT[effectiveLevel(aiPerm, { layer: 'all' })];
 
   const [push, setPush] = useState<PushState>(() => pushState());
   const [pushBusy, setPushBusy] = useState(false);
@@ -88,8 +84,6 @@ export default function Settings() {
         )}
         <LinkRow icon="chat-bubble-outline" symbol="bubble.left" label="トーク" onPress={() => go('/settings/talk')} />
         <LinkRow icon="shield" symbol="hand.raised" label="プライバシー" onPress={() => go('/settings/privacy')} />
-        {/* The phone has an AI tab of its own; the browser and the desktop window keep the row here. */}
-        {aiFeaturesShown && Platform.OS === 'web' && <LinkRow icon="smart-toy" symbol="sparkles" label="AI" value={aiState} testID="ai-permissions-state" onPress={() => go('/ai')} />}
         {Platform.OS === 'web' && (
           <LinkRow icon="call" symbol="phone" label="通話の中継" value={(callNet.own ? '自分のサーバー' : 'Tegamiのサーバー') + (callNet.relayOnly ? '、常に中継' : '')} onPress={() => go('/call-network')} />
         )}

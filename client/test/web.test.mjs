@@ -243,10 +243,17 @@ const gotoOpen = async (page, path, expect) => {
   if ((await page.evaluate(() => document.body.innerText)).includes('ロックを解除')) await page.getByRole('button', { name: 'ロックを解除', exact: true }).click();
   await page.waitForFunction((e) => document.body.innerText.includes(e), expect, { timeout: 15000 });
 };
-/** A tab of the phone's bottom bar (トーク, 友だち, 設定). */
+/** A tab of the phone's bottom bar (トーク, AI, 設定). */
 const tabBtn = (page, name) => page.getByRole('tab', { name: new RegExp('^' + name) });
-/** Shows the chat list or the friends list: the bottom bar's tab on a phone, the rail's button on a desktop. */
-const goList = (page, name) => (NARROW ? tabBtn(page, name).click() : button(page, name).first().click());
+/** The switch at the top left of the chat list (トーク, 友だち): in the トーク tab on a phone, in the list column on a desktop. */
+const listBtn = (page, name) => page.getByTestId('list-switch').getByRole('tab', { name, exact: true });
+/** Shows the chat list or the friends list. */
+const goList = (page, name) => listBtn(page, name).click();
+/** Waits until the open account has this name (the account button says only that it switches). */
+const waitAccount = (page, name) =>
+  page.waitForFunction((n) => { const i = JSON.parse(localStorage.getItem('tegami.accounts') || '{}'); return (i.list || []).some((a) => a.id === i.current && a.name === n); }, name, { timeout: 15000 });
+/** Opens the AI screen: the bottom bar's AI tab on a phone, the rail's AI button on a desktop. */
+const openAi = (page) => (NARROW ? tabBtn(page, 'AI') : button(page, 'AI').first()).click();
 /** Opens settings: the bottom bar's tab on a phone, the gear on the rail on a desktop. */
 const openSettings = async (page, part) => {
   await (NARROW ? tabBtn(page, '設定') : button(page, '設定')).click();
@@ -626,7 +633,7 @@ async function main() {
         // Settings: no AI rows. The 「AIに読ませない」 setting is in プライバシー instead.
         await p.goto(NOAI_ORIGIN + '/settings');
         await waitText(p, 'プライバシー');
-        assert((await p.getByTestId('ai-permissions-state').count()) === 0, 'the AI row is shown');
+        assert((await p.getByRole('button', { name: 'AI', exact: true }).count()) === 0 && (await p.getByRole('tab', { name: /^AI/ }).count()) === 0, 'the AI row or tab is shown');
         assert(!(await text(p)).includes('AIのAPIキー'), 'the API key row is shown');
         await p.goto(NOAI_ORIGIN + '/settings/privacy');
         await waitText(p, '自分のメッセージを相手のAIに読ませない');
@@ -646,7 +653,7 @@ async function main() {
         await button(d.page, 'パスキーを使わずに始める').click();
         await waitOpen(d.page);
         await d.page.goto(NOAI_ORIGIN + '/settings');
-        await d.page.getByTestId('ai-permissions-state').waitFor({ timeout: 10000 });
+        await (NARROW ? tabBtn(d.page, 'AI') : button(d.page, 'AI').first()).waitFor({ timeout: 10000 });
         await d.page.goto(NOAI_ORIGIN + '/ai');
         await waitText(d.page, 'AIマーク');
         await d.context.close();
@@ -1199,7 +1206,7 @@ async function main() {
       // (on a desktop: the rail's chats).
       if (NARROW) {
         await button(u.page, '戻る').click();
-        await u.page.getByTestId('ai-permissions-state').waitFor();
+        await u.page.getByRole('button', { name: 'プライバシー', exact: true }).last().waitFor();
         await button(u.page, '戻る').click();
       } else await button(u.page, 'トーク').first().click();
       await waitOpen(u.page);
@@ -1297,7 +1304,7 @@ async function main() {
       await button(b.page, 'この端末で使う').click();
       await button(b.page, 'パスキーを使わずに始める').click();
       await waitOpen(b.page);
-      await waitText(b.page, 'えー ▾');
+      await waitAccount(b.page, 'えー');
       await waitText(b.page, 'びー'); // A's friend, in A's account
       const bKeys = Object.keys(await storage(b.page));
       assert(bKeys.includes('tegami.device') && bKeys.some((k) => /^tegami@[0-9a-f]{8}\.device$/.test(k)), `storage: ${bKeys}`);
@@ -1308,12 +1315,12 @@ async function main() {
       await waitText(b.page, 'アカウント「えー」は、すでにこの端末にあります。');
       await button(b.page, '切り替える').click();
       await waitOpen(b.page);
-      await waitText(b.page, 'えー ▾');
-      await b.page.getByText('えー ▾').click();
+      await waitAccount(b.page, 'えー');
+      await button(b.page, 'アカウントを切り替える').click();
       await waitText(b.page, '使用中');
       await b.page.getByRole('button', { name: 'びー', exact: true }).click();
       await waitOpen(b.page);
-      await waitText(b.page, 'びー ▾');
+      await waitAccount(b.page, 'びー');
       const bAccounts = JSON.parse((await storage(b.page))['tegami.accounts']).list;
       assert(bAccounts.length === 2, `accounts on B's browser: ${JSON.stringify(bAccounts)}`);
 
@@ -2099,7 +2106,7 @@ async function main() {
       const setName = async (n) => {
         await nameBox.fill(n);
         await button(a.page, '戻る').click();
-        await a.page.getByTestId('ai-permissions-state').waitFor();
+        await a.page.getByRole('button', { name: 'プライバシー', exact: true }).last().waitFor();
       };
       const toName = () => a.page.getByRole('button', { name: 'プロフィール', exact: true }).last().click();
       await button(a.page, '戻る').click();
@@ -2919,7 +2926,7 @@ async function main() {
       await relaySend(x, wrapTo(x, u.hex, rumorTo(x, u.hex, 'あいさんへの手紙')));
       await u.page.goto(ORIGIN + '/');
       await waitText(u.page, 'あいさんへの手紙');
-      assert(!(await text(u.page)).includes('▾'), 'the title switches accounts with only one account');
+      assert((await button(u.page, 'アカウントを切り替える').count()) === 0, 'the account button shows with only one account');
 
       // Add a second account from settings; going back is offered while adding.
       await openSettings(u.page, 'アカウント');
@@ -2938,15 +2945,15 @@ async function main() {
       assert(bHex !== u.hex, 'the second account has the same key');
       await relaySend(x, wrapTo(x, bHex, rumorTo(x, bHex, 'びいさんへの手紙')));
       await u.page.goto(ORIGIN + '/');
-      await waitText(u.page, 'びい ▾');
+      await waitAccount(u.page, 'びい');
       await waitText(u.page, '知らない人から'); // x is not B's friend
       assert(!(await text(u.page)).includes('あいさんへの手紙'), 'a message for A shows in B');
 
       // Switch with the title; A's chats come back, B's message does not show there.
-      await u.page.getByText('びい ▾').click();
+      await button(u.page, 'アカウントを切り替える').click();
       await u.page.getByRole('button', { name: 'あい', exact: true }).click();
       await waitOpen(u.page);
-      await waitText(u.page, 'あい ▾');
+      await waitAccount(u.page, 'あい');
       await waitText(u.page, 'あいさんへの手紙');
       t = await text(u.page);
       assert(!t.includes('知らない人から') && !t.includes('びいさんへの手紙'), "B's message shows in A");
@@ -2954,7 +2961,7 @@ async function main() {
       // The open account is remembered across a reload.
       await u.page.reload();
       await waitOpen(u.page);
-      await waitText(u.page, 'あい ▾');
+      await waitAccount(u.page, 'あい');
       // B still has its message after switching back from settings.
       await openSettings(u.page, 'アカウント');
       await u.page.getByRole('button', { name: 'びい', exact: true }).click();
@@ -3135,10 +3142,10 @@ async function main() {
       await push({ t: 'message', p: bKey });
       await u.page.waitForTimeout(500);
       assert(await u.page.getByRole('button', { name: 'びー（使用中）', exact: true }).isVisible(), 'the open account shows a count');
-      // The chat list shows the other accounts' total next to the title.
+      // The chat list shows the other accounts' total on the account button.
       await u.page.goto(ORIGIN + '/');
       await waitOpen(u.page);
-      await u.page.getByRole('button', { name: /びー ▾/ }).getByLabel('未読 4件').waitFor({ timeout: 5000 });
+      await button(u.page, 'アカウントを切り替える').getByLabel('未読 4件').waitFor({ timeout: 5000 });
       await openSettings(u.page);
       // Tapping the notification: the service worker leaves the request in IndexedDB and sends a
       // message. An app that was asleep (iPhone) misses the message and reads the request when it
@@ -3162,26 +3169,26 @@ async function main() {
       await leaveOpenRequest(aKey, Date.now() - 5 * 60_000); // an old tap: ignored
       await u.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
       await u.page.waitForTimeout(800);
-      await waitText(u.page, 'びー ▾');
+      await waitAccount(u.page, 'びー');
       // The screen comes back first and the request is written a moment later (both are woken
       // by the same tap): the app looks again for a few seconds.
       await u.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
       await u.page.waitForTimeout(700);
       await leaveOpenRequest(aKey, Date.now());
       await waitOpen(u.page);
-      await waitText(u.page, 'えー ▾');
+      await waitAccount(u.page, 'えー');
       // The request is used once: coming back to the screen again stays on A after switching to B.
-      await u.page.getByText('えー ▾').click();
+      await button(u.page, 'アカウントを切り替える').click();
       await u.page.getByRole('button', { name: /^びー/ }).click();
       await waitOpen(u.page);
       await u.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
       await u.page.waitForTimeout(800);
-      await waitText(u.page, 'びー ▾');
+      await waitAccount(u.page, 'びー');
       // The message path (app awake): the request plus a message opens the account at once.
       await leaveOpenRequest(aKey, Date.now());
       await u.page.evaluate((p) => navigator.serviceWorker.dispatchEvent(new MessageEvent('message', { data: { tegami: 'open', p } })), aKey);
       await waitOpen(u.page);
-      await waitText(u.page, 'えー ▾');
+      await waitAccount(u.page, 'えー');
       // Seen: back on B, A is no longer marked.
       await openSettings(u.page, 'アカウント');
       await u.page.getByRole('button', { name: 'びー', exact: true }).click();
@@ -3193,12 +3200,12 @@ async function main() {
       await u.page.getByRole('button', { name: 'えー（未読 1件）', exact: true }).waitFor({ timeout: 5000 });
       await u.page.goto(`${ORIGIN}/?a=${aKey}`);
       await waitOpen(u.page);
-      await waitText(u.page, 'えー ▾');
+      await waitAccount(u.page, 'えー');
       assert(!u.page.url().includes('a='), `the key stayed in the address: ${u.page.url()}`);
       // A key that is not on this device changes nothing.
       await u.page.goto(`${ORIGIN}/?a=${'0'.repeat(64)}`);
       await waitOpen(u.page);
-      await waitText(u.page, 'えー ▾');
+      await waitAccount(u.page, 'えー');
       // The test notifications show on the real desktop (Windows): close them.
       await clearNotices();
       await u.context.close();
@@ -3275,14 +3282,15 @@ async function main() {
       const radio = (name) => p.getByRole('radio', { name, exact: true });
       const isOn = (v) => v === true || (v && typeof v === 'object');
 
-      // Settings: the AI row says what AI may do; everything starts at 何もさせない.
+      // Settings: no AI row (the AI screen is its own tab, or the rail's button); everything starts at 何もさせない.
       await p.goto(ORIGIN + '/settings');
-      await p.getByTestId('ai-permissions-state').waitFor();
-      assert((await p.getByTestId('ai-permissions-state').innerText()) === '何もさせない', 'the settings row does not say nothing');
+      await p.getByRole('button', { name: 'プライバシー', exact: true }).last().waitFor();
+      assert((await p.getByRole('button', { name: 'AI', exact: true }).count()) === (NARROW ? 0 : 1), 'the settings list has an AI row');
       assert(!(await text(p)).includes('AIのAPIキー'), 'the API key row is still in the settings list');
       await shot(p, 'settings-top', '設定の一覧。4つのまとまりと、今の状態');
-      await p.getByRole('button', { name: 'AI', exact: true }).last().click();
+      await openAi(p);
       await waitText(p, 'すべてのAIの設定');
+      assert((await p.getByTestId('ai-level-row').innerText()) === '何もさせない', 'the AI screen does not say nothing');
       for (const word of ['自分のAI', 'クロード', 'スマホのAI', 'AIを追加', 'AIができること', 'AIマークを付ける', '個別に設定したAIとトーク', 'AIがしたことの記録'])
         await waitText(p, word);
       for (const gone of ['AIモデル', 'AIの使用', 'AI友だち', '読むことと下書きだけにする'])
@@ -3306,11 +3314,8 @@ async function main() {
       await p.goBack();
       await p.waitForFunction(() => /下書きまで/.test(document.body.innerText));
       assert(/下書きまで/.test(await p.getByTestId('ai-level-row').innerText()), 'the row does not show the step');
-      await p.goBack();
-      assert((await p.getByTestId('ai-permissions-state').innerText()) === '下書きまで', 'the settings row does not follow');
 
       // One AI: follows the whole account, may pick a narrower step, but never a wider one.
-      await p.getByRole('button', { name: 'AI', exact: true }).last().click();
       await p.getByRole('button', { name: 'クロード', exact: true }).click();
       await waitText(p, 'このAIの設定');
       await waitText(p, 'すべてのAIと同じ：下書きまで');
@@ -3857,13 +3862,13 @@ async function main() {
         await button(b2.page, 'この端末で使う').click();
         await button(b2.page, 'パスキーを使わずに始める').click();
         await waitOpen(b2.page);
-        await bp.goto(ORIGIN + '/settings/privacy');
+        await bp.goto(ORIGIN + '/ai');
         const mySwitch = (page) => page.getByRole('switch', { name: '送ったメッセージを相手のAIに読ませる', exact: true });
         assert((await mySwitch(bp).isChecked()) === true, 'my messages are not readable at first');
         await mySwitch(bp).click();
-        await shot(bp, 'noai-setting', '設定のプライバシー。送ったメッセージを相手のAIに読ませる（はじめはオン）');
+        await shot(bp, 'noai-setting', 'AIの画面。送ったメッセージを相手のAIに読ませる（はじめはオン）');
         await b2.page.waitForFunction(() => localStorage.getItem('tegami.noai') === 'true', null, { timeout: 15000 });
-        await b2.page.goto(ORIGIN + '/settings/privacy');
+        await b2.page.goto(ORIGIN + '/ai');
         await mySwitch(b2.page).waitFor();
         assert((await mySwitch(b2.page).isChecked()) === false, 'the setting did not reach my other device');
         await p.waitForFunction(
@@ -4484,7 +4489,7 @@ async function main() {
       if (NARROW) {
         await button(a.page, '戻る').click();
         await button(a.page, '戻る').click();
-        await a.page.getByTestId('ai-permissions-state').waitFor();
+        await a.page.getByRole('button', { name: 'プライバシー', exact: true }).last().waitFor();
         await button(a.page, '戻る').click();
       } else await button(a.page, 'トーク').first().click();
       await waitText(a.page, 'びー');
@@ -4667,7 +4672,6 @@ async function main() {
       const u = await person(browser, 'あゆみ');
       await u.page.goto(ORIGIN + '/');
       await waitOpen(u.page);
-      if (NARROW) await tabBtn(u.page, '友だち').click();
       await button(u.page, '友だち追加').click();
       await waitText(u.page, 'マイQRコード');
       const qr = u.page.getByTestId('invite-qr');
@@ -5529,7 +5533,10 @@ async function main() {
       // The list stays beside the open chat, with the open chat marked.
       await a.page.goto(ORIGIN + '/');
       await waitOpen(a.page);
-      for (const name of ['トーク', '友だち', '友だち追加', '設定']) assert(await button(a.page, name).isVisible(), `no ${name} on the rail`);
+      for (const name of ['トーク', 'AI', '設定']) assert(await button(a.page, name).first().isVisible(), `no ${name} on the rail`);
+      assert((await button(a.page, '友だち').count()) === 0, 'the rail has a 友だち button');
+      for (const name of ['トーク', '友だち']) assert(await listBtn(a.page, name).isVisible(), `no ${name} in the switch of the list column`);
+      assert(await button(a.page, '友だち追加').isVisible(), 'no 友だち追加 in the list column');
       await a.page.getByText('ばんり', { exact: true }).first().click();
       await a.page.getByPlaceholder('メッセージ').waitFor();
       const marked = a.page.locator('[aria-current="page"]', { hasText: 'ばんり' });
@@ -5957,7 +5964,6 @@ async function main() {
       const u = await newUser(browser);
       await button(u.page, 'アカウントを作成').click();
       await waitOpen(u.page);
-      if (NARROW) await tabBtn(u.page, '友だち').click();
       await button(u.page, '友だち追加').click();
       await waitText(u.page, 'マイQRコード');
       const hex = nip19.decode((await text(u.page)).match(/https:\/\/app\.tegami\.chat\/i#\S+/)[0].match(/npub1[0-9a-z]+/)[0]).data;

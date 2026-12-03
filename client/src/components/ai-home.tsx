@@ -28,9 +28,10 @@ const AiRow = cardRow(function AiRow({ pubkey, name }: { pubkey: string; name: s
 });
 
 /**
- * AI: my own AIs, what all of them may do, and the way to stop them all. The phone's AI tab also
- * holds whether the other person's AI may read what I send (`othersAi`), so no AI row is left in
- * the settings tab; the browser keeps that switch in the privacy page.
+ * AI: my own AIs, what all of them may do, and the way to stop them all. Every screen that has the AI
+ * screens (the AI tab, the desktop rail's AI page) also holds whether the other person's AI may read
+ * what I send (`othersAi`), so no AI row is left in the settings; the public browser version has no
+ * AI screen and keeps that switch in the privacy page.
  */
 export function AiHome({ othersAi = false }: { othersAi?: boolean }) {
   const p = useAiPermissions();

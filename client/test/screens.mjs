@@ -2,8 +2,8 @@
 //
 //   node test/screens.mjs <folder> [width] [height] [dark]
 //
-// Builds nothing: run `npm run test:web` once first, so dist-test exists,
-// built against the dev relay on RELAY_PORT (default 7448, as the tests).
+// Builds nothing: run `npm run test:web` once first, so dist-test exists (built with the AI
+// screens shown), against the dev relay on RELAY_PORT (default 7448, as the tests).
 
 import { spawn } from 'node:child_process';
 import { createReadStream, existsSync, mkdirSync, statSync } from 'node:fs';
@@ -57,9 +57,19 @@ async function person(name) {
     options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: false },
   });
   await page.goto(ORIGIN + '/');
-  await button(page, 'はじめる').click();
+  await button(page, 'アカウントを作成').click();
   await button(page, 'パスキーを使わずに始める').click();
-  await page.waitForSelector('[aria-label="友だち追加"], [role="tab"]', { timeout: 15000 });
+  // A new account shows its recovery code, then asks for a name; then the app opens.
+  const kept = button(page, '保管しました');
+  const nameBox = page.getByPlaceholder('名前', { exact: true });
+  for (const end = Date.now() + 15000; Date.now() < end; ) {
+    if (await kept.isVisible().catch(() => false)) await kept.click().catch(() => {});
+    else if (await nameBox.isVisible().catch(() => false)) {
+      await nameBox.fill(name);
+      await button(page, '次へ').click().catch(() => {});
+    } else if (await page.locator('[aria-label="友だち追加"]').first().isVisible().catch(() => false)) break;
+    await page.waitForTimeout(100);
+  }
   await page.goto(ORIGIN + '/add');
   await waitText(page, 'マイQRコード');
   await page.getByPlaceholder('自分の名前').fill(name);
@@ -109,6 +119,10 @@ try {
   await a.page.waitForSelector('[aria-label="友だち追加"], [role="tab"]');
   await a.page.getByRole('tab', { name: /^友だち/ }).or(button(a.page, '友だち')).first().click();
   await shot(a.page, 'friends');
+  // The AI screen: the AI tab on a phone, the rail's AI button on a desktop (the build shows the AI screens).
+  await a.page.getByRole('tab', { name: /^AI/ }).or(button(a.page, 'AI')).first().click();
+  await waitText(a.page, 'すべてのAIの設定');
+  await shot(a.page, 'ai');
   await a.page.goto(ORIGIN + '/settings');
   await waitText(a.page, 'アカウント');
   await shot(a.page, 'settings');
@@ -120,7 +134,8 @@ try {
     ['/ai', '相手のAI', 'settings-ai'],
   ]) {
     await a.page.goto(ORIGIN + path);
-    await waitText(a.page, word);
+    // A page whose words have changed is photographed anyway.
+    await waitText(a.page, word).catch(() => console.log(`${path}: "${word}" not shown`));
     await shot(a.page, name);
   }
   await a.page.goto(ORIGIN + '/add');

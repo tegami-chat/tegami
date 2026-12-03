@@ -3,6 +3,7 @@ import { Platform } from 'react-native';
 
 import { LinkRow, SettingsPage, SettingsSection, SwitchRow } from '@/components/settings-ui';
 import { chatsWithReadChoice } from '@/lib/ai-optout';
+import { aiFeaturesShown } from '@/lib/features';
 import { useRefreshOnFocus } from '@/lib/focus-refresh';
 import { useTegami } from '@/lib/tegami';
 
@@ -18,8 +19,8 @@ export default function PrivacySettings() {
         <LinkRow label="ブロックした人" value={`${blocked.length}人`} onPress={() => go('/settings/blocked')} />
       </SettingsSection>
 
-      {/* The phone keeps this in its AI tab, with every other AI setting. */}
-      {Platform.OS === 'web' && (
+      {/* With the AI screens (the phone's AI tab, the narrow browser's, the desktop window's) this is in the AI screen, with every other AI setting. The public browser version has no AI screen: it stays here. */}
+      {Platform.OS === 'web' && !aiFeaturesShown && (
         <SettingsSection
           title="トーク相手のAI"
           footer="オフにすると、相手が使っている公式のTegamiは、あなたのメッセージを下書きなどでAIに渡しません。改造したアプリには効きません。">

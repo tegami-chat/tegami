@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { FlatList, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { Avatar } from '@/components/avatar';
-import { accountName } from '@/components/account-list';
+import { ListSwitch } from '@/components/list-switch';
 import { PhoneAiTag, useAiAliveWatch } from '@/components/ai-online';
 import { Badge, ChatRow } from '@/components/chat-row';
 import { Dialog } from '@/components/dialog';
@@ -15,7 +15,7 @@ import { useCall } from '@/lib/calls';
 import { FEEDBACK_NAME, FEEDBACK_PUBKEY, closeFeedback, isFeedback, useFeedbackOpened } from '@/lib/feedback';
 import { aiFeaturesShown } from '@/lib/features';
 import { usePhoneAiRow } from '@/lib/phone-ai/ask';
-import { focusSearch, onFocusSearch, openChat, useListTab, type PressState } from '@/lib/layout';
+import { focusSearch, onFocusSearch, openChat, setListTab, useListTab, type PressState } from '@/lib/layout';
 import { excerpt, matchesName, searchMessages } from '@/lib/search';
 import { chatName, displayName, isGroup, strangers, useTegami, type Contact, type Message } from '@/lib/tegami';
 
@@ -41,7 +41,7 @@ function openRoom(room: string) {
 }
 
 /**
- * The chats and the friends. On a phone each is a tab of its own (the `tab` prop says which). In the desktop layout it is the list column: the rail switches the list,
+ * The chats and the friends. On a phone one tab holds both, switched at its top left (the `tab` prop says which). In the desktop layout it is the list column: the switch at its top left changes the list,
  * the open chat is marked, Alt+↑ and Alt+↓ move to the chat above or below, and Ctrl+K searches.
  */
 export function ChatList({
@@ -59,8 +59,8 @@ export function ChatList({
   const { myName, myAvatar, contacts, groups, messages, unread, blocked, removeContact, deleteChat, block, aiWidenedAt } = useTegami();
   useAiAliveWatch();
   const { startCall } = useCall();
-  const railTab = useListTab();
-  const tab = wide ? railTab : phoneTab;
+  const columnTab = useListTab();
+  const tab = wide ? columnTab : phoneTab;
   const pathname = usePathname();
   // The phone's own AI, once the chosen company has a key: a row among the friends, and among the chats once there is a conversation.
   const phoneAiRow = usePhoneAiRow();
@@ -151,25 +151,31 @@ export function ChatList({
     <View style={s.fill} collapsable={false}>
       {wide ? (
         <View style={s.columnHead}>
-          {account ? (
-            <Pressable role="button" onPress={() => router.push('/accounts' as Href)} style={s.accountButton}>
-              <Text style={s.columnTitle} numberOfLines={1}>
-                {accountName(account)} ▾
-              </Text>
-              {others > 0 && <Badge count={others} />}
-            </Pressable>
-          ) : (
-            <Text style={s.columnTitle} role="heading">
-              {tab === 'chats' ? 'トーク' : '友だち'}
-            </Text>
-          )}
-          {tab === 'chats' && (
-            <Link href="/group" asChild>
-              <Pressable role="button" aria-label="グループを作る" style={s.headerButton}>
-                <MaterialIcons name="group-add" size={24} color={c.text} />
+          <ListSwitch value={tab} onChange={setListTab} />
+          <View style={s.columnButtons}>
+            {account && (
+              <Pressable role="button" aria-label="アカウントを切り替える" onPress={() => router.push('/accounts' as Href)} style={s.headerButton}>
+                <MaterialIcons name="account-circle" size={26} color={c.text} />
+                {others > 0 && (
+                  <View style={s.accountBadge}>
+                    <Badge count={others} />
+                  </View>
+                )}
+              </Pressable>
+            )}
+            {tab === 'chats' && (
+              <Link href="/group" asChild>
+                <Pressable role="button" aria-label="グループを作る" style={s.headerButton}>
+                  <MaterialIcons name="group-add" size={24} color={c.text} />
+                </Pressable>
+              </Link>
+            )}
+            <Link href="/add" asChild>
+              <Pressable role="button" aria-label="友だち追加" style={s.headerButton}>
+                <MaterialIcons name="person-add" size={24} color={c.text} />
               </Pressable>
             </Link>
-          )}
+          </View>
         </View>
       ) : null}
 
@@ -507,9 +513,9 @@ const styles = (c: Palette) =>
   StyleSheet.create({
     fill: { flex: 1, backgroundColor: c.background },
     columnHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingLeft: 16, paddingRight: 8, paddingTop: 10, paddingBottom: 6 },
-    accountButton: { minHeight: 44, flexShrink: 1, flexDirection: 'row', alignItems: 'center', gap: 8 },
-    columnTitle: { fontSize: 20, fontWeight: '700', color: c.text },
-    headerButton: { minHeight: 44, minWidth: 44, paddingHorizontal: 10, paddingVertical: 4, alignItems: 'center', justifyContent: 'center' },
+    columnButtons: { flexDirection: 'row', alignItems: 'center' },
+    accountBadge: { position: 'absolute', top: 2, right: 0 },
+    headerButton: { minHeight: 44, minWidth: 44, paddingHorizontal: 8, paddingVertical: 4, alignItems: 'center', justifyContent: 'center' },
     friendsList: { paddingBottom: 32 },
     hovered: { backgroundColor: c.hover },
     selectedRow: { backgroundColor: c.selected },

@@ -8,9 +8,9 @@ import { useTegami } from '@/lib/tegami';
  * The phone's three tabs: トーク (the chats and the friends, switched at its top left), AI, 設定, on
  * the system's own tab bar (UITabBar on iPhone, with the iOS 26 glass look; Material's navigation bar
  * on Android). Each tab holds a stack of its own for the navigation bar (`(home)`, `(ai)` and
- * `(settings)` `_layout.tsx`; `(friends)` is kept, hidden, for the browser's tabs). Everything else
+ * `(settings)` `_layout.tsx`; `(friends)` is kept, hidden, for its address). Everything else
  * (a chat, the settings pages, adding a friend) is pushed over them by the root stack, so the bar is
- * hidden there. The browser has its own file, `_layout.web.tsx`.
+ * hidden there. The browser has its own file, `_layout.web.tsx` (the same three tabs).
  * The desktop layout has its own rail, so there the bar is hidden.
  */
 export default function TabsLayout() {

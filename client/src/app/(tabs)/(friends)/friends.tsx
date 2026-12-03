@@ -42,7 +42,7 @@ export default function Friends() {
     [native, c.text],
   );
 
-  // Desktop: the friends list is the column on the left (the rail's 友だち); this address leads there.
+  // Desktop: the friends list is the column on the left (its switch's 友だち); this address leads there.
   useEffect(() => {
     if (wide) setListTab('friends');
   }, [wide]);
