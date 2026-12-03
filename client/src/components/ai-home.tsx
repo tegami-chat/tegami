@@ -64,7 +64,7 @@ export function AiHome({ othersAi = false }: { othersAi?: boolean }) {
         {mine.map((x) => (
           <AiRow key={x.pubkey} pubkey={x.pubkey} name={displayName(x)} />
         ))}
-        {phoneName && <LinkRow icon="phone-iphone" symbol="iphone" label={phoneName} value={PHONE_AI_TAG} testID="ai-tab-phone-row" onPress={() => go('/ai/phone')} />}
+        {phoneName && <LinkRow icon="smart-toy" symbol="sparkles" label={phoneName} value={PHONE_AI_TAG} testID="ai-tab-phone-row" onPress={() => go('/ai/phone')} />}
         <LinkRow icon="add" symbol="plus" label="友だちAIを追加" testID="add-ai-row" onPress={() => setAdding(true)} />
       </SettingsSection>
 
