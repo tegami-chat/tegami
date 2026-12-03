@@ -10,6 +10,7 @@ import { AI_LEVEL_SHORT, effectiveLevel, useAiPermissions } from '@/lib/ai-permi
 import { useAiAlive } from '@/lib/ai-alive';
 import { useRefreshOnFocus } from '@/lib/focus-refresh';
 import { PHONE_AI_TAG, usePhoneAiName, usePhoneKeySaved } from '@/lib/phone-ai/ask';
+import { desktopBridge } from '@/lib/desktop-bridge';
 import { displayName, isMyAi, useTegami } from '@/lib/tegami';
 
 const go = (path: string) => router.push(path as Href);
@@ -55,7 +56,13 @@ export function AiHome({ othersAi = false }: { othersAi?: boolean }) {
             onClose={() => setAdding(false)}
             items={[
               { label: 'APIキーで追加', testID: 'add-ai-key', onPress: () => { setAdding(false); go('/ai/phone'); } },
-              { label: 'デスクトップ版で追加', testID: 'add-ai-desktop', onPress: () => { setAdding(false); go('/add'); } },
+              { label: 'デスクトップ版で追加', testID: 'add-ai-desktop', onPress: () => {
+                  setAdding(false);
+                  const open = desktopBridge()?.openAi;
+                  if (typeof open === 'function') open('add');
+                  else go('/ai/desktop-needed');
+                },
+              },
             ]}
           />
         ) : null
@@ -66,6 +73,9 @@ export function AiHome({ othersAi = false }: { othersAi?: boolean }) {
         ))}
         {phoneName && <LinkRow icon="smart-toy" symbol="sparkles" label={phoneName} value={PHONE_AI_TAG} testID="ai-tab-phone-row" onPress={() => go('/ai/phone')} />}
         <LinkRow icon="add" symbol="plus" label="友だちAIを追加" testID="add-ai-row" onPress={() => setAdding(true)} />
+        {typeof desktopBridge()?.openAi === 'function' && (
+          <LinkRow label="このパソコンの友だちAIを管理" testID="manage-desktop-ai" onPress={() => desktopBridge()?.openAi?.('home')} />
+        )}
       </SettingsSection>
 
       <SettingsSection title="すべての友だちAIの設定">

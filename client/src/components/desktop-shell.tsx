@@ -3,10 +3,12 @@ import { router, usePathname, type Href } from 'expo-router';
 import type { ComponentProps, ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { accountName, goToAccount, startAddingAccount } from '@/components/account-list';
 import { Avatar } from '@/components/avatar';
 import { ChatList } from '@/components/chat-list';
 import { Palette, usePalette } from '@/constants/theme';
-import { aiFeaturesShown } from '@/lib/features';
+import { readyAccounts, useAccounts, useNewMarks, type AccountEntry } from '@/lib/accounts';
+import { desktopBridge, useDesktopUnread } from '@/lib/desktop-bridge';
 import { setListTab, type PressState } from '@/lib/layout';
 import { useTegami } from '@/lib/tegami';
 
@@ -14,8 +16,9 @@ import { useTegami } from '@/lib/tegami';
 const LIST_WIDTH = 340;
 
 /**
- * The desktop layout (a wide browser window): a rail of icons on the far left (トーク, AI when the AI
- * screens are shown, 設定), the chat list (the chats or the friends, switched at its top) beside it, and the screen that is open (a chat, settings, adding a friend) taking the rest.
+ * The desktop layout (a wide browser window): a rail on the far left (one button per account, 「＋」 to add one,
+ * 設定), the list column (the chats, the friends or the friend AIs, switched at its top) beside it, and the
+ * screen that is open (a chat, settings, adding a friend) taking the rest.
  */
 export function DesktopShell({ children }: { children: ReactNode }) {
   const c = usePalette();
@@ -36,25 +39,54 @@ export function DesktopShell({ children }: { children: ReactNode }) {
 function Rail() {
   const c = usePalette();
   const s = styles(c);
-  const { myName, myAvatar, unread } = useTegami();
+  const { myAvatar, unread } = useTegami();
   const path = usePathname();
+  const index = useAccounts();
+  const marks = useNewMarks();
+  const desktopUnread = useDesktopUnread();
   const unreadAll = Object.values(unread).reduce((n, x) => n + x, 0);
-
   const inSettings = path.startsWith('/settings') || path === '/call-network';
-  const inAi = path === '/ai' || path.startsWith('/ai/');
-  const showChats = () => {
-    setListTab('chats');
-    // From a page that is not a chat, go back to the list's own empty screen.
-    if (!path.startsWith('/chat/') && path !== '/') router.navigate('/' as Href);
+
+  // The open account shows its own messages; the others show what was told since they were last open
+  // (the desktop app counts per account itself, and says so when it can).
+  const countOf = (a: AccountEntry) =>
+    a.id === index.current ? unreadAll : desktopUnread ? (desktopUnread[a.id] ?? 0) : a.pubkey ? (marks[a.pubkey] ?? 0) : 0;
+  const open = (a: AccountEntry) => {
+    if (a.id === index.current) {
+      // The open account's button goes back to its chat list.
+      setListTab('chats');
+      if (!path.startsWith('/chat/') && path !== '/') router.navigate('/' as Href);
+      return;
+    }
+    const show = desktopBridge()?.showAccount;
+    if (typeof show === 'function') show(a.id);
+    else goToAccount(a.id);
   };
 
   return (
     <View style={s.rail}>
-      <Pressable role="button" aria-label="自分" style={s.me} onPress={() => router.push('/settings' as Href)}>
-        <Avatar name={myName || '自分'} file={myAvatar} size={40} />
-      </Pressable>
-      <RailButton icon="chat-bubble" label="トーク" on={!inSettings && !inAi} count={unreadAll} onPress={showChats} />
-      {aiFeaturesShown && <RailButton icon="smart-toy" label="AI" on={inAi} onPress={() => router.push('/ai' as Href)} />}
+      {readyAccounts(index).map((a) => {
+        const current = a.id === index.current;
+        const name = accountName(a);
+        const count = countOf(a);
+        return (
+          <Pressable
+            key={a.id}
+            role="button"
+            aria-label={name}
+            aria-current={current ? 'true' : undefined}
+            onPress={() => open(a)}
+            style={({ hovered }: PressState) => [s.account, hovered && s.railHover, current && s.railOn]}>
+            <Avatar name={name} file={current ? myAvatar : undefined} size={40} />
+            {count > 0 && (
+              <View style={[s.badge, s.count]} aria-label={`未読 ${count}件`}>
+                <Text style={s.countText}>{count > 99 ? '99+' : count}</Text>
+              </View>
+            )}
+          </Pressable>
+        );
+      })}
+      <RailButton icon="add" label="アカウントを追加" on={false} onPress={startAddingAccount} />
       <View style={s.grow} />
       <RailButton icon="settings" label="設定" on={inSettings} onPress={() => router.push('/settings' as Href)} />
     </View>
@@ -105,7 +137,7 @@ const styles = (c: Palette) =>
       borderRightWidth: StyleSheet.hairlineWidth,
       borderRightColor: c.line,
     },
-    me: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center', marginBottom: 8, borderRadius: 24 },
+    account: { width: 52, height: 52, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
     railButton: { width: 48, height: 48, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
     railHover: { backgroundColor: c.hover },
     railOn: { backgroundColor: c.selected },

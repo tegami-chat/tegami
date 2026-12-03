@@ -1,14 +1,13 @@
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { Stack } from 'expo-router';
+import { Stack, router, type Href } from 'expo-router';
 import { HeaderHeightContext } from 'expo-router/react-navigation';
 import { Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
-import { Dialog } from '@/components/dialog';
 import { MenuSheet } from '@/components/menu-sheet';
 import { Palette, usePalette } from '@/constants/theme';
 import { useInsets } from '@/lib/insets';
-import { PHONE_AI_NAME, askPhoneAi, clearPhoneChat, loadPhoneChat, phoneChoice, savePhoneChat, savePhoneChoice, type PhoneLine } from '@/lib/phone-ai/ask';
+import { PHONE_AI_NAME, askPhoneAi, loadPhoneChat, phoneChoice, savePhoneChat, savePhoneChoice, type PhoneLine } from '@/lib/phone-ai/ask';
 import { PhoneAiRefused, phoneAiStopped, plainReply, refusalText, selfSystem } from '@/lib/phone-ai/guard';
 import { getKeyStore } from '@/lib/phone-ai/key-store';
 import { ProviderError, getProvider } from '@/lib/phone-ai/providers';
@@ -38,7 +37,6 @@ export default function PhoneChatScreen() {
   const [stopped, setStopped] = useState(phoneAiStopped());
   const [choice, setChoice] = useState(() => phoneChoice());
   const [picking, setPicking] = useState(false);
-  const [deleting, setDeleting] = useState(false);
   const abort = useRef<AbortController | null>(null);
   const scroll = useRef<ScrollView>(null);
   const hasKey = !!getKeyStore().get(phoneChoice().provider);
@@ -96,10 +94,15 @@ export default function PhoneChatScreen() {
         options={{
           title: PHONE_AI_NAME[choice.provider],
           headerRight: () => (
-            <Pressable role="button" aria-label="モデルを選ぶ" testID="phone-model" style={s.model} onPress={() => setPicking(true)}>
-              <Text style={s.modelText}>{modelName}</Text>
-              <MaterialIcons name="arrow-drop-down" size={22} color={c.text} />
-            </Pressable>
+            <View style={s.headerRight}>
+              <Pressable role="button" aria-label="モデルを選ぶ" testID="phone-model" style={s.model} onPress={() => setPicking(true)}>
+                <Text style={s.modelText}>{modelName}</Text>
+                <MaterialIcons name="arrow-drop-down" size={22} color={c.text} />
+              </Pressable>
+              <Pressable role="button" aria-label="メニュー" style={s.menu} onPress={() => router.push('/ai/phone-info' as Href)}>
+                <MaterialIcons name="menu" size={24} color={c.text} />
+              </Pressable>
+            </View>
           ),
         }}
       />
@@ -115,15 +118,6 @@ export default function PhoneChatScreen() {
         {error ? <Text style={s.warn}>{error}</Text> : null}
         {!hasKey ? <Text style={s.note}>{refusalText('noKey')}</Text> : null}
         {stopped ? <Text style={s.warn}>{refusalText('stopped')}</Text> : null}
-        {lines.length ? (
-          <Pressable
-            role="button"
-            aria-label="トークを削除"
-            style={s.clear}
-            onPress={() => setDeleting(true)}>
-            <Text style={s.clearText}>トークを削除</Text>
-          </Pressable>
-        ) : null}
       </ScrollView>
       <View style={[s.bar, { paddingBottom: 10 + (keyboardUp ? 0 : insets.bottom) }]}>
         <TextInput
@@ -146,25 +140,6 @@ export default function PhoneChatScreen() {
           </Pressable>
         )}
       </View>
-      {deleting ? (
-        <Dialog
-          title="トークを削除しますか？"
-          text="この端末に残っているAIとのトークが消えます。戻せません。"
-          onClose={() => setDeleting(false)}
-          buttons={[
-            { label: 'キャンセル', variant: 'outlined', onPress: () => setDeleting(false) },
-            {
-              label: '削除',
-              variant: 'danger',
-              onPress: () => {
-                clearPhoneChat();
-                setLines([]);
-                setDeleting(false);
-              },
-            },
-          ]}
-        />
-      ) : null}
       {picking ? (
         <MenuSheet
           onClose={() => setPicking(false)}
@@ -187,6 +162,8 @@ export default function PhoneChatScreen() {
 
 const styles = (c: Palette) =>
   StyleSheet.create({
+    headerRight: { flexDirection: 'row', alignItems: 'center' },
+    menu: { minHeight: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center' },
     model: { flexDirection: 'row', alignItems: 'center', minHeight: 44, paddingLeft: 8 },
     modelText: { fontSize: 15, color: c.text },
     fill: { flex: 1, backgroundColor: c.background },
@@ -198,8 +175,6 @@ const styles = (c: Palette) =>
     mineText: { color: '#ffffff' },
     note: { fontSize: 13, color: c.muted, lineHeight: 20 },
     warn: { fontSize: 13, color: c.danger, lineHeight: 20 },
-    clear: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
-    clearText: { fontSize: 14, color: c.muted },
     bar: { flexDirection: 'row', alignItems: 'flex-end', gap: 8, padding: 10, borderTopWidth: 1, borderTopColor: c.line, backgroundColor: c.background },
     input: { flex: 1, maxHeight: 120, minHeight: 44, backgroundColor: c.surface, borderRadius: 22, borderWidth: 1, borderColor: c.line, paddingHorizontal: 14, paddingVertical: 10, fontSize: 16, color: c.text },
     send: { width: 44, height: 44, borderRadius: 22, backgroundColor: c.accent, alignItems: 'center', justifyContent: 'center' },

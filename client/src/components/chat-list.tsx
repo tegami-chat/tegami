@@ -3,6 +3,7 @@ import { Link, router, usePathname, type Href } from 'expo-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { FlatList, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
+import { AiHome } from '@/components/ai-home';
 import { Avatar } from '@/components/avatar';
 import { ListSwitch } from '@/components/list-switch';
 import { PhoneAiTag, useAiAliveWatch } from '@/components/ai-online';
@@ -10,12 +11,11 @@ import { Badge, ChatRow } from '@/components/chat-row';
 import { Dialog } from '@/components/dialog';
 import { MenuSheet } from '@/components/menu-sheet';
 import { Palette, usePalette } from '@/constants/theme';
-import { readyAccounts, useAccounts, useNewMarks } from '@/lib/accounts';
 import { useCall } from '@/lib/calls';
 import { FEEDBACK_NAME, FEEDBACK_PUBKEY, closeFeedback, isFeedback, useFeedbackOpened } from '@/lib/feedback';
 import { aiFeaturesShown } from '@/lib/features';
 import { usePhoneAiRow } from '@/lib/phone-ai/ask';
-import { focusSearch, onFocusSearch, openChat, setListTab, useListTab, type PressState } from '@/lib/layout';
+import { focusSearch, onFocusSearch, openChat, setListTab, useListTab, type ListTab, type PressState } from '@/lib/layout';
 import { excerpt, matchesName, searchMessages } from '@/lib/search';
 import { chatName, displayName, isGroup, strangers, useTegami, type Contact, type Message } from '@/lib/tegami';
 
@@ -60,23 +60,24 @@ export function ChatList({
   useAiAliveWatch();
   const { startCall } = useCall();
   const columnTab = useListTab();
-  const tab = wide ? columnTab : phoneTab;
+  // The friend AIs tab exists only while the AI screens are shown.
+  const tab: ListTab = wide ? (columnTab === 'ai' && !aiFeaturesShown ? 'chats' : columnTab) : phoneTab;
   const pathname = usePathname();
   // The phone's own AI, once the chosen company has a key: a row among the friends, and among the chats once there is a conversation.
   const phoneAiRow = usePhoneAiRow();
   const phoneAi = aiFeaturesShown ? phoneAiRow : null;
-  const selected = openPeer(pathname) ?? (pathname.startsWith('/ai/phone-chat') ? PHONE_ROOM : undefined);
+  const selected = openPeer(pathname) ?? (pathname.startsWith('/ai/phone-chat') || pathname.startsWith('/ai/phone-info') ? PHONE_ROOM : undefined);
   const searchField = useRef<TextInput>(null);
+  // An address under /ai (the AI's own screen, the AI settings) shows the friend AIs in the column. The API-key AI's chat is a chat, so it stays with the chats.
+  useEffect(() => {
+    if (wide && aiFeaturesShown && (pathname === '/ai' || pathname.startsWith('/ai/')) && !pathname.startsWith('/ai/phone-chat') && !pathname.startsWith('/ai/phone-info')) {
+      setListTab('ai');
+    }
+  }, [wide, pathname]);
   const [friendMenu, setFriendMenu] = useState<Contact | null>(null);
   const [confirmFriend, setConfirmFriend] = useState<{ kind: 'delete' | 'block'; contact: Contact } | null>(null);
   const [chatMenu, setChatMenu] = useState<string | null>(null);
   const [confirmChat, setConfirmChat] = useState<string | null>(null);
-
-  // Desktop with more than one account: the column's title is the open account and switches it.
-  const index = useAccounts();
-  const account = wide && readyAccounts(index).length > 1 ? index.list.find((a) => a.id === index.current) : undefined;
-  const marks = useNewMarks();
-  const others = index.list.reduce((n, a) => n + (a.id !== index.current && a.pubkey ? (marks[a.pubkey] ?? 0) : 0), 0);
 
   const friends = useMemo(() => contacts.filter((x) => !blocked.includes(x.pubkey)), [contacts, blocked]);
   const lastOf = (room: string) => [...messages].reverse().find((m) => m.peer === room);
@@ -88,7 +89,7 @@ export function ChatList({
     ...(feedback ? [{ room: FEEDBACK_PUBKEY, name: FEEDBACK_NAME, model: undefined, avatar: undefined, group: false }] : []),
     ...friends.map((x) => ({ room: x.pubkey, name: displayName(x), model: x.model, avatar: x.avatar, group: false })),
     ...groups.map((g) => ({ room: g.id, name: chatName(g.id, contacts, groups), model: undefined, avatar: g.avatar, group: true })),
-    ...(phoneAi?.last ? [{ room: PHONE_ROOM, name: phoneAi.name, model: undefined, avatar: undefined, group: false }] : []),
+    ...(phoneAi ? [{ room: PHONE_ROOM, name: phoneAi.name, model: undefined, avatar: undefined, group: false }] : []),
   ]
     .map((r) => ({ ...r, last: r.room === PHONE_ROOM ? phoneAi?.last : lastOf(r.room) }))
     .sort((a, b) => (b.last?.at ?? 0) - (a.last?.at ?? 0));
@@ -151,18 +152,8 @@ export function ChatList({
     <View style={s.fill} collapsable={false}>
       {wide ? (
         <View style={s.columnHead}>
-          <ListSwitch value={tab} onChange={setListTab} />
+          <ListSwitch value={tab} onChange={setListTab} ai={aiFeaturesShown} />
           <View style={s.columnButtons}>
-            {account && (
-              <Pressable role="button" aria-label="アカウントを切り替える" onPress={() => router.push('/accounts' as Href)} style={s.headerButton}>
-                <MaterialIcons name="account-circle" size={26} color={c.text} />
-                {others > 0 && (
-                  <View style={s.accountBadge}>
-                    <Badge count={others} />
-                  </View>
-                )}
-              </Pressable>
-            )}
             {tab === 'chats' && (
               <Link href="/group" asChild>
                 <Pressable role="button" aria-label="グループを作る" style={s.headerButton}>
@@ -170,16 +161,20 @@ export function ChatList({
                 </Pressable>
               </Link>
             )}
-            <Link href="/add" asChild>
-              <Pressable role="button" aria-label="友だち追加" style={s.headerButton}>
-                <MaterialIcons name="person-add" size={24} color={c.text} />
-              </Pressable>
-            </Link>
+            {tab !== 'ai' && (
+              <Link href="/add" asChild>
+                <Pressable role="button" aria-label="友だち追加" style={s.headerButton}>
+                  <MaterialIcons name="person-add" size={24} color={c.text} />
+                </Pressable>
+              </Link>
+            )}
           </View>
         </View>
       ) : null}
 
-      {tab === 'friends' ? (
+      {tab === 'ai' ? (
+        <AiHome othersAi />
+      ) : tab === 'friends' ? (
         <ScrollView style={s.fill} contentContainerStyle={s.friendsList} keyboardShouldPersistTaps="handled" {...scrollInset}>
           <Pressable style={({ hovered }: PressState) => [s.friendRow, hovered && s.hovered]} role="button" onPress={() => router.navigate('/settings' as Href)}>
             <Avatar name={myName || '自分'} file={myAvatar} size={40} />
@@ -514,7 +509,6 @@ const styles = (c: Palette) =>
     fill: { flex: 1, backgroundColor: c.background },
     columnHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingLeft: 16, paddingRight: 8, paddingTop: 10, paddingBottom: 6 },
     columnButtons: { flexDirection: 'row', alignItems: 'center' },
-    accountBadge: { position: 'absolute', top: 2, right: 0 },
     headerButton: { minHeight: 44, minWidth: 44, paddingHorizontal: 8, paddingVertical: 4, alignItems: 'center', justifyContent: 'center' },
     friendsList: { paddingBottom: 32 },
     hovered: { backgroundColor: c.hover },

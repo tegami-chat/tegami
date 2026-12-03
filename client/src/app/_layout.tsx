@@ -122,6 +122,8 @@ function Shell() {
         <Stack.Screen name="ai/log" options={{ title: 'AIがしたことの記録' }} />
         <Stack.Screen name="ai/phone" options={{ title: 'APIキーで追加' }} />
         <Stack.Screen name="ai/phone-chat" options={{ title: 'AI' }} />
+        <Stack.Screen name="ai/phone-info" options={{ title: '' }} />
+        <Stack.Screen name="ai/desktop-needed" options={{ title: 'デスクトップ版で追加' }} />
         <Stack.Screen name="ai-about/[id]" options={{ title: 'AIの詳しい情報' }} />
         <Stack.Screen name="call-network" options={{ title: '通話の中継' }} />
         {/* The browser draws its own top bar for these two; the phone apps use the system's. */}

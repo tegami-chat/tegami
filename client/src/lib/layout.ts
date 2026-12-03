@@ -15,8 +15,8 @@ export function useWide(): boolean {
   return Platform.OS === 'web' && width >= WIDE_MIN;
 }
 
-// Which list the desktop list column shows: the chats or the friends. The rail switches it.
-type ListTab = 'chats' | 'friends';
+// Which list the desktop list column shows: the chats, the friends or the friend AIs (when the AI screens are shown). The switch at its top left changes it.
+export type ListTab = 'chats' | 'friends' | 'ai';
 let tab: ListTab = 'chats';
 const listeners = new Set<() => void>();
 export function setListTab(next: ListTab) {

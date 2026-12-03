@@ -252,8 +252,12 @@ const goList = (page, name) => listBtn(page, name).click();
 /** Waits until the open account has this name (the account button says only that it switches). */
 const waitAccount = (page, name) =>
   page.waitForFunction((n) => { const i = JSON.parse(localStorage.getItem('tegami.accounts') || '{}'); return (i.list || []).some((a) => a.id === i.current && a.name === n); }, name, { timeout: 15000 });
-/** Opens the AI screen: the bottom bar's AI tab on a phone, the rail's AI button on a desktop. */
-const openAi = (page) => (NARROW ? tabBtn(page, 'AI') : button(page, 'AI').first()).click();
+/** Opens the list of accounts: the account button in a phone's header; on a desktop the account page (the rail has the accounts themselves). */
+/** A button of the open screen: on a desktop the list column (the 友だちAI tab) may have a button of the same name. */
+const mainButton = (page, name) => (NARROW ? button(page, name) : page.getByRole('main').getByRole('button', { name, exact: true }));
+const openAccountList = (page) => (NARROW ? button(page, 'アカウントを切り替える').click() : page.goto(ORIGIN + '/accounts'));
+/** Opens the AI screen: the bottom bar's AI tab on a phone, the 友だちAI tab of the list column on a desktop. */
+const openAi = (page) => (NARROW ? tabBtn(page, 'AI') : listBtn(page, '友だちAI')).click();
 /** Opens settings: the bottom bar's tab on a phone, the gear on the rail on a desktop. */
 const openSettings = async (page, part) => {
   await (NARROW ? tabBtn(page, '設定') : button(page, '設定')).click();
@@ -1316,9 +1320,9 @@ async function main() {
       await button(b.page, '切り替える').click();
       await waitOpen(b.page);
       await waitAccount(b.page, 'えー');
-      await button(b.page, 'アカウントを切り替える').click();
+      await openAccountList(b.page);
       await waitText(b.page, '使用中');
-      await b.page.getByRole('button', { name: 'びー', exact: true }).click();
+      await b.page.getByRole('button', { name: 'びー', exact: true }).first().click();
       await waitOpen(b.page);
       await waitAccount(b.page, 'びー');
       const bAccounts = JSON.parse((await storage(b.page))['tegami.accounts']).list;
@@ -2933,7 +2937,7 @@ async function main() {
       // Add a second account from settings; going back is offered while adding.
       await openSettings(u.page, 'アカウント');
       await waitText(u.page, '使用中');
-      await button(u.page, 'アカウントを追加').click();
+      await button(u.page, 'アカウントを追加').last().click();
       await button(u.page, 'キャンセル').waitFor();
       await button(u.page, 'アカウントを作成').click();
       await button(u.page, 'パスキーを使わずに始める').click();
@@ -2952,8 +2956,8 @@ async function main() {
       assert(!(await text(u.page)).includes('あいさんへの手紙'), 'a message for A shows in B');
 
       // Switch with the title; A's chats come back, B's message does not show there.
-      await button(u.page, 'アカウントを切り替える').click();
-      await u.page.getByRole('button', { name: 'あい', exact: true }).click();
+      await openAccountList(u.page);
+      await u.page.getByRole('button', { name: 'あい', exact: true }).first().click();
       await waitOpen(u.page);
       await waitAccount(u.page, 'あい');
       await waitText(u.page, 'あいさんへの手紙');
@@ -2966,7 +2970,7 @@ async function main() {
       await waitAccount(u.page, 'あい');
       // B still has its message after switching back from settings.
       await openSettings(u.page, 'アカウント');
-      await u.page.getByRole('button', { name: 'びい', exact: true }).click();
+      await u.page.getByRole('button', { name: 'びい', exact: true }).first().click();
       await waitOpen(u.page);
       await u.page.getByText('知らない人から').click();
       await waitText(u.page, 'びいさんへの手紙');
@@ -2996,7 +3000,7 @@ async function main() {
       assert((await u.page.evaluate(() => __tegamiStore.getItem('tegami.messages'))) === messagesBefore, 'the messages changed when the account list was made');
 
       await openSettings(u.page, 'アカウント');
-      await button(u.page, 'アカウントを追加').click();
+      await button(u.page, 'アカウントを追加').last().click();
       await button(u.page, 'キャンセル').click();
       await waitOpen(u.page);
       await waitText(u.page, '知らない人から');
@@ -3005,7 +3009,7 @@ async function main() {
       assert(JSON.parse(left['tegami.accounts']).list.length === 1, `account list: ${left['tegami.accounts']}`);
       // Closing the app while adding: the empty account is gone next time, and the first one opens.
       await u.page.goto(ORIGIN + '/settings/account');
-      await button(u.page, 'アカウントを追加').click();
+      await button(u.page, 'アカウントを追加').last().click();
       await button(u.page, 'アカウントを作成').waitFor();
       await u.page.evaluate(() => {
         const i = JSON.parse(localStorage.getItem('tegami.accounts'));
@@ -3056,7 +3060,7 @@ async function main() {
       await sw().click();
       const [first] = await until(1);
       await u.page.getByRole('button', { name: 'アカウント', exact: true }).last().click();
-      await button(u.page, 'アカウントを追加').click();
+      await button(u.page, 'アカウントを追加').last().click();
       await begin();
       await openSettings(u.page);
       assert(!(await sw().isChecked()), 'the second account shows notifications on before turning them on');
@@ -3127,7 +3131,7 @@ async function main() {
       await waitNotice((n) => n.title === 'Tegami' && n.body === '新しいメッセージがあります', 'titled Tegami');
       await clearNotices();
 
-      await button(u.page, 'アカウントを追加').click();
+      await button(u.page, 'アカウントを追加').last().click();
       await begin('びー');
       const bKey = await key('びー');
       // Two accounts: the title is the account's name; a call and a message for different accounts both stay.
@@ -3147,7 +3151,7 @@ async function main() {
       // The chat list shows the other accounts' total on the account button.
       await u.page.goto(ORIGIN + '/');
       await waitOpen(u.page);
-      await button(u.page, 'アカウントを切り替える').getByLabel('未読 4件').waitFor({ timeout: 5000 });
+      await (NARROW ? button(u.page, 'アカウントを切り替える') : button(u.page, 'えー')).getByLabel('未読 4件').waitFor({ timeout: 5000 });
       await openSettings(u.page);
       // Tapping the notification: the service worker leaves the request in IndexedDB and sends a
       // message. An app that was asleep (iPhone) misses the message and reads the request when it
@@ -3180,8 +3184,8 @@ async function main() {
       await waitOpen(u.page);
       await waitAccount(u.page, 'えー');
       // The request is used once: coming back to the screen again stays on A after switching to B.
-      await button(u.page, 'アカウントを切り替える').click();
-      await u.page.getByRole('button', { name: /^びー/ }).click();
+      await openAccountList(u.page);
+      await u.page.getByRole('button', { name: /^びー/ }).first().click();
       await waitOpen(u.page);
       await u.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
       await u.page.waitForTimeout(800);
@@ -3193,10 +3197,10 @@ async function main() {
       await waitAccount(u.page, 'えー');
       // Seen: back on B, A is no longer marked.
       await openSettings(u.page, 'アカウント');
-      await u.page.getByRole('button', { name: 'びー', exact: true }).click();
+      await u.page.getByRole('button', { name: 'びー', exact: true }).first().click();
       await waitOpen(u.page);
       await openSettings(u.page, 'アカウント');
-      await u.page.getByRole('button', { name: 'えー', exact: true }).waitFor();
+      await u.page.getByRole('button', { name: 'えー', exact: true }).first().waitFor();
       // Tapping it while the app is closed opens /?a=<key>: that account, and the address goes back to /.
       await push({ t: 'message', p: aKey });
       await u.page.getByRole('button', { name: 'えー（未読 1件）', exact: true }).waitFor({ timeout: 5000 });
@@ -3287,7 +3291,7 @@ async function main() {
       // Settings: no AI row (the AI screen is its own tab, or the rail's button); everything starts at 何もさせない.
       await p.goto(ORIGIN + '/settings');
       await p.getByRole('button', { name: 'プライバシー', exact: true }).last().waitFor();
-      assert((await p.getByRole('button', { name: 'AI', exact: true }).count()) === (NARROW ? 0 : 1), 'the settings list has an AI row');
+      assert((await p.getByRole('button', { name: 'AI', exact: true }).count()) === 0, 'the settings list or the rail has an AI button');
       assert(!(await text(p)).includes('AIのAPIキー'), 'the API key row is still in the settings list');
       await shot(p, 'settings-top', '設定の一覧。4つのまとまりと、今の状態');
       await openAi(p);
@@ -3323,7 +3327,7 @@ async function main() {
       await waitText(p, '返事の下書きを作る');
       for (const word of ['名前', '状態', '動かしている人', 'AIが書いたと表示する', 'この友だちAIを止める', 'この友だちAIを外す']) await waitText(p, word);
       await shot(p, 'ai-one', '1つのAIの画面。名前、状態、動かしている人、この友だちAIの設定');
-      await button(p, 'AIに任せること').click();
+      await mainButton(p, 'AIに任せること').click();
       assert((await radio('すべての友だちAIと同じ（返事の下書きを作る）').getAttribute('aria-checked')) === 'true', 'the AI does not follow the account');
       assert((await radio('確認してから送る').count()) === 0, 'a step wider than the account is offered');
       await waitText(p, 'すべての友だちAIが「返事の下書きを作る」になっているため、これより先は選べません');
@@ -3343,7 +3347,7 @@ async function main() {
       await waitText(p, '送ったメッセージを相手のAIに読ませる');
       await shot(p, 'chat-info-ai', 'トークの情報。AIの見出しと3行');
       assert(/AIに任せること\s*させない/.test(await text(p)), 'a chat does not start at させない');
-      await button(p, 'AIに任せること').click();
+      await mainButton(p, 'AIに任せること').click();
       assert((await radio('させない（はじめの値）').getAttribute('aria-checked')) === 'true', 'a chat does not start at させない');
       assert((await radio('すべての友だちAIと同じ（返事の下書きを作る）').count()) === 0, 'a chat offers 「同じ」 for what AI may do');
       assert((await radio('何もさせない').count()) === 0 && (await radio('確認してから送る').count()) === 0, 'a chat offers a step the account does not allow');
@@ -5535,9 +5539,10 @@ async function main() {
       // The list stays beside the open chat, with the open chat marked.
       await a.page.goto(ORIGIN + '/');
       await waitOpen(a.page);
-      for (const name of ['トーク', 'AI', '設定']) assert(await button(a.page, name).first().isVisible(), `no ${name} on the rail`);
+      for (const name of ['あゆみ', 'アカウントを追加', '設定']) assert(await button(a.page, name).first().isVisible(), `no ${name} on the rail`);
+      for (const name of ['トーク', 'AI']) assert((await button(a.page, name).count()) === 0, `a ${name} button is still on the rail`);
       assert((await button(a.page, '友だち').count()) === 0, 'the rail has a 友だち button');
-      for (const name of ['トーク', '友だち']) assert(await listBtn(a.page, name).isVisible(), `no ${name} in the switch of the list column`);
+      for (const name of ['トーク', '友だち', '友だちAI']) assert(await listBtn(a.page, name).isVisible(), `no ${name} in the switch of the list column`);
       assert(await button(a.page, '友だち追加').isVisible(), 'no 友だち追加 in the list column');
       await a.page.getByText('ばんり', { exact: true }).first().click();
       await a.page.getByPlaceholder('メッセージ').waitFor();
@@ -5616,6 +5621,85 @@ async function main() {
       for (const u of [a, b]) await u.context.close();
     });
 
+    // RAIL_SHOTS=<folder> also saves screenshots of the rail, the 友だちAI tab, the API key AI's chat and its details.
+    if (!NARROW) await test('Account rail: one button per account (the open one marked, the others with their unread count), ＋ adds one, 友だちAI is a tab of the list column, the API key AI is in the chats and has details like a chat', async () => {
+      const railShot = async (page, name) => {
+        if (!process.env.RAIL_SHOTS) return;
+        mkdirSync(process.env.RAIL_SHOTS, { recursive: true });
+        await page.waitForTimeout(400);
+        await page.screenshot({ path: join(process.env.RAIL_SHOTS, name) });
+      };
+      const a = await person(browser, 'テストA');
+      const p = a.page;
+      await p.route('https://api.anthropic.com/**', async (route) => {
+        const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' };
+        const req = route.request();
+        if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+        return route.fulfill({ status: 200, headers: { ...cors, 'content-type': 'application/json' }, body: JSON.stringify({ content: [{ type: 'text', text: 'こんにちは。テストの答えです。' }] }) }).catch(() => {});
+      });
+      await p.goto(ORIGIN + '/');
+      await waitOpen(p);
+      await waitAccount(p, 'テストA');
+      // A second account through ＋ on the rail.
+      assert(await button(p, 'テストA').isVisible(), 'no button for the open account');
+      await button(p, 'アカウントを追加').click();
+      await button(p, 'アカウントを作成').click();
+      await button(p, 'パスキーを使わずに始める').click();
+      await waitOpen(p);
+      await p.goto(ORIGIN + '/add');
+      await waitText(p, 'マイQRコード');
+      await p.getByPlaceholder('自分の名前').fill('テストB');
+      await p.goto(ORIGIN + '/');
+      await waitAccount(p, 'テストB');
+      await button(p, 'テストA').waitFor();
+      assert(await button(p, 'テストB').getAttribute('aria-current') === 'true', 'the open account is not marked');
+      assert((await button(p, 'テストA').getAttribute('aria-current')) === null, 'the other account is marked');
+      await railShot(p, '01-アカウントの帯.png');
+      // Another account's button switches to it.
+      await button(p, 'テストA').click();
+      await waitAccount(p, 'テストA');
+      assert((await button(p, 'テストA').getAttribute('aria-current')) === 'true', 'the account did not switch');
+      // The list column: トーク, 友だち, 友だちAI.
+      await listBtn(p, '友だちAI').click();
+      await waitText(p, 'すべての友だちAIの設定');
+      await waitText(p, '友だちAIを追加');
+      assert(await p.getByRole('main').getByText('友だちAIを追加').count() === 0, 'the 友だちAI screen is repeated in the main pane');
+      await railShot(p, '02-友だちAIのタブ.png');
+      // 「デスクトップ版で追加」 outside the desktop app: says the desktop app is needed.
+      await button(p, '友だちAIを追加').click();
+      await button(p, 'デスクトップ版で追加').click();
+      await waitText(p, 'Windows か Mac に Tegami のデスクトップ版を入れると');
+      await p.getByRole('main').getByRole('button', { name: 'デスクトップ版を入れる', exact: true }).waitFor();
+      assert(await listBtn(p, '友だちAI').getAttribute('aria-selected') === 'true', 'the list column left the 友だちAI tab');
+      // The API key AI: in the chats as soon as its key is saved, with no messages, then its chat and its details.
+      await p.goto(ORIGIN + '/ai/phone');
+      await waitText(p, 'AnthropicのAPIキーを作る');
+      await p.getByLabel('APIキー', { exact: true }).fill('sk-ant-test-0000000000000000wxyz');
+      await button(p, 'APIキーを保存').click();
+      await waitText(p, '最後の4文字：wxyz');
+      await p.goto(ORIGIN + '/');
+      await goList(p, 'トーク');
+      await p.getByTestId('phone-ai-tag-row').waitFor();
+      await p.getByTestId('phone-ai-tag-row').click();
+      await p.getByPlaceholder('メッセージ').fill('こんにちは');
+      await button(p, '送る').click();
+      await waitText(p, 'こんにちは。テストの答えです。');
+      assert((await button(p, 'トークを削除').count()) === 0, 'the delete link is still in the chat');
+      await railShot(p, '03-APIキーのAIのトーク.png');
+      await button(p, 'メニュー').click();
+      await button(p, 'トークを削除').waitFor();
+      await button(p, 'APIキーの設定').waitFor();
+      await railShot(p, '04-APIキーのAIの詳細.png');
+      await button(p, 'トークを削除').click();
+      await waitText(p, 'この端末に残っているAIとのトークが消えます。戻せません。');
+      await railShot(p, '05-トークを削除の確認.png');
+      await button(p, '削除').click();
+      await waitOpen(p);
+      await goList(p, 'トーク');
+      assert((await p.getByText('こんにちは。テストの答えです。').count()) === 0, 'the chat is still there after deleting');
+      await a.context.close();
+    });
+
     await test('Remove from this device: one of two accounts goes with its storage, the other stays; the last one leaves the first screen', async () => {
       const u = await person(browser, 'いち');
       const x = generateSecretKey();
@@ -5627,7 +5711,7 @@ async function main() {
       await openSettings(u.page, 'アカウント');
       await waitText(u.page, '使用中');
       assert((await u.page.getByRole('button', { name: /^この端末から削除（/ }).count()) === 0, 'removing offered in the list with one account');
-      await button(u.page, 'アカウントを追加').click();
+      await button(u.page, 'アカウントを追加').last().click();
       await button(u.page, 'アカウントを作成').click();
       await button(u.page, 'パスキーを使わずに始める').click();
       await waitOpen(u.page);
@@ -6166,10 +6250,10 @@ async function main() {
       await shot(p, 'phone-ai-settings-row-with-key', 'APIキーを入れた後のAIの画面。「友だちAI」の中に「Claude」と「APIキー」の行が出る');
 
       // The friend list now has the AI as a row like the other AI friends, named by the company, with 「APIキー」 beside it; it opens the own chat.
-      // Nothing is said yet, so the chat list has no row for it.
+      // Nothing is said yet, but the saved key puts it in the chat list already (after the chats that have messages).
       await p.goto(ORIGIN + '/');
       await goList(p, 'トーク');
-      assert((await p.getByTestId('phone-ai-tag-row').count()) === 0, 'the chat list has the AI before any talk');
+      await p.getByTestId('phone-ai-tag-row').waitFor();
       await goList(p, '友だち');
       await p.getByTestId('phone-ai-row').waitFor();
       const row = await p.getByTestId('phone-ai-row').innerText();
@@ -6183,9 +6267,15 @@ async function main() {
       await button(p, '送る').click();
       await waitText(p, 'こんにちは。テストの答えです。');
       await shot(p, 'phone-chat-answer', '1往復した後の話す画面');
+      assert((await button(p, 'トークを削除').count()) === 0, 'the delete link is still in the AI chat');
+      await button(p, 'メニュー').click();
+      await button(p, 'トークを削除').waitFor();
+      await shot(p, 'phone-info', 'APIキーのAIの詳細の画面。名前、APIキーの設定、トークを削除');
       await button(p, 'トークを削除').click();
-      await waitText(p, 'トークを削除しますか？');
+      await waitText(p, 'この端末に残っているAIとのトークが消えます。戻せません。');
+      await shot(p, 'phone-info-delete-confirm', '「トークを削除」を押した時の確認');
       await button(p, 'キャンセル').click();
+      await button(p, '戻る').first().click();
       await waitText(p, 'テストの答えです');
       assert(asked.length === 1 && asked[0].key === KEY, 'the key did not go to the AI company');
       // After the talk the chat list has the row with the last line and the time, like any chat.
