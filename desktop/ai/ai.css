@@ -70,6 +70,7 @@ h1 { font-size: 20px; margin: 0 6px 8px; }
 .fact { display: flex; justify-content: space-between; gap: 16px; font-size: 14px; }
 .fact .k { color: var(--muted); }
 .fact .v { text-align: right; overflow-wrap: anywhere; }
+.fact .v.later { color: var(--muted); }
 
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin-bottom: 12px; }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

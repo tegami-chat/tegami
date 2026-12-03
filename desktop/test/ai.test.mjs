@@ -277,12 +277,19 @@ async function main() {
       await shot('05_QR');
     });
 
-    await test('the four facts show under the name, decided by what was added (Codex), with no extra tag; none for a bare command', async () => {
+    await test('the four facts show under the name, decided by what was added (Codex), the model row says it shows after one reply, with no extra tag; none for a bare command', async () => {
       const made = await page.evaluate(() => window.tegamiAi.create({ name: 'Kodo', backend: { type: 'codex' } }));
       assert(made.ok, JSON.stringify(made));
       const side = await open('Kodo');
       const rows = await side.locator('[data-facts] .fact').evaluateAll((l) => l.map((x) => x.innerText.replace(/\s+/g, ' ')));
-      assert(JSON.stringify(rows) === JSON.stringify(['AIの種類 ChatGPT', 'アプリ Codex', '会社 OpenAI']), rows.join(' | '));
+      assert(JSON.stringify(rows) === JSON.stringify(['AIの種類 ChatGPT', 'モデル 1回やり取りすると表示されます', 'アプリ Codex', '会社 OpenAI']), rows.join(' | '));
+      await page.evaluate(() => document.getElementById('pane').scrollTo(0, 0));
+      await wait(300);
+      await shot('11_モデルがまだ分からない時');
+      // Once Codex answered (model.json), the model itself shows.
+      writeFileSync(join(AGENTS, made.id, 'model.json'), JSON.stringify({ model: 'gpt-6-luna', at: 1 }));
+      await until(async () => /モデル gpt-6-luna/.test((await (await open('Kodo')).locator('[data-facts]').innerText()).replace(/\s+/g, ' ')), 'the model did not show after a reply');
+      assert((await (await open('Kodo')).locator('[data-model-later]').count()) === 0, 'the note stayed with a model known');
       assert(!/自己申告/.test(await side.innerText()), 'a self-declared tag');
       assert((await (await open('Ichi')).locator('[data-facts]').count()) === 0, 'facts for a bare command');
       await page.evaluate((id) => window.tegamiAi.stop({ id }), made.id);

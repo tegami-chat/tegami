@@ -22,6 +22,7 @@
         remove: '外す',
         kindL: 'AIの種類',
         modelL: 'モデル',
+        modelLater: '1回やり取りすると表示されます',
         appL: 'アプリ',
         companyL: '会社',
         asOwner: (n) => `${n}としてつなぎます`,
@@ -81,6 +82,7 @@
         remove: 'Remove',
         kindL: 'Kind of AI',
         modelL: 'Model',
+        modelLater: 'Shown after one reply',
         appL: 'App',
         companyL: 'Company',
         asOwner: (n) => `Connects as ${n}`,
@@ -294,16 +296,27 @@
     );
   }
 
+  /** Claude Code and Codex choose their own model: it is known only after they answered once (model.json). */
+  const MODEL_LATER = new Set(['claude-code', 'codex']);
+
   /** The four facts, in the order of the Tegami app's profile (the kind, the model, the app, the company). */
-  function facts(about) {
+  function facts(f) {
+    const about = f.about;
+    const later = !about?.model && MODEL_LATER.has(f.backend);
     const rows = [
       [S.kindL, about?.kind],
-      [S.modelL, about?.model],
+      [S.modelL, about?.model || (later ? S.modelLater : '')],
       [S.appL, about?.app],
       [S.companyL, about?.company],
     ].filter(([, v]) => v);
     if (!rows.length) return [];
-    return [el('div', { class: 'facts', 'data-facts': '' }, ...rows.map(([k, v]) => el('div', { class: 'fact' }, el('span', { class: 'k', text: k }), el('span', { class: 'v', text: v }))))];
+    return [
+      el(
+        'div',
+        { class: 'facts', 'data-facts': '' },
+        ...rows.map(([k, v]) => el('div', { class: 'fact' }, el('span', { class: 'k', text: k }), el('span', { class: `v${v === S.modelLater && later ? ' later' : ''}`, text: v, ...(v === S.modelLater && later ? { 'data-model-later': '' } : {}) }))),
+      ),
+    ];
   }
 
   let accountName = '';
@@ -392,7 +405,7 @@
     return el(
       'div',
       { class: 'card-wrap', 'data-id': f.id },
-      el('div', { class: 'head' }, avatar(f, true), el('span', { class: 'name', text: f.name }), el('span', { class: `status ${st.cls}`, text: st.label, 'data-status': f.status }), ...facts(f.about)),
+      el('div', { class: 'head' }, avatar(f, true), el('span', { class: 'name', text: f.name }), el('span', { class: `status ${st.cls}`, text: st.label, 'data-status': f.status }), ...facts(f)),
       el(
         'div',
         { class: 'actions' },
