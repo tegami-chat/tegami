@@ -258,6 +258,8 @@ const mainButton = (page, name) => (NARROW ? button(page, name) : page.getByRole
 const openAccountList = (page) => (NARROW ? button(page, 'アカウントを切り替える').click() : page.goto(ORIGIN + '/accounts'));
 /** Opens the AI screen: the bottom bar's AI tab on a phone, the 友だちAI tab of the list column on a desktop. */
 const openAi = (page) => (NARROW ? tabBtn(page, 'AI') : listBtn(page, '友だちAI')).click();
+/** Desktop: the open account's button on the rail goes back to the chat list (without a reload, so a locked passkey account stays open). */
+const openChats = (page) => page.locator('[aria-current="true"]').first().click();
 /** Opens settings: the bottom bar's tab on a phone, the gear on the rail on a desktop. */
 const openSettings = async (page, part) => {
   await (NARROW ? tabBtn(page, '設定') : button(page, '設定')).click();
@@ -1207,12 +1209,12 @@ async function main() {
       assert(!readFileSync(file, 'utf8').includes(JSON.parse(vault).ciphertext), 'export contains the vault');
 
       // 戻る goes up one page at a time: the talk page, the settings list, then the home screen
-      // (on a desktop: the rail's chats).
+      // (on a desktop: the chat list's own page).
       if (NARROW) {
         await button(u.page, '戻る').click();
         await u.page.getByRole('button', { name: 'プライバシー', exact: true }).last().waitFor();
         await button(u.page, '戻る').click();
-      } else await button(u.page, 'トーク').first().click();
+      } else await openChats(u.page);
       await waitOpen(u.page);
       await u.context.close();
     });
@@ -4497,7 +4499,7 @@ async function main() {
         await button(a.page, '戻る').click();
         await a.page.getByRole('button', { name: 'プライバシー', exact: true }).last().waitFor();
         await button(a.page, '戻る').click();
-      } else await button(a.page, 'トーク').first().click();
+      } else await openChats(a.page);
       await waitText(a.page, 'びー');
       await b.page.getByPlaceholder('メッセージ').fill('解除後の手紙');
       await button(b.page, '送る').click();
@@ -4688,7 +4690,8 @@ async function main() {
       await waitText(u.page, 'QRコードを読み取ると、友だち追加の画面が開きます。');
       assert(await button(u.page, '画像から読み取る').isVisible(), 'no QR image picker button');
       await shot(u.page, 'qr-scan', '友だち追加の画面の「QRコードスキャン」タブ');
-      await button(u.page, NARROW ? '戻る' : 'トーク').click();
+      if (NARROW) await button(u.page, '戻る').click();
+      else await openChats(u.page);
       await waitOpen(u.page);
       await u.context.close();
     });

@@ -79,7 +79,7 @@ function Rail() {
             style={({ hovered }: PressState) => [s.account, hovered && s.railHover, current && s.railOn]}>
             <Avatar name={name} file={current ? myAvatar : undefined} size={40} />
             {count > 0 && (
-              <View style={[s.badge, s.count]} aria-label={`未読 ${count}件`}>
+              <View style={[s.badge, s.count]} aria-label={current ? `未読の合計 ${count}件` : `未読 ${count}件`}>
                 <Text style={s.countText}>{count > 99 ? '99+' : count}</Text>
               </View>
             )}
