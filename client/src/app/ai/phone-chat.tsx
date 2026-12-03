@@ -8,16 +8,14 @@ import { MenuSheet } from '@/components/menu-sheet';
 import { Palette, usePalette } from '@/constants/theme';
 import { useInsets } from '@/lib/insets';
 import { PHONE_AI_NAME, askPhoneAi, clearPhoneChat, loadPhoneChat, phoneChoice, savePhoneChat, savePhoneChoice, type PhoneLine } from '@/lib/phone-ai/ask';
-import { PhoneAiRefused, markStopped, phoneAiStopped, refusalText, selfSystem } from '@/lib/phone-ai/guard';
+import { PhoneAiRefused, phoneAiStopped, refusalText, selfSystem } from '@/lib/phone-ai/guard';
 import { getKeyStore } from '@/lib/phone-ai/key-store';
 import { ProviderError, getProvider } from '@/lib/phone-ai/providers';
-import { useTegami } from '@/lib/tegami';
 
 /** The owner's own chat with the AI that runs from this phone (no friend is involved). */
 export default function PhoneChatScreen() {
   const c = usePalette();
   const s = styles(c);
-  const { stopAi } = useTegami();
   const insets = useInsets();
   // While the keyboard is up it covers the home indicator, so the bar needs no room for it.
   const [keyboardUp, setKeyboardUp] = useState(false);
@@ -70,6 +68,9 @@ export default function PhoneChatScreen() {
       setLines(done.slice(-50));
       savePhoneChat(done);
     } catch (e) {
+      // A question with no reply goes back to the box, so the next ask never carries two questions in a row.
+      setLines(lines);
+      setText((now) => now || t);
       if (e instanceof PhoneAiRefused || e instanceof ProviderError) setError(e.message);
       else if ((e as { name?: string })?.name !== 'AbortError') setError('返事をもらえませんでした。もう一度試してください。');
     } finally {
@@ -79,12 +80,8 @@ export default function PhoneChatScreen() {
     }
   }, [text, busy, lines]);
 
-  const stop = useCallback(() => {
-    abort.current?.abort();
-    markStopped();
-    setStopped(true);
-    void stopAi();
-  }, [stopAi]);
+  // Stops only the reply being written. Stopping every AI is in the AI settings, not here.
+  const stop = useCallback(() => abort.current?.abort(), []);
 
   // "Thinking" belongs only to a question that has no reply yet.
   const waiting = busy && lines[lines.length - 1]?.role === 'user';
@@ -130,9 +127,6 @@ export default function PhoneChatScreen() {
         ) : null}
       </ScrollView>
       <View style={[s.bar, { paddingBottom: 10 + (keyboardUp ? 0 : insets.bottom) }]}>
-        <Pressable role="button" aria-label="返事を止める" style={s.stop} onPress={stop}>
-          <MaterialIcons name="stop-circle" size={26} color={c.danger} />
-        </Pressable>
         <TextInput
           style={s.input}
           value={text}
@@ -142,9 +136,16 @@ export default function PhoneChatScreen() {
           multiline
           aria-label="メッセージ"
         />
-        <Pressable role="button" aria-label="送る" style={[s.send, (!text.trim() || waiting || stopped) && s.off]} disabled={!text.trim() || waiting || stopped} onPress={() => void send()}>
-          <MaterialIcons name="send" size={22} color="#ffffff" />
-        </Pressable>
+        {waiting ? (
+          // While a reply is being written, the send button becomes the button that stops it.
+          <Pressable role="button" aria-label="返事を止める" testID="phone-stop-reply" style={s.send} onPress={stop}>
+            <MaterialIcons name="stop" size={22} color="#ffffff" />
+          </Pressable>
+        ) : (
+          <Pressable role="button" aria-label="送る" style={[s.send, (!text.trim() || stopped) && s.off]} disabled={!text.trim() || stopped} onPress={() => void send()}>
+            <MaterialIcons name="send" size={22} color="#ffffff" />
+          </Pressable>
+        )}
       </View>
       {picking ? (
         <MenuSheet
@@ -182,7 +183,6 @@ const styles = (c: Palette) =>
     clear: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
     clearText: { fontSize: 14, color: c.muted },
     bar: { flexDirection: 'row', alignItems: 'flex-end', gap: 8, padding: 10, borderTopWidth: 1, borderTopColor: c.line, backgroundColor: c.background },
-    stop: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
     input: { flex: 1, maxHeight: 120, minHeight: 44, backgroundColor: c.surface, borderRadius: 22, borderWidth: 1, borderColor: c.line, paddingHorizontal: 14, paddingVertical: 10, fontSize: 16, color: c.text },
     send: { width: 44, height: 44, borderRadius: 22, backgroundColor: c.accent, alignItems: 'center', justifyContent: 'center' },
     off: { opacity: 0.4 },

@@ -6100,7 +6100,9 @@ async function main() {
         const body = JSON.parse(req.postData() || '{}');
         asked.push({ key: req.headers()['x-api-key'], body });
         const answer = String(body.system).includes('返事の案') ? '水曜なら空いています。' : 'こんにちは。テストの答えです。';
-        return route.fulfill({ status: 200, headers: { ...cors, 'content-type': 'application/json' }, body: JSON.stringify({ content: [{ type: 'text', text: answer }] }) });
+        // A slow reply, so the stop button can be pressed while it is being written.
+        if (body.messages?.at(-1)?.content === 'ゆっくり答えて') await new Promise((r) => setTimeout(r, 8000));
+        return route.fulfill({ status: 200, headers: { ...cors, 'content-type': 'application/json' }, body: JSON.stringify({ content: [{ type: 'text', text: answer }] }) }).catch(() => {});
       });
       await befriend(b, a);
       await b.page.getByPlaceholder('メッセージ').fill('来週どこかで会える？');
@@ -6176,6 +6178,9 @@ async function main() {
       await p.getByPlaceholder('メッセージ').waitFor();
       assert(asked[0].body.messages.at(-1).content === 'こんにちは', 'the ask carried other words');
       assert(asked[0].body.model === 'claude-sonnet-5-5', 'the default model was not Sonnet');
+      // The system that actually goes out tells the AI what it is and where it runs.
+      for (const w of ['AIの種類：Claude', 'モデル：Claude Sonnet 5.5', '作った会社：Anthropic', 'iPhone', 'APIキー', '把握していない'])
+        assert(String(asked[0].body.system).includes(w), `the system sent does not say ${w}: ${asked[0].body.system}`);
 
       // Pick another model from the header: the next ask uses it.
       assert((await p.getByTestId('phone-model').innerText()).includes('Sonnet 5.5'), 'the header does not show Sonnet 5.5');
@@ -6189,6 +6194,7 @@ async function main() {
       await button(p, '送る').click();
       await p.waitForFunction(() => document.body.innerText.split('こんにちは。テストの答えです。').length > 2, null, { timeout: 15000 });
       assert(asked.length === 2 && asked[1].body.model === 'claude-opus-5-5', 'the chosen model did not go to the AI company');
+      assert(String(asked[1].body.system).includes('モデル：Claude Opus 5.5'), 'the system sent does not follow the chosen model');
       await p.goto(ORIGIN + '/ai/phone-chat');
       await p.waitForFunction(() => document.querySelector('[data-testid="phone-model"]')?.textContent?.includes('Opus 5.5'), null, { timeout: 5000 });
 
@@ -6219,6 +6225,8 @@ async function main() {
       assert(askedOpenAi[0].url === 'https://api.openai.com/v1/chat/completions', `wrong URL: ${askedOpenAi[0].url}`);
       assert(askedOpenAi[0].auth === `Bearer ${OKEY}`, 'the key did not go as a Bearer token');
       assert(askedOpenAi[0].body.model === 'gpt-6-luna' && askedOpenAi[0].body.messages[0].role === 'system', 'wrong model or no system message');
+      for (const w of ['AIの種類：ChatGPT', 'モデル：GPT-6 Luna', '作った会社：OpenAI'])
+        assert(askedOpenAi[0].body.messages[0].content.includes(w), `the system sent to OpenAI does not say ${w}`);
       assert(asked.length === 2, 'an OpenAI ask went to Anthropic');
       // Back to Anthropic: its key and its model are still there.
       await p.goto(ORIGIN + '/ai/phone');
@@ -6250,19 +6258,37 @@ async function main() {
       assert(!(await text(b.page)).includes('水曜なら空いています。'), 'the draft was sent without pressing send');
       await p.getByPlaceholder('メッセージ').fill('');
 
-      // Stop: the own chat refuses, and so does the chat.
+      // The stop button is there only while a reply is being written, and stops only that reply.
       await p.goto(ORIGIN + '/ai/phone-chat');
       await waitText(p, 'こんにちは。テストの答えです。');
-      await button(p, '返事を止める').click();
+      assert((await p.getByTestId('phone-stop-reply').count()) === 0, 'the stop button shows with no reply being written');
+      await p.getByPlaceholder('メッセージ').fill('ゆっくり答えて');
+      await button(p, '送る').click();
+      await p.getByTestId('phone-stop-reply').waitFor();
+      await waitText(p, '考えています');
+      await shot(p, 'phone-chat-writing', '返事を書いている間。送るボタンが止めるボタンになる');
+      await p.getByTestId('phone-stop-reply').click();
+      await p.waitForFunction(() => document.querySelector('textarea[placeholder="メッセージ"]')?.value === 'ゆっくり答えて', null, { timeout: 5000 });
+      assert((await p.getByTestId('phone-stop-reply').count()) === 0, 'the stop button stays after the stop');
+      assert(!(await text(p)).includes('AIを止めています'), 'stopping one reply stopped every AI');
+      assert(!(await text(p)).includes('考えています'), '考えています stays after the stop');
+      assert(asked.length === 4, 'the slow ask did not go out');
+      await shot(p, 'phone-chat-reply-stopped', '返事を止めた後。質問は入力欄に戻り、AIは止まっていない');
+      await p.getByPlaceholder('メッセージ').fill('');
+
+      // Stopping every AI is in the AI settings: the own chat refuses, and so does the chat.
+      await p.goto(ORIGIN + '/ai');
+      await button(p, 'すべてのAIを停止').click();
+      await p.goto(ORIGIN + '/ai/phone-chat');
       await waitText(p, 'AIを止めています');
-      await shot(p, 'phone-chat-stopped', '「止める」を押した後の話す画面');
+      await shot(p, 'phone-chat-stopped', '設定の「すべてのAIを停止」の後の話す画面');
       await p.goto(ORIGIN + `/chat/${b.hex}`);
       await waitText(p, '来週どこかで会える？');
       await button(p, 'その他').click();
       await button(p, 'AIで返事を書く').click();
       await waitText(p, 'AIを止めています');
       await shot(p, 'phone-draft-stopped', '止めた後に「AIで返事を書く」を押した時の表示');
-      assert(asked.length === 3, 'something went to the AI after stop');
+      assert(asked.length === 4, 'something went to the AI after stop');
       for (const w of [a, b]) await w.context.close();
     });
 
