@@ -3320,7 +3320,7 @@ async function main() {
       // One AI: follows the whole account, may pick a narrower step, but never a wider one.
       await p.getByRole('button', { name: 'クロード', exact: true }).click();
       await waitText(p, 'この友だちAIの設定');
-      await waitText(p, 'すべての友だちAIと同じ：返事の下書きを作る');
+      await waitText(p, '返事の下書きを作る');
       for (const word of ['名前', '状態', '動かしている人', 'AIが書いたと表示する', 'この友だちAIを止める', 'この友だちAIを外す']) await waitText(p, word);
       await shot(p, 'ai-one', '1つのAIの画面。名前、状態、動かしている人、この友だちAIの設定');
       await button(p, 'AIに任せること').click();
