@@ -28,8 +28,6 @@
       "main.js",
       "preload.js",
       "web-serve.js",
-      "rail-preload.js",
-      "rail/**",
       "gateways.js",
       "old-tasks.js",
       "updater.js",

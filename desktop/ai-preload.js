@@ -26,4 +26,7 @@ contextBridge.exposeInMainWorld('tegamiAi', {
   resetPicture: call('ai:picture-reset'),
   oldTasks: call('ai:oldtasks'),
   removeOldTasks: call('ai:oldtasks-remove'),
+  // Back to the chats; and the shell asking this screen to open the form to add one ('add').
+  back: () => ipcRenderer.invoke('ai:back').catch(() => {}),
+  onShow: (cb) => ipcRenderer.on('ai:show', (_e, which) => cb(which)),
 });

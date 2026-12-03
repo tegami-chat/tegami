@@ -6,6 +6,7 @@
   const S = ja
     ? {
         title: '友だちAI',
+        back: 'トークに戻る',
         add: '友だちAIを追加',
         none: 'まだ友だちAIはいません。',
         running: '動いている',
@@ -66,6 +67,7 @@
       }
     : {
         title: 'AI friends',
+        back: 'Back to chats',
         add: 'Add an AI',
         none: 'No AI friends yet.',
         running: 'Running',
@@ -190,6 +192,8 @@
   document.title = S.title;
   $('title').textContent = S.title;
   $('addBtn').replaceChildren(plus(), text(S.add));
+  $('backBtn').textContent = S.back;
+  $('backBtn').addEventListener('click', () => api.back());
 
   // ---------- the AI friends made ----------
 
@@ -672,11 +676,13 @@
     if (r.ok) await renderAdd(r.list);
   }
 
-  $('addBtn').addEventListener('click', () => {
+  const openAdd = () => {
     adding = true;
     drawn = '';
     refresh();
-  });
+  };
+  $('addBtn').addEventListener('click', openAdd);
+  api.onShow?.((which) => which === 'add' && openAdd());
   refresh();
   scan();
   setInterval(refresh, 2000);

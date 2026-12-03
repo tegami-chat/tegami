@@ -82,6 +82,7 @@ import {
 } from './ai-hold';
 import { clearNewMark } from './sw-store';
 import { createDeviceVault, deviceVaultAvailable, openDeviceVault, type DeviceVault } from './device-vault';
+import { announceUnlocked, isDesktopApp, takeShellSecret, unlockOnDesktop, watchShellSecret } from './desktop-bundle';
 import { setCrashReports } from './crash';
 import { MAX_FILE_BYTES, deleteStampFile, encryptAndUpload, fileFromRumor, fileTags, forgetFile, isKeptStamp, isStampRumor, keepSent, keptFile, openFile, sealLegacyFiles, shrinkAvatar, shrinkImage, shrinkStamp, uploadStamp, validFileName, validFileRef, type FileRef } from './files';
 import { backoff, loadOutbox, publishOne, saveOutbox, type Outgoing } from './outbox';
@@ -680,6 +681,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const [vault, setVault] = useState<Vault | null>(null);
   const vaultRef = useRef<Vault | null>(null);
   vaultRef.current = vault;
+  const secretRef = useRef<Uint8Array | null>(null);
+  secretRef.current = secret;
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [groups, setGroups] = useState<Group[]>([]);
   const [blocked, setBlocked] = useState<string[]>([]);
@@ -809,6 +812,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
           // The device key is gone (site data partly cleared). Nothing can open this account.
           sk = null;
         }
+      } else if (v && isDesktopApp()) {
+        // The desktop app: another account's view may have opened this one with the bundle's passkey already.
+        sk = await takeShellSecret(storageAccount(), accounts().list.find((a) => a.id === storageAccount())?.pubkey);
       } else if (!v && plain) {
         sk = hexToBytes(plain.secretHex);
         if (deviceVaultAvailable()) {
@@ -1599,7 +1605,10 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
 
   const unlock = useCallback(async () => {
     if (!vault) return;
-    const { secret: sk, userId } = await unlockVaultWithHandle(vault);
+    // The desktop app asks one passkey for every account (lib/desktop-bundle.ts); a browser asks this account's own.
+    const { secret: sk, userId } = isDesktopApp()
+      ? await unlockOnDesktop(vault, storageAccount(), (id) => accounts().list.find((a) => a.id === id)?.pubkey)
+      : await unlockVaultWithHandle(vault);
     // A vault from before user handles were kept learns its passkey's handle here (the encrypted parts stay as they are).
     const current = userId && !vault.userId ? { ...vault, userId } : vault;
     if (current !== vault) {
@@ -1611,6 +1620,32 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     setSecret(sk);
     void renamePasskey(current.userId, myNameRef.current);
   }, [vault, loadPrivate]);
+
+  // The desktop app: this account's key was opened by another view's passkey prompt and arrives from the shell.
+  useEffect(() => {
+    if (!isDesktopApp()) return;
+    return watchShellSecret(
+      () => accounts().list.find((a) => a.id === storageAccount())?.pubkey,
+      (sk) => {
+        let tries = 0;
+        const open = () => {
+          if (secretRef.current) return; // already open
+          if (!vaultRef.current) {
+            // The account is still loading: look again shortly.
+            if (tries++ < 20) setTimeout(open, 300);
+            return;
+          }
+          void loadPrivate(sk).then(() => setSecret((cur) => cur ?? sk));
+        };
+        open();
+      },
+    );
+  }, [loadPrivate]);
+
+  // The desktop app: once this account is open, the shell keeps its key in memory (never on disk) for the bundle.
+  useEffect(() => {
+    if (secret && isDesktopApp()) announceUnlocked(storageAccount(), secret);
+  }, [secret]);
 
   // A ceremony that returns the passkey's user handle teaches an older vault its handle.
   const learnHandle = useCallback((c: Ceremony) => {

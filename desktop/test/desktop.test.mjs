@@ -66,7 +66,7 @@ async function main() {
     let page = null;
     await until(() => (page = app.windows().find((w) => w.url().startsWith(ORIGIN))), 'the web app did not open', 20000);
     const pageOf = (re) => app.windows().find((w) => re.test(w.url()));
-    await until(() => pageOf(/ai[/]index[.]html$/) && pageOf(/rail[/]index[.]html$/), 'the rail or the AI screen did not open', 20000);
+    await until(() => pageOf(/ai[/]index[.]html$/), 'the AI screen did not open', 20000);
     const windowsAtStart = app.windows().length;
     // Links to other sites must not open the real browser during the test.
     await app.evaluate(({ shell }) => {
@@ -109,51 +109,49 @@ async function main() {
       assert((await page.evaluate(() => fetch('/', { method: 'POST' }).then((r) => r.status))) === 405, 'POST to the app host');
     });
 
-    await test('the rail shows "トーク" and "友だちAI"; the rail switches the two views without reloading either', async () => {
-      const rail = pageOf(/rail[/]index[.]html$/);
+    await test('there is no outer rail; the web app opens the AI screen through the shell and the AI screen has a way back; neither view is reloaded', async () => {
+      assert(!pageOf(/rail[/]index[.]html$/), 'a rail view is still there');
       const ai = pageOf(/ai[/]index[.]html$/);
-      assert((await rail.locator('.label').allInnerTexts()).join('|') === 'トーク|友だちAI', await rail.locator('.label').allInnerTexts());
-      const pressed = () => rail.locator('[aria-pressed=true]').getAttribute('data-item');
-      assert((await pressed()) === 'chats', 'chats is not selected at the start');
       const visible = () => app.evaluate(() => Object.fromEntries(Object.entries(globalThis.__tegami.views()).map(([k, v]) => [k, v.getVisible()])));
       assert((await visible()).web && !(await visible()).ai, 'web view not the only one shown');
       await page.evaluate(() => (window.__keep = 'web'));
       await ai.evaluate(() => (window.__keep = 'ai'));
-      await rail.locator('[data-item=ai]').click();
-      await until(async () => (await pressed()) === 'ai', 'the rail did not select AI');
-      const v1 = await visible();
-      assert(v1.ai && !v1.web, JSON.stringify(v1));
-      await rail.locator('[data-item=chats]').click();
-      await until(async () => (await pressed()) === 'chats', 'the rail did not select chats');
-      const v2 = await visible();
-      assert(v2.web && !v2.ai, JSON.stringify(v2));
+      await page.evaluate(() => window.tegamiDesktop.openAi('home'));
+      await until(async () => (await visible()).ai, 'openAi did not show the AI screen');
+      assert(!(await visible()).web, 'both shown');
+      assert((await ai.locator('#backBtn').innerText()) === 'トークに戻る', 'no back button');
+      await ai.locator('#backBtn').click();
+      await until(async () => (await visible()).web && !(await visible()).ai, 'the back button did not return to the chats');
       assert((await page.evaluate(() => window.__keep)) === 'web' && (await ai.evaluate(() => window.__keep)) === 'ai', 'a view was reloaded');
-      await shot('01b_レール');
+      await shot('01b_AI画面から戻る');
     });
 
-    await test('the views follow the window size; the rail keeps its width', async () => {
+    await test('the views follow the window size and fill the window', async () => {
       const bounds = () => app.evaluate(({ BaseWindow }) => {
         const w = BaseWindow.getAllWindows()[0];
-        const v = Object.values(globalThis.__tegami.views()).map((x) => x.getBounds());
-        return { content: w.getContentBounds(), views: v };
+        return { content: w.getContentBounds(), views: Object.values(globalThis.__tegami.views()).map((x) => x.getBounds()) };
       });
       await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0].setContentSize(900, 600));
       await until(async () => {
         const b = await bounds();
-        return b.views.every((v) => v.height === 600) && b.views[0].width === 900 - b.views[2].width;
+        return b.views.every((v) => v.height === 600 && v.width === 900 && v.x === 0);
       }, 'the views did not follow the size');
-      const b = await bounds();
-      assert(b.views[2].width > 60 && b.views[2].width < 100, `rail width ${b.views[2].width}`);
     });
 
-    await test('the web view cannot reach the AI side or the rail', async () => {
+    await test('the web view cannot reach the AI side; the AI screen cannot use the web app calls', async () => {
       assert((await page.evaluate(() => typeof window.tegamiAi)) === 'undefined' && (await page.evaluate(() => typeof window.tegamiRail)) === 'undefined', 'the web page has the AI or rail api');
       const r = await app.evaluate(async ({ ipcMain }) => {
-        const call = (ch, sender, url) => Promise.resolve().then(() => ipcMain._invokeHandlers.get(ch)({ sender, senderFrame: { url } }, 'ai')).then(() => 'allowed', (e) => e.message);
+        const call = (ch, sender, url, arg) => Promise.resolve().then(() => ipcMain._invokeHandlers.get(ch)({ sender, senderFrame: { url } }, arg)).then(() => 'allowed', (e) => e.message);
         const v = globalThis.__tegami.views();
-        return { select: await call('rail:select', v.web.webContents, 'https://app.tegami.chat/'), state: await call('rail:state', v.web.webContents, 'https://app.tegami.chat/'), railOk: await call('rail:state', v.rail.webContents, 'file:///x/rail/index.html') };
+        return {
+          back: await call('ai:back', v.web.webContents, 'https://app.tegami.chat/'),
+          backOk: await call('ai:back', v.ai.webContents, 'file:///x/ai/index.html'),
+          showFromAi: await call('desktop:show', v.ai.webContents, 'file:///x/ai/index.html', 'main'),
+          secretFromAi: await call('desktop:take-secret', v.ai.webContents, 'file:///x/ai/index.html', 'main'),
+          showFromOutside: await call('desktop:show', v.web.webContents, 'https://example.com/', 'main'),
+        };
       });
-      assert(/refused/.test(r.select) && /refused/.test(r.state) && r.railOk === 'allowed', JSON.stringify(r));
+      assert(/refused/.test(r.back) && r.backOk === 'allowed' && /refused/.test(r.showFromAi) && /refused/.test(r.secretFromAi) && /refused/.test(r.showFromOutside), JSON.stringify(r));
     });
 
     await test('the window is marked as the desktop app, so the web app shows its AI screens (the public browser version hides them)', async () => {
@@ -255,6 +253,41 @@ async function main() {
       const code = await new Promise((r) => second.on('exit', r));
       assert(code === 0, `second exited ${code}`);
       await until(async () => app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0].isVisible()), 'window not shown');
+    });
+
+    await test('two accounts make two views; only the shown one is visible; each view keeps its own unread count; the keys stay in memory and go to the right view', async () => {
+      await page.evaluate(() => window.tegamiDesktop.reportAccounts({ current: 'main', ids: ['main', 'b2c3d4e5'] }));
+      await until(async () => (await app.evaluate(() => Object.keys(globalThis.__tegami.accountViews()).sort().join(','))) === 'b2c3d4e5,main', 'the second view was not made');
+      const second = () => app.windows().find((w) => w.url().includes('view=b2c3d4e5') || (w !== page && w.url().startsWith(ORIGIN)));
+      await until(() => second(), 'the second view did not load', 20000);
+      const vis = () => app.evaluate(() => Object.fromEntries(Object.entries(globalThis.__tegami.accountViews()).map(([k, v]) => [k, v.getVisible()])));
+      assert((await vis()).main && !(await vis()).b2c3d4e5, JSON.stringify(await vis()));
+      // Only the shown view's account is visible after a switch; the other stays alive.
+      await page.evaluate(() => (window.__keep = 'first'));
+      await page.evaluate(() => window.tegamiDesktop.showAccount('b2c3d4e5'));
+      await until(async () => (await vis()).b2c3d4e5 && !(await vis()).main, 'showAccount did not switch');
+      assert((await page.evaluate(() => window.__keep)) === 'first', 'the first view was reloaded');
+      // Unread counts are read per view and sent to every view by account.
+      const w2 = second();
+      await page.evaluate(() => void window.tegamiDesktop.unreadByAccount((m) => (window.__unread = m)));
+      await w2.evaluate(() => (document.title = '(4) Tegami'));
+      await until(async () => (await page.evaluate(() => window.__unread?.b2c3d4e5)) === 4, 'unread by account not delivered', 3000);
+      await page.evaluate(() => (document.title = '(1) Tegami'));
+      await until(async () => (await app.evaluate(() => globalThis.__tegami.badge)) === 5, 'the badge is not the sum of both views');
+      await w2.evaluate(() => (document.title = 'Tegami'));
+      await page.evaluate(() => (document.title = 'Tegami'));
+      // Keys: only a view of that account may take its key; nothing is on disk.
+      const sk = 'ab'.repeat(32);
+      const pk = 'cd'.repeat(32);
+      await w2.evaluate(async ([pubkey, skHex]) => { await window.tegamiDesktop.reportAccounts({ current: 'b2c3d4e5', ids: ['b2c3d4e5'] }); await window.tegamiDesktop.secretReady({ accountId: 'b2c3d4e5', pubkey, skHex }); }, [pk, sk]);
+      assert((await w2.evaluate(() => window.tegamiDesktop.takeSecret('b2c3d4e5')))?.skHex === sk, 'the account view did not get its key');
+      assert((await page.evaluate(() => window.tegamiDesktop.takeSecret('b2c3d4e5'))) === null, 'another view got the key');
+      assert((await app.evaluate(() => globalThis.__tegami.secretCount())) === 1, 'the shell does not hold the key');
+      // Removing the account closes its view and drops its key.
+      await w2.evaluate(() => window.tegamiDesktop.accountRemoved('b2c3d4e5'));
+      await until(async () => (await app.evaluate(() => Object.keys(globalThis.__tegami.accountViews()).join(','))) === 'main', 'the view was not closed');
+      assert((await app.evaluate(() => globalThis.__tegami.secretCount())) === 0, 'the key stayed in memory');
+      assert((await app.evaluate(() => globalThis.__tegami.shown())) === 'main', 'did not go back to the first account');
     });
 
     // Opt-in (PASSKEY=1): it opens the real Windows Hello window, which a person has to cancel.

@@ -6,8 +6,13 @@
 // the page's origin (the WebAuthn RP ID) and the data stored for that origin keeps working.
 // The web app talks to relay.tegami.chat only, and that goes through unchanged.
 //
-// One window: a narrow rail on the left ("Chats", "AI friends") and, on the right, two views that
-// both stay alive: the web app and the AI friends screen (ai/). Only one is visible.
+// One window that fills with one view at a time. Every account has its own view of the web app (the same
+// page, address ?view=<account id>, one session), so all accounts stay connected to the relay at once; the AI
+// friends screen (ai/) is one more view. All stay alive, only one is visible. The web app draws its own
+// account rail and asks this shell (window.tegamiDesktop, preload.js) to switch.
+//
+// The "bundle": the secret keys of the open accounts live in this process's memory only (never on disk).
+// The web app keeps a copy sealed with a passkey (client/src/lib/desktop-bundle.ts), so one prompt at launch opens all.
 //
 // Electron has no Web Push (Chromium's push service is a Google service that Electron does not
 // ship), so the shell keeps the page running in the tray and turns the unread count the page
@@ -55,13 +60,21 @@ let updateReady = false;
 /** Permissions the web app uses: camera and microphone for calls, notifications, copy. */
 const ALLOWED = new Set(['media', 'notifications', 'clipboard-sanitized-write', 'fullscreen']);
 
-const RAIL_WIDTH = 76;
 let win = null;
-let web = null; // the view of the web app
+let web = null; // the first view of the web app (the account that was open at launch)
 let aiView = null; // the view of the AI friends screen
-let rail = null; // the view of the left rail
-let selected = 'chats'; // which of the two right views shows: 'chats' or 'ai'
+const allViews = new Set(); // every view of the web app (one per account)
+const accountViews = new Map(); // account id -> its view
+const idByView = new Map(); // view -> its account id (known after the view's first report)
+const countByView = new Map(); // view -> unread count read from its page title
+let shownId = null; // the account whose view shows while 'chats' is selected
+let selected = 'chats'; // which view shows: 'chats' (an account's view) or 'ai'
 let railInfo = { running: 0, trouble: false };
+/** The bundle's keys in memory: account id -> { pubkey, skHex }. Never written anywhere; cleared on quit. */
+const secrets = new Map();
+let holder = null; // the view that holds the bundle's key and re-seals it when the keys change
+const ACCOUNT_ID = /^[0-9a-z]{1,16}$/;
+const HEX64 = /^[0-9a-f]{64}$/;
 let tray = null;
 let quitting = false;
 let unread = 0;
@@ -129,47 +142,14 @@ function start() {
     backgroundColor: '#f5fbf4',
   });
 
-  web = new WebContentsView({
-    webPreferences: {
-      session: ses,
-      preload: path.join(__dirname, 'preload.js'),
-      contextIsolation: true,
-      sandbox: true,
-      nodeIntegration: false,
-      // Keep the relay connection alive while the window is hidden in the tray.
-      backgroundThrottling: false,
-      spellcheck: false,
-    },
-  });
   aiView = makeAiView({ WebContentsView, session });
-  rail = makeRail();
-  for (const v of [web, aiView, rail]) {
-    v.setBackgroundColor('#f5fbf4');
-    win.contentView.addChildView(v);
-  }
+  web = makeAccountView(ses);
+  aiView.setBackgroundColor('#f5fbf4');
+  win.contentView.addChildView(aiView);
   aiView.setVisible(false);
   layout();
   for (const e of ['resize', 'maximize', 'unmaximize', 'restore', 'enter-full-screen', 'leave-full-screen']) win.on(e, layout);
 
-  const wc = web.webContents;
-  // Links to other sites open in the default browser; the window only ever shows Tegami.
-  wc.setWindowOpenHandler(({ url }) => {
-    if (!sameOrigin(url)) openOutside(url);
-    return { action: 'deny' };
-  });
-  wc.on('will-navigate', (e, url) => {
-    if (!sameOrigin(url)) {
-      e.preventDefault();
-      openOutside(url);
-    }
-  });
-  wc.on('will-attach-webview', (e) => e.preventDefault());
-
-  // The window keeps the title 'Tegami'; the unread count is read from the web app's page title.
-  wc.on('page-title-updated', (e, title) => {
-    e.preventDefault();
-    onUnread(countFrom(title));
-  });
   win.on('focus', () => {
     win.flashFrame(false);
   });
@@ -180,31 +160,15 @@ function start() {
     win.hide();
   });
 
-  // Only the Tegami window may ask. The answer is given once: the code of the link the shell opened, if it is still fresh.
-  ipcMain.handle('desktop:own-pair-code', (e) => {
-    if (e.sender !== web?.webContents || !sameOrigin(e.senderFrame?.url)) throw new Error('refused');
-    const code = ownPair && ownPair.until > Date.now() ? ownPair.code : '';
-    ownPair = null;
-    return code;
-  });
-
-  // Only the rail may ask to switch views.
-  const fromRail = (e) => {
-    if (e.sender !== rail?.webContents || !String(e.senderFrame?.url).startsWith('file://')) throw new Error('refused');
-  };
-  ipcMain.handle('rail:select', (e, which) => {
-    fromRail(e);
-    select(which);
-  });
-  ipcMain.handle('rail:state', (e) => {
-    fromRail(e);
-    return railState();
-  });
+  registerIpc(ses);
 
   if (seen) {
     seen.select = select;
     seen.selected = () => selected;
-    seen.views = () => ({ web, ai: aiView, rail });
+    seen.views = () => ({ web, ai: aiView });
+    seen.accountViews = () => Object.fromEntries(accountViews);
+    seen.shown = () => shownId;
+    seen.secretCount = () => secrets.size;
     seen.web = { local: 0, other: 0 };
   }
 
@@ -242,56 +206,227 @@ function installWeb(ses) {
   }));
 }
 
-function makeRail() {
-  const ses = session.fromPartition('tegami-rail');
-  ses.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !details.url.startsWith('file://') && !details.url.startsWith('devtools://') }));
-  const v = new WebContentsView({
-    webPreferences: { session: ses, preload: path.join(__dirname, 'rail-preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
-  });
-  const wc = v.webContents;
-  wc.setWindowOpenHandler(() => ({ action: 'deny' }));
-  wc.on('will-navigate', (e) => e.preventDefault());
-  wc.on('will-attach-webview', (e) => e.preventDefault());
-  wc.loadFile(path.join(__dirname, 'rail', 'index.html'));
-  return v;
-}
-
-/** The rail has a fixed width; the two right views fill the rest (both get the same place, one is visible). */
+/** Every view fills the window (one is visible at a time). */
 function layout() {
-  if (!win || !rail) return;
+  if (!win) return;
   const { width, height } = win.getContentBounds();
-  rail.setBounds({ x: 0, y: 0, width: RAIL_WIDTH, height });
-  const place = { x: RAIL_WIDTH, y: 0, width: Math.max(0, width - RAIL_WIDTH), height };
-  web.setBounds(place);
-  aiView.setBounds(place);
+  const place = { x: 0, y: 0, width, height };
+  for (const v of allViews) v.setBounds(place);
+  aiView?.setBounds(place);
 }
 
-const railState = () => ({ selected, ...railInfo });
-function pushRail() {
-  if (rail && !rail.webContents.isDestroyed()) rail.webContents.send('rail:state', railState());
-}
-
-/** Shows one of the two right views. Both stay alive, so switching reloads neither. */
+/** Shows the AI friends screen or the shown account's view. All stay alive, so switching reloads none. */
 function select(which) {
   if (which !== 'chats' && which !== 'ai') return;
   selected = which;
-  web.setVisible(which === 'chats');
+  const current = shownId !== null ? accountViews.get(shownId) : web;
+  for (const v of allViews) v.setVisible(which === 'chats' && v === current);
   aiView.setVisible(which === 'ai');
-  (which === 'chats' ? web : aiView).webContents.focus();
-  pushRail();
+  (which === 'chats' ? current : aiView)?.webContents.focus();
   if (which === 'ai') void updateRail();
 }
 
-/** Reads how many AI friends run (and whether one is in trouble) for the rail. */
+/** Reads whether an AI friend is in trouble, and tells the account views (the web app draws the warning). */
 async function updateRail() {
   if (!aiApi) return;
   try {
     const info = await aiApi.railInfo();
     if (info.running !== railInfo.running || info.trouble !== railInfo.trouble) {
       railInfo = info;
-      pushRail();
+      sendAll('desktop:ai-warning', railInfo.trouble);
     }
   } catch {}
+}
+
+/** One view of the web app, for one account. All share the session, so they share the page's storage. */
+function makeAccountView(ses) {
+  const v = new WebContentsView({
+    webPreferences: {
+      session: ses,
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      // Keep the relay connection alive while the window is hidden in the tray or another account shows.
+      backgroundThrottling: false,
+      spellcheck: false,
+    },
+  });
+  v.setBackgroundColor('#f5fbf4');
+  allViews.add(v);
+  win.contentView.addChildView(v);
+  const wc = v.webContents;
+  // Links to other sites open in the default browser; the window only ever shows Tegami.
+  wc.setWindowOpenHandler(({ url }) => {
+    if (!sameOrigin(url)) openOutside(url);
+    return { action: 'deny' };
+  });
+  wc.on('will-navigate', (e, url) => {
+    if (!sameOrigin(url)) {
+      e.preventDefault();
+      openOutside(url);
+    }
+  });
+  wc.on('will-attach-webview', (e) => e.preventDefault());
+  // The window keeps the title 'Tegami'; the unread count is read from each page's title.
+  wc.on('page-title-updated', (e, title) => {
+    e.preventDefault();
+    countByView.set(v, countFrom(title));
+    onUnread(totalUnread());
+    pushUnread();
+  });
+  return v;
+}
+
+/** Creates the view of an account (for ?view=<id>) next to the others. */
+function createAccountView(id) {
+  const v = makeAccountView(session.fromPartition('persist:tegami'));
+  idByView.set(v, id);
+  accountViews.set(id, v);
+  const url = new URL(APP_URL.href);
+  url.searchParams.set('view', id);
+  v.webContents.loadURL(url.href);
+  v.setVisible(false);
+  layout();
+  return v;
+}
+
+/** Forgets and closes the view of an account that is gone from this device. */
+function destroyAccountView(id) {
+  const v = accountViews.get(id);
+  secrets.delete(id);
+  if (!v) return;
+  accountViews.delete(id);
+  idByView.delete(v);
+  countByView.delete(v);
+  allViews.delete(v);
+  if (holder === v) holder = null;
+  if (v === web) web = [...allViews][0] ?? null;
+  if (shownId === id) shownId = [...accountViews.keys()][0] ?? null;
+  setImmediate(() => {
+    try {
+      win?.contentView.removeChildView(v);
+      if (!v.webContents.isDestroyed()) v.webContents.close();
+    } catch {}
+    select(selected);
+    onUnread(totalUnread());
+    pushUnread();
+    pushHolder();
+  });
+}
+
+/** Which view a call came from (a view of the web app showing Tegami), or throws. */
+function fromAccountView(e) {
+  const v = [...allViews].find((x) => !x.webContents.isDestroyed() && x.webContents === e.sender);
+  if (!v || !sameOrigin(e.senderFrame?.url)) throw new Error('refused');
+  return v;
+}
+
+const totalUnread = () => [...countByView.values()].reduce((a, b) => a + b, 0);
+const unreadObject = () => Object.fromEntries([...accountViews].map(([id, v]) => [id, countByView.get(v) ?? 0]));
+const secretsObject = () => Object.fromEntries(secrets);
+
+function sendAll(channel, payload) {
+  for (const v of allViews) if (!v.webContents.isDestroyed()) v.webContents.send(channel, payload);
+}
+const pushUnread = () => sendAll('desktop:unread', unreadObject());
+function pushHolder() {
+  if (holder && !holder.webContents.isDestroyed()) holder.webContents.send('desktop:bundle-map', secretsObject());
+}
+/** Hands an account's own key to its view (it opens itself with it; the view checks the public key first). */
+function pushSecret(id) {
+  const v = accountViews.get(id);
+  const s = secrets.get(id);
+  if (v && s && !v.webContents.isDestroyed()) v.webContents.send('desktop:secret', s);
+}
+
+/** The calls the web app's views and the AI screen may make. Every call is checked for who made it. */
+function registerIpc(ses) {
+  // Only an account's view may ask. The answer is given once: the code of the link the shell opened, if it is still fresh.
+  ipcMain.handle('desktop:own-pair-code', (e) => {
+    fromAccountView(e);
+    const code = ownPair && ownPair.until > Date.now() ? ownPair.code : '';
+    ownPair = null;
+    return code;
+  });
+  ipcMain.handle('desktop:show', (e, id) => {
+    fromAccountView(e);
+    if (typeof id !== 'string' || !ACCOUNT_ID.test(id)) throw new Error('refused');
+    if (!accountViews.has(id)) createAccountView(id); // an account being added gets its view here
+    shownId = id;
+    select('chats');
+  });
+  ipcMain.handle('desktop:unread-get', (e) => {
+    fromAccountView(e);
+    return unreadObject();
+  });
+  ipcMain.handle('desktop:ai-warning-get', (e) => {
+    fromAccountView(e);
+    return railInfo.trouble;
+  });
+  ipcMain.handle('desktop:open-ai', (e, which) => {
+    fromAccountView(e);
+    if (which === 'add' && !aiView.webContents.isDestroyed()) aiView.webContents.send('ai:show', 'add');
+    select('ai');
+  });
+  // The AI screen's way back to the chats.
+  ipcMain.handle('ai:back', (e) => {
+    if (e.sender !== aiView?.webContents || !String(e.senderFrame?.url).startsWith('file://')) throw new Error('refused');
+    select('chats');
+  });
+  // A view tells which account it shows and which accounts have a key here; the shell makes the missing views.
+  ipcMain.handle('desktop:accounts', (e, state) => {
+    const v = fromAccountView(e);
+    const current = state?.current;
+    if (typeof current !== 'string' || !ACCOUNT_ID.test(current)) throw new Error('refused');
+    const before = idByView.get(v);
+    if (before !== current && !accountViews.has(current)) {
+      if (before && accountViews.get(before) === v) accountViews.delete(before);
+      if (shownId === before) shownId = current;
+      idByView.set(v, current);
+      accountViews.set(current, v);
+    }
+    if (shownId === null) shownId = current;
+    const ids = Array.isArray(state.ids) ? state.ids.filter((x) => typeof x === 'string' && ACCOUNT_ID.test(x)) : [];
+    for (const id of ids) if (!accountViews.has(id)) createAccountView(id);
+    pushSecret(current);
+    pushUnread();
+  });
+  ipcMain.handle('desktop:account-removed', (e, id) => {
+    const v = fromAccountView(e);
+    if (typeof id !== 'string' || !ACCOUNT_ID.test(id)) throw new Error('refused');
+    if (accountViews.size > 1 || accountViews.get(id) !== v) destroyAccountView(id);
+    else secrets.delete(id); // the last view stays: the page remounts on a new empty account
+    pushHolder();
+  });
+  // The bundle. A view that unlocked its account hands the key over; the keys stay in memory here.
+  ipcMain.handle('desktop:secret-ready', (e, entry) => {
+    const v = fromAccountView(e);
+    const id = entry?.accountId;
+    if (typeof id !== 'string' || accountViews.get(id) !== v || !HEX64.test(String(entry.pubkey)) || !HEX64.test(String(entry.skHex))) throw new Error('refused');
+    const old = secrets.get(id);
+    secrets.set(id, { pubkey: entry.pubkey, skHex: entry.skHex });
+    if (!old || old.skHex !== entry.skHex) pushHolder();
+  });
+  // Keys opened from the bundle at launch (the first view opened its own account from it): each goes to its account's view.
+  ipcMain.handle('desktop:secrets', (e, map) => {
+    fromAccountView(e);
+    if (!map || typeof map !== 'object') throw new Error('refused');
+    for (const [id, s] of Object.entries(map)) {
+      if (!ACCOUNT_ID.test(id) || !HEX64.test(String(s?.pubkey)) || !HEX64.test(String(s?.skHex))) continue;
+      secrets.set(id, { pubkey: s.pubkey, skHex: s.skHex });
+      pushSecret(id);
+    }
+    pushHolder();
+  });
+  ipcMain.handle('desktop:take-secret', (e, id) => {
+    const v = fromAccountView(e);
+    return typeof id === 'string' && accountViews.get(id) === v ? (secrets.get(id) ?? null) : null;
+  });
+  ipcMain.handle('desktop:bundle-holder', (e) => {
+    holder = fromAccountView(e);
+    return secretsObject();
+  });
 }
 
 /** Brings the window to the front with the AI friends screen showing (tray item, trouble notification). */
@@ -379,11 +514,12 @@ function watchTrouble(id, status) {
  * storage, and keeps both also while the account is locked). Empty strings when nothing is known.
  */
 async function openAccount() {
-  if (!web || web.webContents.isDestroyed()) return { name: '', pubkey: '' };
+  const v = (shownId !== null ? accountViews.get(shownId) : null) ?? web;
+  if (!v || v.webContents.isDestroyed()) return { name: '', pubkey: '' };
   try {
-    const raw = await web.webContents.executeJavaScript("localStorage.getItem('tegami.accounts')");
+    const raw = await v.webContents.executeJavaScript("localStorage.getItem('tegami.accounts')");
     const index = JSON.parse(raw ?? 'null');
-    const a = index?.list?.find((x) => x.id === index.current);
+    const a = index?.list?.find((x) => x.id === (shownId ?? index.current));
     return { name: String(a?.name ?? ''), pubkey: /^[0-9a-f]{64}$/.test(String(a?.pubkey)) ? a.pubkey : '' };
   } catch {
     return { name: '', pubkey: '' };
@@ -393,14 +529,16 @@ async function openAccount() {
 /** Opens the link that connects an AI friend in Tegami's own window (it is signed in to Tegami already). */
 function openConnectLink(link) {
   const hash = String(link).split('#')[1];
-  if (!hash || !win || !web) return;
+  const target = (shownId !== null ? accountViews.get(shownId) : null) ?? web;
+  if (!hash || !win || !target) return;
   const url = new URL(APP_URL.href);
   url.pathname = '/i';
+  if (shownId !== null) url.searchParams.set('view', shownId); // stays on the account that is shown
   url.hash = hash;
   // Remember the one-time code of this link only: the page asks for it to start "my own AI" on (a pasted link never is).
   const code = /(?:^|&)p=([a-z2-7]{16})(?:&|$)/.exec(hash)?.[1];
   ownPair = code ? { code, until: Date.now() + 10 * 60_000 } : null;
-  web.webContents.loadURL(url.href);
+  target.webContents.loadURL(url.href);
   select('chats');
   show();
 }
@@ -534,6 +672,7 @@ function friendList() {
 
 app.on('before-quit', () => {
   quitting = true;
+  secrets.clear(); // the keys were only ever in memory
 });
 app.on('activate', show); // macOS: clicking the Dock icon brings the window back.
 app.on('window-all-closed', () => {}); // stay in the tray

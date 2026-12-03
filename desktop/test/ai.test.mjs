@@ -65,11 +65,10 @@ async function main() {
       shell.openExternal = async (u) => void globalThis.__opened.push(u);
     });
     const webPage = () => app.windows().find((w) => w.url().startsWith(ORIGIN));
-    const railPage = () => app.windows().find((w) => /rail[/]index[.]html$/.test(w.url()));
     const sel = () => app.evaluate(() => globalThis.__tegami.selected());
     const select = (which) => app.evaluate((_, w) => globalThis.__tegami.select(w), which);
     await until(() => app.evaluate(() => !!globalThis.__tegami.gateways), 'the AI screen was not set up');
-    await until(() => webPage() && railPage(), 'the window did not open');
+    await until(() => webPage(), 'the window did not open');
     assert((await sel()) === 'chats', 'the window does not start on the chats');
     // The app starts hidden in the tray (--hidden); the tray item shows it with the AI screen.
     await app.evaluate(() => globalThis.__tegami.menu().items.find((i) => i.label === '友だちAI…').click());
@@ -125,9 +124,8 @@ async function main() {
       await shot('02_2人');
     });
 
-    await test('the rail shows no number on the AI icon (it would read as unread messages), and no warning mark', async () => {
-      assert((await railPage().locator('#count').count()) === 0, 'a number on the AI icon');
-      assert(!(await railPage().locator('#warn').isVisible()), 'a warning mark with nothing wrong');
+    await test('the web app is told no warning while nothing is wrong (and never a number: it would read as unread messages)', async () => {
+      assert((await webPage().evaluate(() => new Promise((r) => window.tegamiDesktop.aiWarning(r)))) === false, 'a warning with nothing wrong');
     });
 
     await test('each gateway runs as its own process, writes its log and listens at the relay', async () => {
@@ -414,33 +412,32 @@ async function main() {
     await test('the tray item "友だちAI…" brings the window with the AI screen; the trouble notification does the same', async () => {
       const clickTray = (label) => app.evaluate((_, l) => globalThis.__tegami.menu().items.find((i) => i.label === l).click(), label);
       await select('chats');
-      await until(async () => (await railPage().locator('[aria-pressed=true]').getAttribute('data-item')) === 'chats', 'the rail did not follow');
       await clickTray('友だちAI…');
       assert((await sel()) === 'ai', 'the tray item did not select the AI screen');
-      await until(async () => (await railPage().locator('[aria-pressed=true]').getAttribute('data-item')) === 'ai', 'the rail did not follow');
       assert(await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0].isVisible()), 'the window was not shown');
       await select('chats');
       await app.evaluate(() => globalThis.__tegami.trouble.at(-1).click());
       assert((await sel()) === 'ai', 'the trouble notification did not select the AI screen');
     });
 
-    await test('the AI side refuses the web view and the rail (only the AI screen may call)', async () => {
+    await test('the AI side refuses the web view (only the AI screen may call)', async () => {
       const r = await app.evaluate(async ({ ipcMain }) => {
         const v = globalThis.__tegami.views();
         const call = (sender, url) => Promise.resolve().then(() => ipcMain._invokeHandlers.get('ai:friends')({ sender, senderFrame: { url } }, {})).then((x) => (x.ok ? 'allowed' : 'error'), (e) => e.message);
-        return { web: await call(v.web.webContents, 'https://app.tegami.chat/'), webFile: await call(v.web.webContents, 'file:///x/ai/index.html'), rail: await call(v.rail.webContents, 'file:///x/rail/index.html'), ai: await call(v.ai.webContents, 'file:///x/ai/index.html'), aiWeb: await call(v.ai.webContents, 'https://app.tegami.chat/') };
+        return { web: await call(v.web.webContents, 'https://app.tegami.chat/'), webFile: await call(v.web.webContents, 'file:///x/ai/index.html'), ai: await call(v.ai.webContents, 'file:///x/ai/index.html'), aiWeb: await call(v.ai.webContents, 'https://app.tegami.chat/') };
       });
-      assert(r.web === 'refused' && r.webFile === 'refused' && r.rail === 'refused' && r.aiWeb === 'refused' && r.ai === 'allowed', JSON.stringify(r));
+      assert(r.web === 'refused' && r.webFile === 'refused' && r.aiWeb === 'refused' && r.ai === 'allowed', JSON.stringify(r));
     });
 
     await test('the log says the sign-in ran out: the row shows "ログインが切れた"', async () => {
       assert(!(await (await open('Ichi')).locator('.status.out').count()), 'signed out before the log says so');
       appendFileSync(join(AGENTS, 'ichi', 'watch.log'), '\nAPI Error: 401 OAuth session expired. Please run /login\n');
       await (await open('Ichi')).locator('.status.out').filter({ hasText: 'ログインが切れた' }).waitFor();
-      // The rail shows a warning mark (it looks again when the AI screen is brought forward).
+      // The web app is told about it (the shell looks again when the AI screen is brought forward).
+      await webPage().evaluate(() => void window.tegamiDesktop.aiWarning((v) => (window.__warn = v)));
       await select('chats');
       await select('ai');
-      await railPage().locator('#warn').waitFor({ state: 'visible', timeout: 5000 });
+      await until(async () => (await webPage().evaluate(() => window.__warn)) === true, 'the web app was not told about the trouble', 5000);
     });
 
     if (process.env.REAL) {

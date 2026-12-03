@@ -5,9 +5,16 @@
 // account was open, so the list can show who is who without opening each account.
 // Public keys and names are not secret; the keys themselves stay in each account's vault.
 //
-// Only one account is open at a time: the app connects to the relay with that account's
-// key, and switching remounts the whole app on the other account. Opening every account
-// at once would mean asking for every passkey each time the app opens.
+// In a browser only one account is open at a time: the app connects to the relay with that
+// account's key, and switching remounts the whole app on the other account. Opening every
+// account at once would mean asking for every passkey each time the app opens.
+//
+// The desktop app shows one view per account, all at once (desktop/main.js; the keys come from
+// one passkey prompt, lib/desktop-bundle.ts). Each view is one page of this same app on the same
+// storage; it names its account with ?view=<id> and never writes "current" for the others. The
+// views write the list at the same time, so a write merges with what is stored, and a view
+// follows the other views' changes through the "storage" event. Switching asks the shell to show
+// another view (window.tegamiDesktop.showAccount) instead of remounting.
 
 import { useEffect, useState, useSyncExternalStore } from 'react';
 
@@ -25,8 +32,26 @@ const INDEX = 'tegami.accounts';
 /** Names an account keeps (without the prefix). Used to tell an account with data from an empty one. */
 const KEY_NAMES = ['vault', 'device', 'account'];
 
+type Shell = {
+  desktop?: boolean;
+  showAccount?: (id: string) => Promise<void>;
+  reportAccounts?: (s: { current: string; ids: string[] }) => Promise<void>;
+  accountRemoved?: (id: string) => Promise<void>;
+};
+
+/** The desktop app's shell, when this page is one of its views. */
+function shell(): Shell | null {
+  const d = typeof window === 'undefined' ? undefined : (window as { tegamiDesktop?: Shell }).tegamiDesktop;
+  return d?.desktop ? d : null;
+}
+const desktopView = shell() !== null;
+let extraView = false; // this view was made by the shell for ?view=<id>
+
 let index: Index = read();
 openFromAddress();
+// A desktop view names its own account. Only this page's memory says so: the stored "current" is the account
+// the next launch shows, which the shell's switch writes (see switchAccount).
+if (desktopView) takeViewFromAddress();
 setStorageAccount(index.current);
 const listeners = new Set<() => void>();
 
@@ -36,11 +61,87 @@ function read(): Index {
   return { v: 1, current: FIRST_ACCOUNT, list: [{ id: FIRST_ACCOUNT }] };
 }
 
-function write(next: Index) {
-  index = next;
-  save(INDEX, next);
+function sameEntry(a: AccountEntry, b: AccountEntry) {
+  return a.id === b.id && a.pubkey === b.pubkey && a.name === b.name;
+}
+
+/** The list as another view last stored it, or null. */
+function readStored(): Index | null {
+  const i = load<Index | null>(INDEX, null);
+  return i && i.v === 1 && Array.isArray(i.list) && i.list.length ? i : null;
+}
+
+/**
+ * Puts what another view stored together with this view's change: an entry this change did not touch is taken
+ * as stored (it may be newer), one another view added is kept, one another view removed stays removed.
+ */
+function mergeStored(next: Index, prev: Index, stored: Index | null): AccountEntry[] {
+  if (!stored) return next.list;
+  const storedById = new Map(stored.list.map((a) => [a.id, a]));
+  const prevById = new Map(prev.list.map((a) => [a.id, a]));
+  const list: AccountEntry[] = [];
+  for (const a of next.list) {
+    const s = storedById.get(a.id);
+    const p = prevById.get(a.id);
+    if (!s && p && sameEntry(a, p)) continue; // removed by another view
+    list.push(s && p && sameEntry(a, p) ? s : a);
+  }
+  for (const s of stored.list) if (!next.list.some((a) => a.id === s.id) && !prevById.has(s.id)) list.push(s); // added by another view
+  return list;
+}
+
+function write(next: Index, persistCurrent?: string) {
+  if (desktopView) {
+    const stored = readStored();
+    const list = mergeStored(next, index, stored);
+    const keep = persistCurrent ?? stored?.current;
+    // What is stored as "current" stays what the shell last showed, never this view's own account.
+    const saved: Index = { ...next, list, current: keep && list.some((a) => a.id === keep) ? keep : (list[0]?.id ?? next.current) };
+    index = { ...next, list };
+    save(INDEX, saved);
+    reportToShell();
+  } else {
+    index = next;
+    save(INDEX, next);
+  }
   share();
   for (const fn of listeners) fn();
+}
+
+/** Tells the shell which account this view shows and which accounts have a key here (it makes a view for each). */
+function reportToShell() {
+  const d = shell();
+  if (!d?.reportAccounts) return;
+  void d.reportAccounts({ current: index.current, ids: index.list.filter((a) => hasKey(a.id) || a.pubkey).map((a) => a.id) });
+}
+
+/** A view of the desktop app: ?view=<id> is this view's account. The query is taken out of the address like the notification's. */
+function takeViewFromAddress() {
+  const id = typeof window !== 'undefined' && window.location ? new URLSearchParams(window.location.search).get('view') : null;
+  if (id !== null) {
+    extraView = true;
+    if (index.list.some((x) => x.id === id)) index = { ...index, current: id };
+    else if (/^[0-9a-z]{1,16}$/.test(id)) index = { ...index, current: id, list: [...index.list, { id }] }; // an account being added
+    const strip = () => {
+      if (new URLSearchParams(window.location.search).has('view')) {
+        window.history.replaceState(window.history.state, '', window.location.pathname + window.location.hash);
+      }
+    };
+    strip();
+    for (const ms of [0, 50, 200, 500, 1000, 2000]) setTimeout(strip, ms);
+  }
+  // Another view changed the list: follow it (the account this view shows stays).
+  window.addEventListener('storage', (e) => {
+    if (e.key !== INDEX) return;
+    const stored = readStored();
+    if (!stored) return;
+    const mine = index.current;
+    const list = stored.list.some((a) => a.id === mine) ? stored.list : [...stored.list, index.list.find((a) => a.id === mine) ?? { id: mine }];
+    index = { ...stored, current: mine, list, back: index.back };
+    share();
+    for (const fn of listeners) fn();
+    reportToShell();
+  });
 }
 
 /** Tells the service worker who is who, so a notification can carry the account's name. */
@@ -81,6 +182,8 @@ export function hasKey(id: string) {
 
 /** Drops added accounts that never got a key (the app closed while adding one). */
 function tidy() {
+  // A desktop view must not drop an account another view is adding (it has no key yet).
+  if (extraView) return;
   const keep = index.list.filter((a) => a.id === FIRST_ACCOUNT || a.id === index.current || hasKey(a.id));
   if (keep.length !== index.list.length) {
     for (const a of index.list) if (!keep.includes(a)) forgetStorage(a.id);
@@ -89,6 +192,7 @@ function tidy() {
 }
 tidy();
 share();
+reportToShell();
 
 function forgetStorage(id: string) {
   if (id === FIRST_ACCOUNT) return;
@@ -165,9 +269,18 @@ export async function removeAccountHere(id: string) {
   const rest = index.list.filter((a) => a.id !== id);
   if (id !== index.current) {
     write({ ...index, list: rest, back: index.back === id ? undefined : index.back });
+    void shell()?.accountRemoved?.(id); // the shell closes that account's view and forgets its key
     return;
   }
   const next = readyAccounts({ ...index, list: rest })[0]?.id;
+  if (desktopView && next) {
+    // The other accounts stay open in their views: show one of them, and the shell closes this one.
+    write({ ...index, list: rest, back: undefined }, next);
+    void shell()?.showAccount?.(next);
+    void shell()?.accountRemoved?.(id);
+    return;
+  }
+  if (desktopView) void shell()?.accountRemoved?.(id);
   // None left: a new empty account (a new id, so the app mounts again on empty storage).
   const target = next ?? Array.from(crypto.getRandomValues(new Uint8Array(4)), (b) => b.toString(16).padStart(2, '0')).join('');
   setStorageAccount(target);
@@ -178,6 +291,18 @@ export async function removeAccountHere(id: string) {
 export function switchAccount(id: string) {
   if (id === index.current || !index.list.some((a) => a.id === id)) return;
   const leaving = index.current;
+  const d = shell();
+  if (d?.showAccount) {
+    // The desktop app: every account stays open in its own view; the shell shows the other one.
+    write(index, id); // the next launch starts on it
+    void d.showAccount(id);
+    if (leaving !== FIRST_ACCOUNT && !hasKey(leaving)) {
+      forgetStorage(leaving);
+      write({ ...index, list: index.list.filter((a) => a.id !== leaving) });
+      void d.accountRemoved?.(leaving);
+    }
+    return;
+  }
   closeAtRest(); // the open account's key and memory go; its unwritten changes are written first
   setStorageAccount(id);
   write({ v: 1, current: id, list: index.list });
@@ -192,6 +317,13 @@ export function switchAccount(id: string) {
 export function addAccount() {
   const id = Array.from(crypto.getRandomValues(new Uint8Array(4)), (b) => b.toString(16).padStart(2, '0')).join('');
   const back = index.current;
+  const d = shell();
+  if (d?.showAccount) {
+    // The desktop app: a view of its own for the new account, which shows the first screen. The stored "current" stays.
+    write({ ...index, list: [...index.list, { id }], back });
+    void d.showAccount(id);
+    return id;
+  }
   closeAtRest();
   setStorageAccount(id);
   write({ v: 1, current: id, list: [...index.list, { id }], back });
