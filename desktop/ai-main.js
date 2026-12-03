@@ -58,10 +58,10 @@ function makeAiView({ WebContentsView, session }) {
 /**
  * deps: electron objects (app, dialog, ipcMain, shell), view (makeAiView), parent() the window that holds it, gateways (gateways.js),
  * agent() -> Promise of { friends, discover, qr } (the agent's modules, loaded when first needed),
- * openLink(link) opens a connecting link in Tegami's own window, account() the name of the account the window has open, oldTasks (old-tasks.js), logFor(id)
+ * openLink(link) opens a connecting link in Tegami's own window, account() -> { name, pubkey } of the account the window has open, oldTasks (old-tasks.js), logFor(id)
  * the log file of a friend, seen (the test hooks, or null).
  */
-function setupAi({ app, dialog, ipcMain, shell, view, parent, gateways, agent, oldTasks, logFor, openLink, account, seen }) {
+function setupAi({ app, dialog, ipcMain, nativeImage, shell, view, parent, gateways, agent, oldTasks, logFor, openLink, account, seen }) {
   let found = { at: 0, list: [] };
 
   async function discovered(max = 60_000) {
@@ -81,6 +81,15 @@ function setupAi({ app, dialog, ipcMain, shell, view, parent, gateways, agent, o
         return { ok: false, error: String(err.message ?? err).slice(0, 500) };
       }
     };
+  }
+
+  /** The middle square of a picture, 256 px on a side, as PNG bytes; null when it is not a picture. */
+  function squarePng(img) {
+    if (!img || img.isEmpty()) return null;
+    const { width, height } = img.getSize();
+    const side = Math.min(width, height);
+    const square = img.crop({ x: Math.floor((width - side) / 2), y: Math.floor((height - side) / 2), width: side, height: side });
+    return square.resize({ width: 256, height: 256, quality: 'best' }).toPNG();
   }
 
   const idOf = (arg) => {
@@ -152,16 +161,66 @@ function setupAi({ app, dialog, ipcMain, shell, view, parent, gateways, agent, o
     friends.setFriendSettings(id, { remember: arg.remember, keepDays: arg.keepDays, dailyReplies: arg.dailyReplies });
     // The gateway reads the settings once, when it starts: one that is meant to run starts again so they apply.
     // One the person stopped (or that runs elsewhere) stays as it is.
+    await restartIfRunning(id);
+    return { detail: friends.friendDetail(id) };
+  }));
+
+  // The account open in Tegami's window: its name ("テストAとつながっています", or before the button) and its key
+  // (the screen compares it with each AI's owner). Empty when there is none.
+  ipcMain.handle('ai:account', guard(async () => {
+    const a = (await account?.()) ?? {};
+    return { name: String(a.name ?? '').slice(0, 60), pubkey: String(a.pubkey ?? '') };
+  }));
+
+  /** Starts a gateway that is meant to run again, so it reads what changed (it sends the new profile card at start). */
+  async function restartIfRunning(id) {
     const state = gateways.statusOf(id);
     if (state === 'running' || state === 'waiting' || state === 'trouble') {
       await gateways.stop(id);
       gateways.start(id);
     }
-    return { detail: friends.friendDetail(id) };
+  }
+
+  ipcMain.handle('ai:rename', guard(async (arg) => {
+    const id = idOf(arg);
+    const name = (await agent()).friends.renameFriend(id, arg.name);
+    await restartIfRunning(id);
+    return { name };
   }));
 
-  // The name of the account open in Tegami's window ("as テストA" before the button). Empty when there is none.
-  ipcMain.handle('ai:account', guard(async () => ({ name: String((await account?.()) ?? '').slice(0, 60) })));
+  // The owner's picture of an AI friend, as a data: URL (the screen loads nothing but its own files and data: images).
+  ipcMain.handle('ai:picture', guard(async (arg) => {
+    const png = (await agent()).friends.friendPicture(idOf(arg));
+    return { src: png ? `data:image/png;base64,${png.toString('base64')}` : '' };
+  }));
+
+  // A picture chosen in the app's own dialog (the screen cannot read files), made square and small here.
+  ipcMain.handle('ai:picture-choose', guard(async (arg) => {
+    const id = idOf(arg);
+    const ja = JA(app);
+    let file = seen?.pictureFile;
+    if (!file) {
+      const r = await dialog.showOpenDialog(parent(), {
+        title: ja ? 'アイコンにする画像' : 'Picture for the icon',
+        properties: ['openFile'],
+        filters: [{ name: ja ? '画像' : 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'] }],
+      });
+      if (r.canceled || !r.filePaths.length) return { changed: false };
+      file = r.filePaths[0];
+    }
+    const png = squarePng(nativeImage.createFromPath(file));
+    if (!png) throw new Error(ja ? 'この画像は読めませんでした。' : 'This picture could not be read.');
+    (await agent()).friends.setFriendPicture(id, png);
+    await restartIfRunning(id);
+    return { changed: true };
+  }));
+
+  ipcMain.handle('ai:picture-reset', guard(async (arg) => {
+    const id = idOf(arg);
+    (await agent()).friends.setFriendPicture(id, null);
+    await restartIfRunning(id);
+    return {};
+  }));
 
   ipcMain.handle('ai:connect', guard(async (arg) => {
     const id = idOf(arg);

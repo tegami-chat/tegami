@@ -38,15 +38,18 @@ export const BACKENDS = {
     // and a small --max-turns. The words it reads come from other people's messages, so they must
     // not be able to make it read files or use the owner's mail. runWithTools: the owner opened them.
     preset: {
-      run: `claude -p --output-format text --tools "" --strict-mcp-config --disallowedTools "mcp__*" --max-turns ${MAX_TURNS} --no-session-persistence`,
-      runWithTools: `claude -p --output-format text --max-turns ${MAX_TURNS_WITH_TOOLS} --no-session-persistence`,
+      // JSON, not text: the answer names the model that wrote it (modelUsage), shown as the AI's model.
+      run: `claude -p --output-format json --tools "" --strict-mcp-config --disallowedTools "mcp__*" --max-turns ${MAX_TURNS} --no-session-persistence`,
+      runWithTools: `claude -p --output-format json --max-turns ${MAX_TURNS_WITH_TOOLS} --no-session-persistence`,
       input: 'stdin',
+      read: 'claude-json',
     },
   },
   codex: {
     kind: 'command',
     label: () => 'OpenAI Codex',
-    preset: { run: 'codex exec --skip-git-repo-check --ephemeral --ignore-user-config --ignore-rules -s read-only -', input: 'stdin' },
+    // Codex names its model in the header it writes to stderr ("model: gpt-...").
+    preset: { run: 'codex exec --skip-git-repo-check --ephemeral --ignore-user-config --ignore-rules -s read-only -', input: 'stdin', read: 'codex' },
   },
   command: { kind: 'command', label: () => '' },
   anthropic: { kind: 'anthropic', url: 'https://api.anthropic.com/v1', key: true, label: (m) => `Anthropic ${m}` },
@@ -231,7 +234,11 @@ export function makeResponder({ dir, config, system, draftSystem, checkSystem = 
       const line = tools && !draft && spec.runWithTools ? spec.runWithTools : spec.run;
       return converse({
         records, peer, prompt, draft, remember, keepDays,
-        ask: (turns) => runCommand(spec, line, instructions, turns, join(dir, 'command-work'), check ? { timeout: timeout ?? CHECK_PROCESS_TIMEOUT } : {}),
+        ask: async (turns) => {
+          const r = await runCommand(spec, line, instructions, turns, join(dir, 'command-work'), check ? { timeout: timeout ?? CHECK_PROCESS_TIMEOUT } : {});
+          if (!check && r.model) noteModel(dir, r.model);
+          return r.text;
+        },
       });
     };
   if (b.kind === 'command') throw new Error('The command backend needs a command line: tegami-agent backend command --run "<command>" (or --command "<command>" on watch).');
@@ -514,9 +521,36 @@ async function runCommand(spec, line, instructions, turns, cwd, opts = {}) {
     }
   } else r = await run(line, commandInput(instructions, turns), cwd, env, opts);
   if (r.code !== 0) throw new Error(r.err.trim().slice(-300) || `the command exited with code ${r.code}`);
-  const text = r.out.trim();
+  const { text, model } = readOutput(spec.read, r.out, r.err);
   if (!text) throw new Error(r.err.trim().slice(-300) || 'the command printed nothing');
-  return text;
+  return { text, model };
+}
+
+/**
+ * The reply and the model that wrote it, from what a program printed. read (the preset's):
+ *   'claude-json': Claude Code's --output-format json ({type:'result', result, modelUsage:{<model>:..}}).
+ *     Anything that is not that JSON (an older Claude Code, a stand-in) is taken as the reply itself.
+ *   'codex': the reply on stdout; the model from the header Codex writes to stderr ("model: gpt-...").
+ *   none: the reply on stdout, no model.
+ */
+export function readOutput(read, out, err = '') {
+  const raw = String(out ?? '').trim();
+  if (read === 'claude-json' && raw.startsWith('{')) {
+    let j;
+    try {
+      j = JSON.parse(raw);
+    } catch {
+      j = null;
+    }
+    if (j && j.type === 'result') {
+      const model = Object.keys(j.modelUsage ?? {})[0] ?? '';
+      const text = typeof j.result === 'string' ? j.result.trim() : '';
+      if (j.is_error || !text) throw new Error(text.slice(0, 300) || `Claude Code stopped (${String(j.subtype ?? 'error').slice(0, 40)})`);
+      return { text, model };
+    }
+  }
+  if (read === 'codex') return { text: raw, model: /^model: *(\S+)/m.exec(String(err ?? ''))?.[1] ?? '' };
+  return { text: raw, model: '' };
 }
 
 /**

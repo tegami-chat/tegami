@@ -337,10 +337,10 @@ async function startAi() {
     platform: seen ? 'win32' : process.platform,
   });
   aiApi = setupAi({
-    app, dialog, ipcMain, shell, view: aiView, parent: () => win, gateways, agent, oldTasks,
+    app, dialog, ipcMain, nativeImage, shell, view: aiView, parent: () => win, gateways, agent, oldTasks,
     logFor: (id) => path.join(agentsRoot(), id, 'watch.log'),
     openLink: openConnectLink,
-    account: openAccountName,
+    account: openAccount,
     seen,
   });
   if (seen) {
@@ -375,17 +375,18 @@ function watchTrouble(id, status) {
 }
 
 /**
- * The name of the account the Tegami window has open (its list of accounts is in the page's own storage, and
- * keeps the names also while the account is locked). Empty when nothing is known.
+ * The account the Tegami window has open: its name and its key (its list of accounts is in the page's own
+ * storage, and keeps both also while the account is locked). Empty strings when nothing is known.
  */
-async function openAccountName() {
-  if (!web || web.webContents.isDestroyed()) return '';
+async function openAccount() {
+  if (!web || web.webContents.isDestroyed()) return { name: '', pubkey: '' };
   try {
     const raw = await web.webContents.executeJavaScript("localStorage.getItem('tegami.accounts')");
     const index = JSON.parse(raw ?? 'null');
-    return String(index?.list?.find((a) => a.id === index.current)?.name ?? '');
+    const a = index?.list?.find((x) => x.id === index.current);
+    return { name: String(a?.name ?? ''), pubkey: /^[0-9a-f]{64}$/.test(String(a?.pubkey)) ? a.pubkey : '' };
   } catch {
-    return '';
+    return { name: '', pubkey: '' };
   }
 }
 

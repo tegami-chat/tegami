@@ -10,12 +10,10 @@
     b.setAttribute('aria-label', label[b.dataset.item]);
     b.addEventListener('click', () => api.select(b.dataset.item));
   }
-  const count = document.getElementById('count');
+  // No number on the AI icon: a number there reads as unread messages. Only trouble is marked.
   const warn = document.getElementById('warn');
-  api.onState(({ selected, running, trouble }) => {
+  api.onState(({ selected, trouble }) => {
     for (const b of document.querySelectorAll('[data-item]')) b.setAttribute('aria-pressed', String(b.dataset.item === selected));
-    count.hidden = !(running > 0);
-    count.textContent = String(running);
     warn.hidden = !trouble;
   });
 })();

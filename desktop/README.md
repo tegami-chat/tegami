@@ -43,6 +43,25 @@ A connecting link ("Tegamiでつなぐ") shows the chats.
 - Camera and microphone (calls) and notifications are allowed for app.tegami.chat only.
 - Links to other sites open in the default browser; the window only ever shows Tegami.
 
+## The icons of AI friends
+
+An AI friend shows a robot until its owner chooses a picture (the AI screen: プロフィール, アイコンを変更).
+The chosen picture is made a 256 px square PNG (`avatar.png` in its folder under `~/.tegami/agents/`)
+and goes to its contacts in its profile card with its name. No company logo ships with the app: as
+checked on 2026-12-03, each company asks for its permission before an app shows its logo.
+
+- Anthropic: https://www.anthropic.com/legal/trademark-guidelines ("only in materials we approve beforehand")
+- OpenAI: https://openai.com/brand/ ("Don't: Use the logo without permission"; ask partnercomms@openai.com)
+- Google: https://partnermarketinghub.withgoogle.com/brands/google/branding-guidelines/how-to-show-googles-brand/ (product icons need approval)
+- Meta (Llama): https://www.llama.com/llama4/license/ (only the words "Built with Llama")
+- Mistral AI: https://mistral.ai/brand (partners may use it, but "Do not use a frame": not in a round icon)
+- Microsoft: https://www.microsoft.com/en-us/legal/intellectualproperty/trademarks (logos and product icons need a license)
+- DeepSeek: https://cdn.deepseek.com/policies/en-US/deepseek-open-platform-terms-of-service.html (5.2: no logos without permission)
+- Qwen: no brand rules found; its Apache 2.0 license (section 6) grants no trademark use
+- Ollama: https://ollama.com/terms (no use of the branding without permission)
+- OpenRouter: https://openrouter.ai/brand offers its mark "ready to use" but does not say for what; left out
+  so that an AI on OpenRouter does not look like OpenRouter's own
+
 ## Run and test
 
 ```

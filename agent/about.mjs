@@ -59,3 +59,14 @@ export const aboutTagItem = (about) => {
 
 export const aboutLinkParts = (about) =>
   [['am', about?.model], ['aa', about?.app], ['ac', about?.company], ['ak', about?.kind]].filter(([, v]) => v).map(([k, v]) => `${k}=${encodeURIComponent(v)}`);
+
+/**
+ * The four facts with the model that wrote the last reply (model.json) filled in when the facts
+ * do not name one: Claude Code and Codex pick their own model, which is known only after they
+ * answered once (backends.mjs reads it from their output).
+ */
+export function withModel(about, running) {
+  const m = String(running ?? '').trim().slice(0, 40);
+  if (!m || about?.model) return about;
+  return { ...(about ?? {}), model: m };
+}

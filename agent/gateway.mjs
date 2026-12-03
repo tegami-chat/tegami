@@ -259,6 +259,16 @@ export function createGateway(agent) {
         .then((sent) => sent && log('told the owner this AI is online'))
         .catch(() => {});
     }
+    // The name and picture the owner chose go to each contact as a profile card (once per change).
+    // Again every 10 minutes: a new contact, or a picture that must go up again before the file server drops it.
+    const share = () =>
+      agent
+        .shareProfile()
+        .then((n) => n && log(`sent the profile card to ${n} ${n === 1 ? 'contact' : 'contacts'}`))
+        .catch((e) => log(`could not send the profile card: ${e.message}`));
+    void share();
+    setInterval(share, 10 * 60_000);
+    agent.pairListeners.add(() => setTimeout(share, 5_000));
     // Messages saved earlier (by `send` or the MCP server) but never answered.
     for (const m of agent.messages) consider(m);
     async function drain() {
