@@ -129,7 +129,7 @@ import {
   takeRestoredKeys,
 } from './recovery';
 import { backupIsMine, restoreWithPasskey, slotFor, wrapCode } from './passkey-login';
-import { type Ceremony, PasskeyUnsupportedError, createPasskey, evaluateBoth, forgetPasskey, passkeysAvailable, renamePasskey, seal, unlockVaultWithHandle, type Vault } from './vault';
+import { type Attachment, type Ceremony, PasskeyUnsupportedError, createPasskey, evaluateBoth, forgetPasskey, passkeysAvailable, renamePasskey, seal, unlockVaultWithHandle, type Vault } from './vault';
 import { canVerifyOwner, verifyOwner } from './export-auth';
 import { exportEncryptedKey as sealKey } from './key-export';
 import { TURNSTILE_SITEKEY, askRelay, forgetInviteCode, keptInviteCode, type Registration } from './register';
@@ -309,6 +309,8 @@ type TegamiState = {
   protectedByPasskey: boolean;
   /** Where the passkey is kept (Windows Hello, iCloud キーチェーン, 1Password and so on), when it said so as it was made. */
   passkeyStore?: string;
+  /** Where the passkey sat the last time it opened this account ('platform' this device, 'cross-platform' a phone or a security key), when known. */
+  passkeyAttachment?: Attachment;
   npub: string | null;
   contacts: Contact[];
   groups: Group[];
@@ -377,6 +379,8 @@ type TegamiState = {
   makeTransferLink: () => Promise<{ link: string; expiresAt: number }>;
   /** Asks for the passkey and opens the account. */
   unlock: () => Promise<void>;
+  /** Opens a locked account with the backup a recovery code opened, when its key is this account's, and makes a new passkey for it. Throws 'other-account' when it is not. */
+  unlockWithRecovery: (restored: Bundle, keys: RecoveryKeys) => Promise<void>;
   addContact: (pubkey: string, name: string, model?: string, profileName?: string, about?: AiAbout) => void;
   /** Sets what I call a friend (empty: their own name from their card shows again). */
   renameContact: (pubkey: string, name: string) => void;
@@ -1599,10 +1603,12 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
 
   const unlock = useCallback(async () => {
     if (!vault) return;
-    const { secret: sk, userId } = await unlockVaultWithHandle(vault);
-    // A vault from before user handles were kept learns its passkey's handle here (the encrypted parts stay as they are).
-    const current = userId && !vault.userId ? { ...vault, userId } : vault;
-    if (current !== vault) {
+    const { secret: sk, userId, attachment } = await unlockVaultWithHandle(vault);
+    // A vault from before user handles were kept learns its passkey's handle here, and where the passkey sits (an assertion
+    // carries no AAGUID, so this is all an older vault can learn). The encrypted parts stay as they are.
+    const current = { ...vault, ...(userId && !vault.userId ? { userId } : {}), ...(attachment && vault.attachment !== attachment ? { attachment } : {}) };
+    const changed = current.userId !== vault.userId || current.attachment !== vault.attachment;
+    if (changed) {
       save(k('vault'), current);
       setVault(current);
     }
@@ -1611,6 +1617,37 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     setSecret(sk);
     void renamePasskey(current.userId, myNameRef.current);
   }, [vault, loadPrivate]);
+
+  const unlockWithRecovery = useCallback(
+    async (restored: Bundle, keys: RecoveryKeys) => {
+      const cur = vaultRef.current;
+      if (!cur) throw new Error('not locked');
+      const sk = bundleSecret(restored);
+      const mine = accounts().list.find((a) => a.id === accounts().current)?.pubkey;
+      if (!mine || getPublicKey(sk) !== mine) throw new Error('other-account');
+      // A new passkey for this account (the old one stays where it is; the vault now points at the new one).
+      const c = await createPasskey(restored.myName || myNameRef.current);
+      const v = await seal(sk as Uint8Array<ArrayBuffer>, c.prf1, c.credentialId, c.userId, c.aaguid);
+      // What was kept on this device stays: it is read as an unlock reads it, and the backup is not adopted over it.
+      await loadPrivate(sk);
+      let wrap: { id: string; body: string } | undefined;
+      if (c.prf2) {
+        try {
+          const slot = await slotFor(c.prf2);
+          wrap = { id: slot.slotId, body: await wrapCode(keys.code ?? '', slot) };
+        } catch {
+          // Not a code: no wrapped copy.
+        }
+      }
+      await saveLocal(sk, { keys, stale: [], pending: true, ...(wrap ? { wrap } : {}) });
+      setRecoveryOn(true);
+      save(k('vault'), v);
+      setVault(v);
+      setSecret(sk);
+      void renamePasskey(v.userId, restored.myName || myNameRef.current);
+    },
+    [loadPrivate],
+  );
 
   // A ceremony that returns the passkey's user handle teaches an older vault its handle.
   const learnHandle = useCallback((c: Ceremony) => {
@@ -3760,6 +3797,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     me,
     protectedByPasskey: !!vault,
     passkeyStore: passkeyStoreName(vault?.aaguid),
+    passkeyAttachment: vault?.attachment,
     npub: me ? nip19.npubEncode(me) : null,
     contacts,
     strangerCards,
@@ -3781,6 +3819,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     startWithoutPasskey,
     makeTransferLink,
     unlock,
+    unlockWithRecovery,
     addContact,
     renameContact,
     removeContact,

@@ -243,6 +243,11 @@ const gotoOpen = async (page, path, expect) => {
   if ((await page.evaluate(() => document.body.innerText)).includes('ロックを解除')) await page.getByRole('button', { name: 'ロックを解除', exact: true }).click();
   await page.waitForFunction((e) => document.body.innerText.includes(e), expect, { timeout: 15000 });
 };
+/** Gives up adding an account: キャンセル on a phone; on a desktop the rail is the way back (its first account button, no キャンセル). */
+const giveUpAdding = (page) =>
+  NARROW
+    ? button(page, 'キャンセル').click()
+    : page.locator('[role="button"][aria-label]:not([aria-label="アカウントを追加"]):not([aria-label="アプリの設定"]):not([aria-label="このパソコンの友だちAI"])').first().click();
 /** A tab of the phone's bottom bar (トーク, AI, 設定). */
 const tabBtn = (page, name) => page.getByRole('tab', { name: new RegExp('^' + name) });
 /** The switch at the top left of the chat list (トーク, 友だち): in the トーク tab on a phone, in the list column on a desktop. */
@@ -819,8 +824,97 @@ async function main() {
       assert(!(await text(zero.page)).includes('パスキーの保存先'), 'a store is shown for an unknown one');
       await zero.page.goto(ORIGIN + '/');
       await button(zero.page, 'ロックを解除').waitFor();
-      assert(!(await text(zero.page)).includes('パスキーの保存先'), 'the lock screen names a store for an unknown one');
+      // Unlocking (gotoOpen above) read where the passkey sits (an assertion has no AAGUID): the vault keeps it, and the lock screen says it.
+      assert((await storage(zero.page))['tegami.vault'].includes('"attachment":"platform"'), 'the unlock did not keep the attachment');
+      assert(!(await text(zero.page)).includes('Windows Hello') && (await text(zero.page)).includes('パスキーの保存先：この端末'), 'the lock screen does not say this device');
+      // A vault that knows neither (made before this was kept) shows no line until it is unlocked once.
+      await zero.page.evaluate(() => localStorage.setItem('tegami.vault', JSON.stringify((({ attachment, ...v }) => v)(JSON.parse(localStorage.getItem('tegami.vault'))))));
+      await zero.page.reload();
+      await button(zero.page, 'ロックを解除').waitFor();
+      assert(!(await text(zero.page)).includes('パスキーの保存先'), 'the lock screen names a store it does not know');
+      await button(zero.page, 'ロックを解除').click();
+      await waitOpen(zero.page);
+      assert((await storage(zero.page))['tegami.vault'].includes('"attachment":"platform"'), 'the unlock did not learn the attachment');
+      await zero.page.reload();
+      await button(zero.page, 'ロックを解除').waitFor();
+      assert((await text(zero.page)).includes('パスキーの保存先：この端末'), `the lock screen does not say where the passkey sits: ${(await text(zero.page)).slice(0, 200)}`);
+      // In the Windows desktop app a platform passkey is Windows Hello.
+      await zero.context.addInitScript(() => {
+        window.tegamiDesktop = { desktop: true, reportLocked: () => {} };
+        Object.defineProperty(navigator, 'platform', { get: () => 'Win32' });
+      });
+      await zero.page.reload();
+      await button(zero.page, 'ロックを解除').waitFor();
+      assert((await text(zero.page)).includes('パスキーの保存先：Windows Hello'), 'the Windows desktop app does not say Windows Hello');
       await zero.context.close();
+    });
+
+    if (!NARROW) await test('Lock screen: パスキーを使えない時は復旧コードで戻す opens the account only with its own recovery code (another account code is refused), and makes a new passkey', async () => {
+      await fetch(`http://localhost:${RELAY_PORT}/_backups`, { method: 'DELETE' });
+      const u = await newUser(browser);
+      const p = u.page;
+      const waitBackups = async (n) => {
+        for (let i = 0; i < 150; i++) {
+          if ((await (await fetch(`http://localhost:${RELAY_PORT}/_backups`)).json()).length >= n) return;
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        throw new Error(`fewer than ${n} backups on the relay`);
+      };
+      // The vault of the open account: the first account keeps tegami.vault, later ones tegami@<id>.vault.
+      const openVault = () =>
+        p.evaluate(() => {
+          const i = JSON.parse(localStorage.getItem('tegami.accounts') || '{}');
+          const raw = localStorage.getItem(i.current === 'main' ? 'tegami.vault' : `tegami@${i.current}.vault`);
+          return raw ? JSON.parse(raw) : null;
+        });
+      const codeOfNew = async () => {
+        await waitText(p, 'パスワード管理アプリか紙に保管してください');
+        const code = (await p.getByTestId('recovery-code').innerText()).trim();
+        await button(p, '保管しました').click();
+        await waitOpen(p);
+        return code;
+      };
+      await button(p, 'アカウントを作成').click();
+      const codeA = await codeOfNew();
+      await gotoOpen(p, '/add', 'マイQRコード');
+      await p.getByPlaceholder('自分の名前').fill('テストA');
+      await waitBackups(1);
+      await waitAccount(p, 'テストA');
+      // A second account (the one that will be locked).
+      await button(p, 'アカウントを追加').first().click();
+      await button(p, 'アカウントを作成').click();
+      const codeB = await codeOfNew();
+      await gotoOpen(p, '/add', 'マイQRコード');
+      await p.getByPlaceholder('自分の名前').fill('テストB');
+      await waitAccount(p, 'テストB');
+      await waitBackups(2);
+      const vaultBefore = await openVault();
+      await p.goto(ORIGIN + '/');
+      await button(p, 'ロックを解除').waitFor();
+      await button(p, 'パスキーを使えない時は復旧コードで戻す').click();
+      const field = p.getByPlaceholder('復旧コード');
+      // The other account's code opens that account's backup, which is not this account: refused, still locked.
+      await field.fill(codeA);
+      await button(p, '復旧する').click();
+      await waitText(p, 'この復旧コードは、このアカウントのものではありません。');
+      assert((await text(p)).includes('ロックを解除'), 'the account opened with another account code');
+      if (process.env.RAIL_SHOTS) await p.screenshot({ path: join(process.env.RAIL_SHOTS, '15-ロックの画面_復旧コード.png') });
+      // A wrong code is told apart.
+      await field.fill('AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA');
+      await button(p, '復旧する').click();
+      await waitText(p, 'コードが正しくありません');
+      // Its own code opens it, with a new passkey (the vault points at another credential).
+      await field.fill(codeB);
+      await button(p, '復旧する').click();
+      await waitOpen(p);
+      await waitAccount(p, 'テストB');
+      const vaultAfter = await openVault();
+      assert(vaultBefore && vaultAfter && vaultAfter.credentialId !== vaultBefore.credentialId, 'no new passkey was made for the account');
+      // The next lock screen opens with the new passkey.
+      await p.goto(ORIGIN + '/');
+      await button(p, 'ロックを解除').click();
+      await waitOpen(p);
+      await u.context.close();
     });
 
     await test('Passkey name: a date-time name at create, the user handle kept in the vault, renamed through the Signal API when my name is set', async () => {
@@ -2954,7 +3048,8 @@ async function main() {
       await openSettings(u.page, 'アカウント');
       await waitText(u.page, '使用中');
       await button(u.page, 'アカウントを追加').last().click();
-      await button(u.page, 'キャンセル').waitFor();
+      if (NARROW) await button(u.page, 'キャンセル').waitFor();
+      else assert((await button(u.page, 'キャンセル').count()) === 0, 'キャンセル shows beside the rail');
       await button(u.page, 'アカウントを作成').click();
       await button(u.page, 'パスキーを使わずに始める').click();
       await waitOpen(u.page);
@@ -3017,7 +3112,7 @@ async function main() {
 
       await openSettings(u.page, 'アカウント');
       await button(u.page, 'アカウントを追加').last().click();
-      await button(u.page, 'キャンセル').click();
+      await giveUpAdding(u.page);
       await waitOpen(u.page);
       await waitText(u.page, '知らない人から');
       const left = await storage(u.page);
@@ -5520,6 +5615,8 @@ async function main() {
       const { context, page } = await newUser(browser);
       await waitText(page, 'あなたのもの。');
       await waitText(page, '持ち込み自由。');
+      // Nothing below the buttons but the passkey stores: no cards, no feature list, no links band.
+      assert(!(await text(page)).includes('いつもの機能はぜんぶあります'), 'the first screen shows the information sections');
       // The color of the first heading: dark text on light, light text on dark.
       const ink = () => page.getByRole('heading').first().evaluate((e) => getComputedStyle(e).color);
       await button(page, 'ダーク').click();
@@ -5681,12 +5778,15 @@ async function main() {
       await button(p, 'アカウントを追加').click();
       await button(p, 'アカウントを作成').waitFor();
       await button(p, 'パスキーでログイン').waitFor();
-      await button(p, 'キャンセル').waitFor();
+      // The rail is the way back: no キャンセル beside it, and no information sections below.
+      assert((await button(p, 'キャンセル').count()) === 0, 'キャンセル shows beside the rail');
+      assert(!(await text(p)).includes('いつもの機能はぜんぶあります'), 'the first screen shows the information sections');
       for (const name of ['テストA', 'テストB', 'アプリの設定']) assert(await button(p, name).first().isVisible(), `no ${name} on the rail while adding`);
       assert((await p.locator('[aria-current="true"]').count()) === 0, 'an account is marked while another is being added');
       assert((await button(p, 'テストB').getAttribute('title')) === 'テストB', 'the rail button has no tooltip');
       await railShot(p, '06-アカウントを追加.png');
-      await button(p, 'キャンセル').click();
+      if (process.env.RAIL_SHOTS) await p.screenshot({ path: join(process.env.RAIL_SHOTS, '14-最初の画面.png') });
+      await button(p, 'テストA').click();
       await waitAccount(p, 'テストA');
       await button(p, 'アカウントを追加').click();
       await button(p, 'テストB').click();

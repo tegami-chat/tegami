@@ -260,6 +260,9 @@ function applyVisibility() {
   const ai = selected === 'ai';
   const beside = ai && railVisible();
   for (const v of allViews) v.setVisible(v === current && (!ai || beside));
+  // Views stack in the order they were added, and account views are added after the AI screen: beside the rail the account view
+  // fills the window and would cover the AI screen. Adding a child again moves it to the top.
+  if (ai && win.contentView.children.at(-1) !== aiView) win.contentView.addChildView(aiView);
   aiView.setVisible(ai);
   const told = `${ai}:${beside}`;
   if (told === railTold) return;

@@ -180,7 +180,7 @@ async function main() {
     await test('the window is marked as the desktop app, so the web app shows its AI screens (the public browser version hides them)', async () => {
       assert((await page.evaluate(() => window.tegamiDesktop?.desktop)) === true, 'preload did not mark the page');
       // The test build is made without AI_FEATURES, as the public one is: only the mark shows AI.
-      assert((await page.evaluate(() => document.body.innerText)).includes('AIを自由に使う'), 'the first screen does not offer AI');
+      assert((await page.evaluate(() => document.body.innerText)).includes('持ち込み自由。'), 'the first screen does not offer AI');
     });
 
     await test('passkeys: WebAuthn, a platform authenticator and the PRF extension are offered', async () => {
@@ -248,6 +248,59 @@ async function main() {
       assert(page.url().startsWith(ORIGIN), `window left Tegami: ${page.url()}`);
       assert(app.windows().length === windowsAtStart, 'a second window opened');
     });
+
+    // The rail's own button for the friend AIs, pressed for real in an unlocked and a locked account: the AI screen must show
+    // right of the rail, with bounds and on top (account views are added after the AI screen and fill the window, so the AI
+    // screen has to be raised above them), and again after another account's button closed it.
+    for (const kind of ['unlocked', 'locked']) {
+      await test(`the rail's friend AI button opens the AI screen in a ${kind} account, again after an account button closed it`, async () => {
+        const win = (w, h) => app.evaluate(({ BaseWindow }, [a, b]) => BaseWindow.getAllWindows()[0].setContentSize(a, b), [w, h]);
+        await win(1200, 700);
+        await page.evaluate((kind) => {
+          localStorage.clear();
+          if (kind === 'unlocked') localStorage.setItem('tegami.account', JSON.stringify({ secretHex: '11'.repeat(32) }));
+          // A passkey vault nobody can open: the account shows its lock screen.
+          else localStorage.setItem('tegami.vault', JSON.stringify({ v: 1, credentialId: 'AAAA', iv: 'AAAAAAAAAAAAAAAA', ciphertext: 'AAAAAAAAAAAAAAAAAAAAAAAA' }));
+        }, kind);
+        await page.reload();
+        const robot = page.getByRole('button', { name: 'このパソコンの友だちAI', exact: true });
+        await robot.waitFor({ timeout: 20000 });
+        // A new account is asked for a name first.
+        if (kind === 'unlocked') {
+          await page.getByPlaceholder('名前', { exact: true }).fill('テスト');
+          await page.getByRole('button', { name: '次へ', exact: true }).click();
+          await page.getByRole('heading', { name: 'プロフィールを設定' }).waitFor({ state: 'detached', timeout: 10000 });
+        }
+        // A second account has its own view, made after the AI screen: it stacks above the AI screen unless that is raised.
+        await page.evaluate(() => window.tegamiDesktop.reportAccounts({ current: 'main', ids: ['main', 'b2c3d4e5'] }));
+        await until(async () => (await app.evaluate(() => Object.keys(globalThis.__tegami.accountViews()).length)) === 2, 'the second view was not made');
+        const state = () => app.evaluate(({ BaseWindow }) => {
+          const t = globalThis.__tegami;
+          const ai = t.views().ai;
+          const top = BaseWindow.getAllWindows()[0].contentView.children.at(-1) === ai;
+          return { shown: ai.getVisible(), bounds: ai.getBounds(), onTop: top };
+        });
+        const open = async (round) => {
+          await robot.click();
+          await until(async () => (await state()).shown, `round ${round}: the button did not show the AI screen`);
+          const st = await state();
+          assert(st.onTop, `round ${round}: the AI screen is under an account view`);
+          assert(st.bounds.x === 72 && st.bounds.width === 1200 - 72 && st.bounds.height === 700, `round ${round}: bounds ${JSON.stringify(st.bounds)}`);
+        };
+        await open(1);
+        // Another account's button (the open one here) closes it and shows the account.
+        await page.locator('[aria-current="true"], [role="button"][aria-label]:not([aria-label="このパソコンの友だちAI"]):not([aria-label="アカウントを追加"]):not([aria-label="アプリの設定"])').first().click();
+        await until(async () => !(await state()).shown, 'an account button did not close the AI screen');
+        await open(2);
+        await page.evaluate(() => window.tegamiDesktop.showAccount('main'));
+        await until(async () => !(await state()).shown, 'showAccount did not close the AI screen');
+        await page.evaluate(() => window.tegamiDesktop.accountRemoved('b2c3d4e5'));
+        await until(async () => (await app.evaluate(() => Object.keys(globalThis.__tegami.accountViews()).length)) === 1, 'the second view was not closed');
+      });
+    }
+    await page.evaluate(() => localStorage.clear());
+    await page.reload();
+    await page.getByText('アカウントを作成', { exact: true }).waitFor({ timeout: 20000 });
 
     await test('closing the window keeps Tegami running in the tray', async () => {
       await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0].close());

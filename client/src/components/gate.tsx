@@ -3,7 +3,6 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { Image, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 
 import { AccountList, accountName, goToAccount } from '@/components/account-list';
-import { GateInfo } from '@/components/gate-info';
 import { ThemeSwitch } from '@/components/theme-switch';
 import { Palette, usePalette } from '@/constants/theme';
 import { aiFeaturesShown } from '@/lib/features';
@@ -28,7 +27,7 @@ type Moving = { state: 'fetching' } | { state: 'ready'; bundle: Bundle } | { sta
 export function Gate({ locked }: { locked: boolean }) {
   const c = usePalette();
   const s = styles(c);
-  const { start, startWithoutPasskey, unlock, protectedByPasskey, passkeyStore } = useTegami();
+  const { start, startWithoutPasskey, unlock, unlockWithRecovery, protectedByPasskey, passkeyStore, passkeyAttachment } = useTegami();
   const wide = useWide();
   const [key, setKey] = useState(() => (locked ? null : takeLinkKey()));
   // A move to a new key (lib/move.ts) arrives here like an account received from another device.
@@ -55,13 +54,24 @@ export function Gate({ locked }: { locked: boolean }) {
     setMoving({ state: 'fetching' });
   }
   // Restoring with a recovery code after losing every device.
-  const [restoring, setRestoring] = useState<null | 'input' | 'checking' | 'failed'>(null);
+  const [restoring, setRestoring] = useState<null | 'input' | 'checking' | 'failed' | 'other' | 'passkey'>(null);
   const [code, setCode] = useState('');
 
   async function restore() {
     setRestoring('checking');
     try {
       const { bundle, keys } = await restoreFromCode(code);
+      if (locked) {
+        // The lock screen of an account: only a code for this very account opens it.
+        try {
+          await unlockWithRecovery(bundle, keys);
+          setCode('');
+          setRestoring(null);
+        } catch (e) {
+          setRestoring((e as Error)?.message === 'other-account' ? 'other' : 'passkey');
+        }
+        return;
+      }
       setRestoredKeys(keys);
       setCode('');
       setRestoring(null);
@@ -73,8 +83,8 @@ export function Gate({ locked }: { locked: boolean }) {
   const moved = moving?.state === 'ready' ? moving.bundle : undefined;
   // The account received is one this device already has: switch to it instead.
   const twin = moved ? accountWithKey(getPublicKey(bundleSecret(moved))) : undefined;
-  // Adding another account: the person can go back to the one they were using.
-  const canCancel = !locked && adding();
+  // Adding another account: the person can go back to the one they were using. Where the rail shows, the rail is the way back.
+  const canCancel = !locked && adding() && !wide;
   const [switching, setSwitching] = useState(false);
   const [busy, setBusy] = useState(false);
   const [unsupported, setUnsupported] = useState(false);
@@ -148,9 +158,6 @@ export function Gate({ locked }: { locked: boolean }) {
     }
   }
 
-  // The first screen: the information sections go below the buttons. The unlock screen has none (2026-12-04, the owner's decision).
-  const showInfo = !moved && !twin && !locked;
-
   if (moving && moving.state !== 'ready') {
     return (
       <Frame>
@@ -182,7 +189,7 @@ export function Gate({ locked }: { locked: boolean }) {
   }
 
   return (
-    <Frame long={showInfo}>
+    <Frame>
       <Icon />
       {moved ? (
         <Text style={s.promise}>
@@ -236,7 +243,36 @@ export function Gate({ locked }: { locked: boolean }) {
           <Pressable style={({ pressed }) => [s.primary, busy && s.busy, pressed && s.pressed]} onPress={go} disabled={busy} role="button">
             <Text style={s.primaryText}>{locked ? 'ロックを解除' : moved ? (Platform.OS === 'web' ? 'この端末で使う' : '同意してこの端末で使う') : Platform.OS === 'web' ? 'アカウントを作成' : '同意してはじめる'}</Text>
           </Pressable>
-          {locked && protectedByPasskey && passkeyStore ? <Text style={s.small}>{`パスキーの保存先：${passkeyStore}`}</Text> : null}
+          {locked && protectedByPasskey && storeLine(passkeyStore, passkeyAttachment) ? <Text style={s.small}>{`パスキーの保存先：${storeLine(passkeyStore, passkeyAttachment)}`}</Text> : null}
+          {locked &&
+            (restoring ? (
+              <View style={s.paste}>
+                <TextInput
+                  style={s.pasteInput}
+                  value={code}
+                  onChangeText={(t) => {
+                    setCode(t);
+                    if (restoring !== 'checking') setRestoring('input');
+                  }}
+                  placeholder="復旧コード"
+                  placeholderTextColor={c.muted}
+                  autoCapitalize="characters"
+                  autoCorrect={false}
+                  autoComplete="off"
+                  autoFocus
+                />
+                <Pressable style={s.secondary} onPress={restore} disabled={!code.trim() || restoring === 'checking'} role="button">
+                  <Text style={s.secondaryText}>{restoring === 'checking' ? '確認中' : '復旧する'}</Text>
+                </Pressable>
+                {restoring === 'failed' && <Text style={s.notice}>コードが正しくありません。もう一度確認してください。</Text>}
+                {restoring === 'other' && <Text style={s.notice}>この復旧コードは、このアカウントのものではありません。</Text>}
+                {restoring === 'passkey' && <Text style={s.notice}>{'パスキーを作れませんでした。\nもう一度押してください。'}</Text>}
+              </View>
+            ) : (
+              <Pressable style={s.quiet} onPress={() => setRestoring('input')} role="button">
+                <Text style={s.quietText}>パスキーを使えない時は復旧コードで戻す</Text>
+              </Pressable>
+            ))}
           {!locked && !moved && Platform.OS === 'web' && passkeysAvailable() && (
             <Pressable style={({ pressed }) => [s.outlined, busy && s.busy, pressed && s.pressed]} onPress={login} disabled={busy} role="button">
               <Text style={s.outlinedText}>パスキーでログイン</Text>
@@ -320,13 +356,12 @@ export function Gate({ locked }: { locked: boolean }) {
         </Pressable>
       )}
       {!locked && !twin && passkeysAvailable() && <PasskeyStores />}
-      {showInfo && <GateInfo returning={false} />}
     </Frame>
   );
 }
 
 /** The page around every gate screen: Tegami and the light and dark switch on top, as on tegami.chat. */
-function Frame({ children, long }: { children: ReactNode; long?: boolean }) {
+function Frame({ children }: { children: ReactNode }) {
   const c = usePalette();
   const s = styles(c);
   const insets = useInsets();
@@ -339,7 +374,7 @@ function Frame({ children, long }: { children: ReactNode; long?: boolean }) {
         </View>
         <ThemeSwitch />
       </View>
-      <ScrollView contentContainerStyle={[s.start, long && s.startLong]}>{children}</ScrollView>
+      <ScrollView contentContainerStyle={s.start}>{children}</ScrollView>
     </View>
   );
 }
@@ -381,6 +416,18 @@ function Consent() {
       に同意して始めます。
     </Text>
   );
+}
+
+/**
+ * Where the passkey is kept, as one line: the store its AAGUID names, else what the passkey said it is when it opened the account
+ * (this device, or a phone or a security key; Windows Hello in the Windows desktop app). Nothing when neither is known.
+ */
+function storeLine(store: string | undefined, attachment: 'platform' | 'cross-platform' | undefined): string | undefined {
+  if (store) return store;
+  if (attachment === 'cross-platform') return 'スマホかセキュリティキー';
+  if (attachment !== 'platform') return undefined;
+  const windows = typeof window !== 'undefined' && !!(window as { tegamiDesktop?: unknown }).tegamiDesktop && /Windows/i.test(`${navigator.platform} ${navigator.userAgent}`);
+  return windows ? 'Windows Hello' : 'この端末';
 }
 
 /** The first lines of tegami.chat: what Tegami is, and the two promises. */
@@ -444,8 +491,6 @@ const styles = (c: Palette) =>
     logoIcon: { width: 28, height: 28, borderRadius: 7 },
     logoText: { fontSize: 17, fontWeight: '700', color: c.text },
     start: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', gap: 8, paddingHorizontal: 16, paddingVertical: 32 },
-    // A long page starts at the top; centering would cut off its top when it overflows.
-    startLong: { justifyContent: 'flex-start' },
     icon: { width: 72, height: 72, borderRadius: 18, marginBottom: 24, borderWidth: StyleSheet.hairlineWidth, borderColor: c.line },
     hero: { alignItems: 'center', marginBottom: 32 },
     beta: { fontSize: 12, color: c.accent, backgroundColor: c.selected, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 2, overflow: 'hidden' },

@@ -18,7 +18,10 @@ export type Vault = {
   ciphertext: string; // base64url
   userId?: string; // the passkey's user handle, base64url (used to rename the passkey; absent on older vaults)
   aaguid?: string; // where the passkey is kept, as the UUID it reported when made, or 'unknown' (lib/passkey-stores.ts; absent on older vaults)
+  attachment?: Attachment; // where the passkey sat when last used (read from an unlock: an assertion carries no AAGUID); absent until the first unlock after this was added
 };
+
+export type Attachment = 'platform' | 'cross-platform';
 
 export class PasskeyUnsupportedError extends Error {}
 
@@ -86,7 +89,7 @@ function userHandleOf(cred: PublicKeyCredential): string | undefined {
   return h && h.byteLength ? toB64u(h) : undefined;
 }
 
-async function evaluate(credentialId: string): Promise<{ prf: ArrayBuffer; userId?: string }> {
+async function evaluate(credentialId: string): Promise<{ prf: ArrayBuffer; userId?: string; attachment?: Attachment }> {
   const cred = (await navigator.credentials.get({
     publicKey: {
       challenge: random(32),
@@ -98,7 +101,8 @@ async function evaluate(credentialId: string): Promise<{ prf: ArrayBuffer; userI
   const out = cred && prfOf(cred)?.results?.first;
   if (!out) throw new PasskeyUnsupportedError('PRF result missing');
   const userId = userHandleOf(cred);
-  return { prf: out, ...(userId ? { userId } : {}) };
+  const at = cred.authenticatorAttachment;
+  return { prf: out, ...(userId ? { userId } : {}), ...(at === 'platform' || at === 'cross-platform' ? { attachment: at } : {}) };
 }
 
 export function passkeysAvailable() {
@@ -190,9 +194,9 @@ export async function unlockVault(vault: Vault): Promise<Uint8Array> {
 }
 
 /** Like unlockVault, and also returns the passkey's user handle (base64url) when the passkey gives it. */
-export async function unlockVaultWithHandle(vault: Vault): Promise<{ secret: Uint8Array; userId?: string }> {
+export async function unlockVaultWithHandle(vault: Vault): Promise<{ secret: Uint8Array; userId?: string; attachment?: Attachment }> {
   const r = await evaluate(vault.credentialId);
-  return { secret: await open(vault, r.prf), ...(r.userId ? { userId: r.userId } : {}) };
+  return { secret: await open(vault, r.prf), ...(r.userId ? { userId: r.userId } : {}), ...(r.attachment ? { attachment: r.attachment } : {}) };
 }
 
 /**
