@@ -9,11 +9,14 @@ import { Avatar } from '@/components/avatar';
 import { ChatList } from '@/components/chat-list';
 import { Palette, usePalette } from '@/constants/theme';
 import { accounts, cancelAdd, readyAccounts, removeAccountHere, useAccounts, useNewMarks, type AccountEntry } from '@/lib/accounts';
-import { desktopBridge, useDesktopAiWarning, useDesktopLocked, useDesktopUnread } from '@/lib/desktop-bridge';
+import { desktopBridge, useDesktopAiShown, useDesktopAiWarning, useDesktopLocked, useDesktopUnread } from '@/lib/desktop-bridge';
 import { setListTab, type PressState } from '@/lib/layout';
 import { takeRestoredKeys } from '@/lib/recovery';
 import { useTegami } from '@/lib/tegami';
 import { SettingsPage } from '@/components/settings-ui';
+
+/** Width of the rail. The desktop app places the friend AI screen right of it (desktop/main.js RAIL_WIDTH: keep both the same). */
+export const RAIL_WIDTH = 72;
 
 /** Width of the chat list column (Telegram 260 to 540, Signal 280 to 380). */
 const LIST_WIDTH = 340;
@@ -89,6 +92,7 @@ function Rail({ adding: addingMode, locked }: { adding?: 'starting' | 'registeri
   const desktopUnread = useDesktopUnread();
   const desktopLocked = useDesktopLocked();
   const aiTrouble = useDesktopAiWarning();
+  const aiShown = useDesktopAiShown();
   const openAi = desktopBridge()?.openAi;
   const unreadAll = Object.values(unread).reduce((n, x) => n + x, 0);
   const inAppSettings = locked ? locked.view === 'settings' : path.startsWith('/app-settings');
@@ -114,6 +118,12 @@ function Rail({ adding: addingMode, locked }: { adding?: 'starting' | 'registeri
         if (typeof show === 'function') show(a.id);
         else goToAccount(a.id);
       }
+      return;
+    }
+    if (aiShown) {
+      // The friend AI screen shows beside the rail: any account's button closes it and shows that account.
+      const show = desktopBridge()?.showAccount;
+      if (typeof show === 'function') show(a.id);
       return;
     }
     if (a.id === index.current && locked) {
@@ -164,7 +174,7 @@ function Rail({ adding: addingMode, locked }: { adding?: 'starting' | 'registeri
       })}
       <RailButton icon="add" label="アカウントを追加" on={addingNow} onPress={addingNow ? () => {} : startAddingAccount} />
       <View style={s.grow} />
-      {typeof openAi === 'function' && <RailButton icon="smart-toy" label="このパソコンの友だちAI" on={false} warning={aiTrouble} onPress={() => openAi('home')} />}
+      {typeof openAi === 'function' && <RailButton icon="smart-toy" label="このパソコンの友だちAI" on={aiShown} warning={aiTrouble} onPress={aiShown ? () => {} : () => openAi('home')} />}
       <RailButton icon="settings" label="アプリの設定" on={inAppSettings} onPress={locked ? () => locked.show('settings') : () => router.push('/app-settings' as Href)} />
     </View>
   );
@@ -209,7 +219,7 @@ const styles = (c: Palette) =>
   StyleSheet.create({
     row: { flex: 1, flexDirection: 'row', backgroundColor: c.background },
     rail: {
-      width: 72,
+      width: RAIL_WIDTH,
       alignItems: 'center',
       paddingVertical: 12,
       gap: 4,

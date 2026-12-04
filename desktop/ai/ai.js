@@ -194,6 +194,8 @@
   $('addBtn').replaceChildren(plus(), text(S.add));
   $('backBtn').textContent = S.back;
   $('backBtn').addEventListener('click', () => api.back());
+  // With the account rail beside this screen, the rail is the way back.
+  api.onRail?.((beside) => { $('backBtn').hidden = beside; });
 
   // ---------- the AI friends made ----------
 

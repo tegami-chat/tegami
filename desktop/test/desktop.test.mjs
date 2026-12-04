@@ -116,13 +116,36 @@ async function main() {
       assert((await visible()).web && !(await visible()).ai, 'web view not the only one shown');
       await page.evaluate(() => (window.__keep = 'web'));
       await ai.evaluate(() => (window.__keep = 'ai'));
+      const win = (w, h) => app.evaluate(({ BaseWindow }, [a, b]) => BaseWindow.getAllWindows()[0].setContentSize(a, b), [w, h]);
+      const aiBounds = () => app.evaluate(() => globalThis.__tegami.views().ai.getBounds());
+      // A wide window: the account view stays under the AI screen, which starts right of the rail (72 CSS px at zoom 1).
+      await win(1200, 700);
       await page.evaluate(() => window.tegamiDesktop.openAi('home'));
       await until(async () => (await visible()).ai, 'openAi did not show the AI screen');
-      assert(!(await visible()).web, 'both shown');
+      assert((await visible()).web, 'the account view went away under the AI screen on a wide window');
+      assert(await app.evaluate(() => globalThis.__tegami.railVisible()), 'the rail is not counted visible at 1200');
+      await until(async () => (await aiBounds()).x === 72, 'the AI screen does not start at the rail width');
+      const b = await aiBounds();
+      assert(b.width === 1200 - 72 && b.y === 0 && b.height === 700, JSON.stringify(b));
+      await until(async () => (await ai.locator('#backBtn').isHidden()), 'the back button shows beside the rail');
+      await page.evaluate(() => (window.__shown = undefined));
+      await page.evaluate(() => void window.tegamiDesktop.aiShown((v) => (window.__shown = v)));
+      await until(async () => (await page.evaluate(() => window.__shown)) === true, 'the rail was not told the AI screen shows');
+      // The rail's account button (showAccount) hides the AI screen.
+      await page.evaluate(() => window.tegamiDesktop.showAccount('main'));
+      await until(async () => !(await visible()).ai && (await visible()).web, 'showAccount did not hide the AI screen');
+      await until(async () => (await page.evaluate(() => window.__shown)) === false, 'the rail was not told the AI screen closed');
+      // A narrow window: the AI screen covers everything and has its own way back.
+      await win(600, 700);
+      await page.evaluate(() => window.tegamiDesktop.openAi('home'));
+      await until(async () => (await visible()).ai, 'openAi did not show the AI screen');
+      assert(!(await visible()).web, 'both shown on a narrow window');
+      assert((await aiBounds()).x === 0, 'the AI screen does not cover a narrow window');
       assert((await ai.locator('#backBtn').innerText()) === 'トークに戻る', 'no back button');
       await ai.locator('#backBtn').click();
       await until(async () => (await visible()).web && !(await visible()).ai, 'the back button did not return to the chats');
       assert((await page.evaluate(() => window.__keep)) === 'web' && (await ai.evaluate(() => window.__keep)) === 'ai', 'a view was reloaded');
+      await win(1200, 800);
       await shot('01b_AI画面から戻る');
     });
 

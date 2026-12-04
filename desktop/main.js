@@ -177,6 +177,7 @@ function start() {
     seen.select = select;
     seen.selected = () => selected;
     seen.views = () => ({ web, ai: aiView });
+    seen.railVisible = railVisible;
     seen.accountViews = () => Object.fromEntries(accountViews);
     seen.shown = () => shownId;
     seen.locked = () => lockedObject();
@@ -217,23 +218,62 @@ function installWeb(ses) {
   }));
 }
 
-/** Every view fills the window (one is visible at a time). */
+// The account rail of the web app (client/src/components/desktop-shell.tsx RAIL_WIDTH, in CSS px) and the width from which the
+// web app shows it (client/src/lib/layout.ts WIDE_MIN). Keep these two in step with the client.
+const RAIL_WIDTH = 72;
+const WIDE_MIN = 768;
+
+const currentView = () => (shownId !== null ? accountViews.get(shownId) : web);
+
+/** The zoom factor of the web app's pages (CSS px times this is device-independent pixels). */
+function zoomOf() {
+  const z = currentView()?.webContents?.getZoomFactor?.();
+  return typeof z === 'number' && z > 0 ? z : 1;
+}
+
+/** Whether the web app shows its account rail at this window width (so the AI screen can sit beside it). */
+function railVisible() {
+  if (!win) return false;
+  const { width } = win.getContentBounds();
+  return width / zoomOf() >= WIDE_MIN;
+}
+
+/** Every account view fills the window; the AI screen fills it too, or only what is right of the rail when the rail is visible. */
 function layout() {
   if (!win) return;
   const { width, height } = win.getContentBounds();
   const place = { x: 0, y: 0, width, height };
   for (const v of allViews) v.setBounds(place);
-  aiView?.setBounds(place);
+  if (aiView) {
+    const x = selected === 'ai' && railVisible() ? Math.min(width, Math.round(RAIL_WIDTH * zoomOf())) : 0;
+    aiView.setBounds({ x, y: 0, width: width - x, height });
+    applyVisibility();
+  }
+}
+
+let railTold = null; // what the AI screen and the account views were last told, to tell only changes
+
+/** Which views show: the AI screen over the right of the rail (the account view stays under it), or over everything when narrow. */
+function applyVisibility() {
+  if (!aiView) return;
+  const current = currentView();
+  const ai = selected === 'ai';
+  const beside = ai && railVisible();
+  for (const v of allViews) v.setVisible(v === current && (!ai || beside));
+  aiView.setVisible(ai);
+  const told = `${ai}:${beside}`;
+  if (told === railTold) return;
+  railTold = told;
+  sendAll('desktop:ai-shown', ai);
+  if (!aiView.webContents.isDestroyed()) aiView.webContents.send('ai:rail', beside);
 }
 
 /** Shows the AI friends screen or the shown account's view. All stay alive, so switching reloads none. */
 function select(which) {
   if (which !== 'chats' && which !== 'ai') return;
   selected = which;
-  const current = shownId !== null ? accountViews.get(shownId) : web;
-  for (const v of allViews) v.setVisible(which === 'chats' && v === current);
-  aiView.setVisible(which === 'ai');
-  (which === 'chats' ? current : aiView)?.webContents.focus();
+  layout();
+  (which === 'chats' ? currentView() : aiView)?.webContents.focus();
   if (which === 'ai') void updateRail();
 }
 
@@ -381,6 +421,14 @@ function registerIpc(ses) {
   ipcMain.handle('desktop:unread-get', (e) => {
     fromAccountView(e);
     return unreadObject();
+  });
+  ipcMain.handle('desktop:ai-shown-get', (e) => {
+    fromAccountView(e);
+    return selected === 'ai';
+  });
+  ipcMain.handle('ai:rail-get', (e) => {
+    if (e.sender !== aiView?.webContents || !String(e.senderFrame?.url).startsWith('file://')) throw new Error('refused');
+    return selected === 'ai' && railVisible();
   });
   ipcMain.handle('desktop:ai-warning-get', (e) => {
     fromAccountView(e);

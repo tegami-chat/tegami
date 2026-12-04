@@ -28,7 +28,7 @@ type Moving = { state: 'fetching' } | { state: 'ready'; bundle: Bundle } | { sta
 export function Gate({ locked }: { locked: boolean }) {
   const c = usePalette();
   const s = styles(c);
-  const { start, startWithoutPasskey, unlock } = useTegami();
+  const { start, startWithoutPasskey, unlock, protectedByPasskey, passkeyStore } = useTegami();
   const wide = useWide();
   const [key, setKey] = useState(() => (locked ? null : takeLinkKey()));
   // A move to a new key (lib/move.ts) arrives here like an account received from another device.
@@ -148,8 +148,8 @@ export function Gate({ locked }: { locked: boolean }) {
     }
   }
 
-  // The first screen and the unlock screen: the information sections go below the buttons.
-  const showInfo = !moved && !twin;
+  // The first screen: the information sections go below the buttons. The unlock screen has none (2026-12-04, the owner's decision).
+  const showInfo = !moved && !twin && !locked;
 
   if (moving && moving.state !== 'ready') {
     return (
@@ -236,6 +236,7 @@ export function Gate({ locked }: { locked: boolean }) {
           <Pressable style={({ pressed }) => [s.primary, busy && s.busy, pressed && s.pressed]} onPress={go} disabled={busy} role="button">
             <Text style={s.primaryText}>{locked ? 'ロックを解除' : moved ? (Platform.OS === 'web' ? 'この端末で使う' : '同意してこの端末で使う') : Platform.OS === 'web' ? 'アカウントを作成' : '同意してはじめる'}</Text>
           </Pressable>
+          {locked && protectedByPasskey && passkeyStore ? <Text style={s.small}>{`パスキーの保存先：${passkeyStore}`}</Text> : null}
           {!locked && !moved && Platform.OS === 'web' && passkeysAvailable() && (
             <Pressable style={({ pressed }) => [s.outlined, busy && s.busy, pressed && s.pressed]} onPress={login} disabled={busy} role="button">
               <Text style={s.outlinedText}>パスキーでログイン</Text>
@@ -319,7 +320,7 @@ export function Gate({ locked }: { locked: boolean }) {
         </Pressable>
       )}
       {!locked && !twin && passkeysAvailable() && <PasskeyStores />}
-      {showInfo && <GateInfo returning={locked} />}
+      {showInfo && <GateInfo returning={false} />}
     </Frame>
   );
 }

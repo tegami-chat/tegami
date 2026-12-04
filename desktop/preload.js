@@ -27,6 +27,12 @@ contextBridge.exposeInMainWorld('tegamiDesktop', {
     ipcRenderer.invoke('desktop:ai-warning-get').then(cb, () => {});
     return off;
   },
+  // Calls cb(true or false): the AI friends screen shows beside the rail. Returns the unsubscribe function.
+  aiShown: (cb) => {
+    const off = on('desktop:ai-shown', cb);
+    ipcRenderer.invoke('desktop:ai-shown-get').then(cb, () => {});
+    return off;
+  },
   // Shows the AI friends screen: 'home' (the list) or 'add' (the form to add one).
   openAi: (which) => ipcRenderer.invoke('desktop:open-ai', which).catch(() => {}),
   // Tells the shell which accounts this device has ({ current: this view's account, ids: accounts with a key }).

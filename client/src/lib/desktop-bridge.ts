@@ -12,6 +12,8 @@ export type TegamiDesktop = {
   unreadByAccount?: (cb: (map: Record<string, number>) => void) => () => void;
   /** Opens the desktop app's own screen for the AIs on this computer. */
   openAi?: (where: 'add' | 'home') => void;
+  /** Tells the page whether the friend AI screen shows beside the rail, now and on every change. Returns the way to stop. */
+  aiShown?: (cb: (shown: boolean) => void) => () => void;
   /** Tells the desktop app whether this view's account is locked. */
   reportLocked?: (locked: boolean) => void;
   /** Tells the page which accounts are locked (by account id), now and on every change. Returns the way to stop. */
@@ -45,6 +47,17 @@ export function useDesktopAiWarning(): boolean {
     return subscribe((t) => setTrouble(!!t));
   }, []);
   return trouble;
+}
+
+/** Whether the desktop app shows the friend AI screen beside the rail (false in a browser). */
+export function useDesktopAiShown(): boolean {
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    const subscribe = desktopBridge()?.aiShown;
+    if (typeof subscribe !== 'function') return;
+    return subscribe((s) => setShown(!!s));
+  }, []);
+  return shown;
 }
 
 /** Unread counts per account id from the desktop app, or null when it does not tell. */

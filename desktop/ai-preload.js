@@ -28,5 +28,10 @@ contextBridge.exposeInMainWorld('tegamiAi', {
   removeOldTasks: call('ai:oldtasks-remove'),
   // Back to the chats; and the shell asking this screen to open the form to add one ('add').
   back: () => ipcRenderer.invoke('ai:back').catch(() => {}),
+  // Whether the account rail shows to the left of this screen (then the screen has no way back of its own).
+  onRail: (cb) => {
+    ipcRenderer.on('ai:rail', (_e, beside) => cb(!!beside));
+    ipcRenderer.invoke('ai:rail-get').then((b) => cb(!!b), () => {});
+  },
   onShow: (cb) => ipcRenderer.on('ai:show', (_e, which) => cb(which)),
 });

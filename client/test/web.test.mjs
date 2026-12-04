@@ -799,6 +799,17 @@ async function main() {
       await waitText(known.page, 'パスキーの保存先');
       assert((await text(known.page)).includes('Windows Hello'), 'the account page does not name the store');
       await shot(known.page, 'passkey-store', '設定のアカウント。パスキーの保存先の名前が出る');
+      // The lock screen names the store under the unlock button, and has no information sections below.
+      await known.page.goto(ORIGIN + '/');
+      await button(known.page, 'ロックを解除').waitFor();
+      let lockText = await text(known.page);
+      assert(lockText.includes('パスキーの保存先：Windows Hello'), `the lock screen does not name the store: ${lockText.slice(0, 200)}`);
+      for (const t of ['いつもの機能はぜんぶあります', '特定の会社に縛られない']) assert(!lockText.includes(t), `the lock screen shows info: ${t}`);
+      if (process.env.RAIL_SHOTS) {
+        mkdirSync(process.env.RAIL_SHOTS, { recursive: true });
+        await known.page.waitForTimeout(400);
+        await known.page.screenshot({ path: join(process.env.RAIL_SHOTS, '13-ロックの画面_保存先.png') });
+      }
       await known.context.close();
       const zero = await make('00000000-0000-0000-0000-000000000000');
       assert((await storage(zero.page))['tegami.vault'].includes('"aaguid":"unknown"'), 'zeros were not kept as unknown');
@@ -806,6 +817,9 @@ async function main() {
       await waitText(zero.page, 'パスキー');
       await gotoOpen(zero.page, '/settings/account', 'この端末のアカウント');
       assert(!(await text(zero.page)).includes('パスキーの保存先'), 'a store is shown for an unknown one');
+      await zero.page.goto(ORIGIN + '/');
+      await button(zero.page, 'ロックを解除').waitFor();
+      assert(!(await text(zero.page)).includes('パスキーの保存先'), 'the lock screen names a store for an unknown one');
       await zero.context.close();
     });
 
@@ -5758,6 +5772,7 @@ async function main() {
       for (const n of ['テストA', 'テストB', 'アプリの設定', 'アカウントを追加']) assert(await button(p, n).first().isVisible(), `no ${n} on the rail of the lock screen`);
       assert((await button(p, 'アカウントを切り替える').count()) === 0, 'アカウントを切り替える shows on the lock screen beside the rail');
       assert((await button(p, 'テストB').getAttribute('aria-current')) === 'true', 'the open account is not marked on the lock screen');
+      assert(!(await text(p)).includes('いつもの機能はぜんぶあります'), 'the lock screen shows the information sections');
       await railShot(p, '09-ロックの画面.png');
       await button(p, 'アプリの設定').click();
       await waitText(p, '画面の色');
