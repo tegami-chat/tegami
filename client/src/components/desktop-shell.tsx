@@ -1,9 +1,10 @@
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { router, usePathname, type Href } from 'expo-router';
-import type { ComponentProps, ReactNode } from 'react';
+import { useState, type ComponentProps, type ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { accountName, goToAccount, startAddingAccount } from '@/components/account-list';
+import { AppSettingsSections } from '@/components/app-settings';
 import { Avatar } from '@/components/avatar';
 import { ChatList } from '@/components/chat-list';
 import { Palette, usePalette } from '@/constants/theme';
@@ -12,6 +13,7 @@ import { desktopBridge, useDesktopUnread } from '@/lib/desktop-bridge';
 import { setListTab, type PressState } from '@/lib/layout';
 import { takeRestoredKeys } from '@/lib/recovery';
 import { useTegami } from '@/lib/tegami';
+import { SettingsPage } from '@/components/settings-ui';
 
 /** Width of the chat list column (Telegram 260 to 540, Signal 280 to 380). */
 const LIST_WIDTH = 340;
@@ -51,8 +53,33 @@ export function AddingShell({ children, registering = false }: { children: React
   );
 }
 
+/**
+ * The rail beside the lock screen of the open account (a wide screen): the other accounts are one click away,
+ * and アプリの設定 opens beside the rail with no account key (nothing of the account is read there).
+ * The open account's button comes back to the lock screen.
+ */
+export function LockedShell({ children }: { children: ReactNode }) {
+  const c = usePalette();
+  const s = styles(c);
+  const [view, setView] = useState<'lock' | 'settings'>('lock');
+  return (
+    <View style={s.row}>
+      <Rail locked={{ view, show: setView }} />
+      <View style={s.main} role="main">
+        {view === 'settings' ? (
+          <SettingsPage>
+            <AppSettingsSections locked />
+          </SettingsPage>
+        ) : (
+          children
+        )}
+      </View>
+    </View>
+  );
+}
+
 /** `adding`: an account is being added, on its first screen ('starting') or at the check that registers its new key ('registering'). */
-function Rail({ adding: addingMode }: { adding?: 'starting' | 'registering' }) {
+function Rail({ adding: addingMode, locked }: { adding?: 'starting' | 'registering'; locked?: { view: 'lock' | 'settings'; show: (v: 'lock' | 'settings') => void } }) {
   const c = usePalette();
   const s = styles(c);
   const { myAvatar, unread } = useTegami();
@@ -61,7 +88,7 @@ function Rail({ adding: addingMode }: { adding?: 'starting' | 'registering' }) {
   const marks = useNewMarks();
   const desktopUnread = useDesktopUnread();
   const unreadAll = Object.values(unread).reduce((n, x) => n + x, 0);
-  const inAppSettings = path.startsWith('/app-settings');
+  const inAppSettings = locked ? locked.view === 'settings' : path.startsWith('/app-settings');
   // An account is being added: its first screen shows beside the rail.
   const addingNow = !!addingMode;
 
@@ -86,6 +113,10 @@ function Rail({ adding: addingMode }: { adding?: 'starting' | 'registering' }) {
       }
       return;
     }
+    if (a.id === index.current && locked) {
+      locked.show('lock');
+      return;
+    }
     if (a.id === index.current) {
       // The open account's button opens that account's settings.
       router.navigate('/settings' as Href);
@@ -99,7 +130,8 @@ function Rail({ adding: addingMode }: { adding?: 'starting' | 'registering' }) {
   return (
     <View style={s.rail}>
       {readyAccounts(index).filter((a) => !addingMode || a.id !== index.current).map((a) => {
-        const current = !addingNow && a.id === index.current;
+        const current = !addingNow && a.id === index.current && (!locked || locked.view === 'lock');
+        const isOpen = !addingNow && a.id === index.current;
         const name = accountName(a);
         const count = countOf(a);
         return (
@@ -112,7 +144,7 @@ function Rail({ adding: addingMode }: { adding?: 'starting' | 'registering' }) {
             ref={(el: unknown) => (el as HTMLElement | null)?.setAttribute?.('title', name)}
             onPress={() => void open(a)}
             style={({ hovered }: PressState) => [s.account, hovered && s.railHover, current && s.railOn]}>
-            <Avatar name={name} file={current ? myAvatar : undefined} size={40} />
+            <Avatar name={name} file={isOpen && !locked ? myAvatar : undefined} size={40} />
             {count > 0 && (
               <View style={[s.badge, s.count]} aria-label={current ? `未読の合計 ${count}件` : `未読 ${count}件`}>
                 <Text style={s.countText}>{count > 99 ? '99+' : count}</Text>
@@ -123,7 +155,7 @@ function Rail({ adding: addingMode }: { adding?: 'starting' | 'registering' }) {
       })}
       <RailButton icon="add" label="アカウントを追加" on={addingNow} onPress={addingNow ? () => {} : startAddingAccount} />
       <View style={s.grow} />
-      <RailButton icon="settings" label="アプリの設定" on={inAppSettings} onPress={() => router.push('/app-settings' as Href)} />
+      <RailButton icon="settings" label="アプリの設定" on={inAppSettings} onPress={locked ? () => locked.show('settings') : () => router.push('/app-settings' as Href)} />
     </View>
   );
 }

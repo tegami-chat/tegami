@@ -9,7 +9,7 @@ import { AiConfirm } from '@/components/ai-confirm';
 import { AiProposals } from '@/components/ai-proposals';
 import { CallScreen } from '@/components/call-screen';
 import { CodeScreen } from '@/components/code-screen';
-import { AddingShell, DesktopShell } from '@/components/desktop-shell';
+import { AddingShell, DesktopShell, LockedShell } from '@/components/desktop-shell';
 import { Gate } from '@/components/gate';
 import { NameGate, useNameAsked } from '@/components/name-gate';
 import { RegisterGate } from '@/components/register-gate';
@@ -70,7 +70,12 @@ function Shell() {
   if (status === 'loading') return null;
   // Every screen stays behind the gate until the account is open.
   // Adding an account on a wide screen: the rail stays, so the person can go back to another account.
-  if (status !== 'open') return wide && adding() ? <AddingShell><Gate locked={status === 'locked'} /></AddingShell> : <Gate locked={status === 'locked'} />;
+  if (status !== 'open') {
+    if (wide && adding()) return <AddingShell><Gate locked={status === 'locked'} /></AddingShell>;
+    // The lock screen of an account: the rail beside it, so the other accounts and アプリの設定 are reachable.
+    if (wide && status === 'locked') return <LockedShell><Gate locked /></LockedShell>;
+    return <Gate locked={status === 'locked'} />;
+  }
   // A new account's recovery code comes first: nothing else until the person says they kept it.
   if (newCode) return <CodeScreen code={newCode} onKept={dismissNewCode} />;
   // Not registered with the relay (no invite code): the Turnstile check first.

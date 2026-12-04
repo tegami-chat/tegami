@@ -29,6 +29,7 @@ export function Gate({ locked }: { locked: boolean }) {
   const c = usePalette();
   const s = styles(c);
   const { start, startWithoutPasskey, unlock } = useTegami();
+  const wide = useWide();
   const [key, setKey] = useState(() => (locked ? null : takeLinkKey()));
   // A move to a new key (lib/move.ts) arrives here like an account received from another device.
   const [moving, setMoving] = useState<Moving | null>(() => {
@@ -299,7 +300,7 @@ export function Gate({ locked }: { locked: boolean }) {
             </Pressable>
           </>
         ))}
-      {locked && readyAccounts().length > 1 &&
+      {locked && !wide && readyAccounts().length > 1 &&
         (switching ? (
           <View style={s.paste}>
             <AccountList add={false} />

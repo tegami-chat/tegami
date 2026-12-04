@@ -5730,6 +5730,51 @@ async function main() {
       await a.context.close();
     });
 
+    // RAIL_SHOTS=<folder> also saves 09-ロックの画面.png and 10-ロック中のアプリの設定.png.
+    if (!NARROW) await test('Lock screen rail: the lock screen of a wide window has the account rail and アプリの設定 (no account needed), and the open account button comes back to the lock screen', async () => {
+      const railShot = async (page, name) => {
+        if (!process.env.RAIL_SHOTS) return;
+        mkdirSync(process.env.RAIL_SHOTS, { recursive: true });
+        await page.waitForTimeout(400);
+        await page.screenshot({ path: join(process.env.RAIL_SHOTS, name) });
+      };
+      const u = await newUser(browser);
+      const p = u.page;
+      const name = async (n) => {
+        // A passkey account locks on a page load: unlock when the lock screen shows.
+        await gotoOpen(p, '/add', 'マイQRコード');
+        await p.getByPlaceholder('自分の名前').fill(n);
+      };
+      await button(p, 'アカウントを作成').click();
+      await waitOpen(p);
+      await name('テストA');
+      await button(p, 'アカウントを追加').click();
+      await button(p, 'アカウントを作成').click();
+      await waitOpen(p);
+      await name('テストB');
+      await waitAccount(p, 'テストB');
+      await p.goto(ORIGIN + '/');
+      await button(p, 'ロックを解除').waitFor();
+      for (const n of ['テストA', 'テストB', 'アプリの設定', 'アカウントを追加']) assert(await button(p, n).first().isVisible(), `no ${n} on the rail of the lock screen`);
+      assert((await button(p, 'アカウントを切り替える').count()) === 0, 'アカウントを切り替える shows on the lock screen beside the rail');
+      assert((await button(p, 'テストB').getAttribute('aria-current')) === 'true', 'the open account is not marked on the lock screen');
+      await railShot(p, '09-ロックの画面.png');
+      await button(p, 'アプリの設定').click();
+      await waitText(p, '画面の色');
+      assert(!(await text(p)).includes('ロックを解除'), 'the lock screen shows in the app settings');
+      assert((await button(p, 'アプリの設定').getAttribute('aria-current')) === 'page', 'the gear is not marked');
+      await railShot(p, '10-ロック中のアプリの設定.png');
+      await button(p, 'テストB').click();
+      await button(p, 'ロックを解除').waitFor();
+      // Another account's button switches to it (still locked).
+      await button(p, 'テストA').click();
+      await waitAccount(p, 'テストA');
+      await button(p, 'ロックを解除').waitFor();
+      await button(p, 'ロックを解除').click();
+      await waitOpen(p);
+      await u.context.close();
+    });
+
     await test('Remove from this device: one of two accounts goes with its storage, the other stays; the last one leaves the first screen', async () => {
       const u = await person(browser, 'いち');
       const x = generateSecretKey();
