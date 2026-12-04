@@ -12,11 +12,39 @@ export type TegamiDesktop = {
   unreadByAccount?: (cb: (map: Record<string, number>) => void) => () => void;
   /** Opens the desktop app's own screen for the AIs on this computer. */
   openAi?: (where: 'add' | 'home') => void;
+  /** Tells the desktop app whether this view's account is locked. */
+  reportLocked?: (locked: boolean) => void;
+  /** Tells the page which accounts are locked (by account id), now and on every change. Returns the way to stop. */
+  lockedByAccount?: (cb: (map: Record<string, boolean>) => void) => () => void;
+  /** Tells the page whether a friend AI on this computer is in trouble or signed out, now and on every change. Returns the way to stop. */
+  aiWarning?: (cb: (trouble: boolean) => void) => () => void;
 };
 
 export function desktopBridge(): TegamiDesktop | undefined {
   if (typeof window === 'undefined') return undefined;
   return (window as { tegamiDesktop?: TegamiDesktop }).tegamiDesktop;
+}
+
+/** Which accounts are locked in the desktop app (by account id), or null when it does not tell. */
+export function useDesktopLocked(): Record<string, boolean> | null {
+  const [map, setMap] = useState<Record<string, boolean> | null>(null);
+  useEffect(() => {
+    const subscribe = desktopBridge()?.lockedByAccount;
+    if (typeof subscribe !== 'function') return;
+    return subscribe((m) => setMap(m));
+  }, []);
+  return map;
+}
+
+/** Whether a friend AI on this computer is in trouble (the desktop app tells), false when it does not. */
+export function useDesktopAiWarning(): boolean {
+  const [trouble, setTrouble] = useState(false);
+  useEffect(() => {
+    const subscribe = desktopBridge()?.aiWarning;
+    if (typeof subscribe !== 'function') return;
+    return subscribe((t) => setTrouble(!!t));
+  }, []);
+  return trouble;
 }
 
 /** Unread counts per account id from the desktop app, or null when it does not tell. */

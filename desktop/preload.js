@@ -33,22 +33,12 @@ contextBridge.exposeInMainWorld('tegamiDesktop', {
   reportAccounts: (state) => ipcRenderer.invoke('desktop:accounts', state).catch(() => {}),
   // This account was removed from this device: the shell drops its view and its key from memory.
   accountRemoved: (id) => ipcRenderer.invoke('desktop:account-removed', id).catch(() => {}),
-  // The bundle: secret keys of the open accounts live only in the shell's memory while the app runs.
-  // One account was unlocked here: { accountId, pubkey, skHex }.
-  secretReady: (entry) => ipcRenderer.invoke('desktop:secret-ready', entry).catch(() => {}),
-  // The keys opened with the bundle at launch, for the other accounts: { [accountId]: { pubkey, skHex } }.
-  secrets: (map) => ipcRenderer.invoke('desktop:secrets', map).catch(() => {}),
-  // The key the shell holds for this view's account ({ pubkey, skHex }) or null. Asked once by a locked view.
-  takeSecret: (accountId) => ipcRenderer.invoke('desktop:take-secret', accountId).catch(() => null),
-  // Calls cb({ pubkey, skHex }) when a key for this view's account arrives later. Returns the unsubscribe function.
-  onSecret: (cb) => on('desktop:secret', cb),
-  // This view holds the key of the bundle: returns the keys now in memory and calls cb with the full map on each change.
-  // cb({ [accountId]: { pubkey, skHex } }). Returns { unsubscribe, initial }.
-  holdBundle: (cb) => {
-    const off = on('desktop:bundle-map', cb);
-    return ipcRenderer.invoke('desktop:bundle-holder').then(
-      (initial) => ({ unsubscribe: off, initial }),
-      () => ({ unsubscribe: off, initial: {} }),
-    );
+  // This view tells the shell whether its account is locked (true) or unlocked (false).
+  reportLocked: (locked) => ipcRenderer.invoke('desktop:locked', !!locked).catch(() => {}),
+  // Calls cb({ [accountId]: true when that account is locked }) now and whenever one changes. Returns the unsubscribe function.
+  lockedByAccount: (cb) => {
+    const off = on('desktop:locked-map', cb);
+    ipcRenderer.invoke('desktop:locked-get').then(cb, () => {});
+    return off;
   },
 });

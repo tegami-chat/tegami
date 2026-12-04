@@ -9,8 +9,8 @@
 // account's key, and switching remounts the whole app on the other account. Opening every
 // account at once would mean asking for every passkey each time the app opens.
 //
-// The desktop app shows one view per account, all at once (desktop/main.js; the keys come from
-// one passkey prompt, lib/desktop-bundle.ts). Each view is one page of this same app on the same
+// The desktop app shows one view per account, all at once (desktop/main.js; each account opens with its
+// own passkey, when the person opens it). Each view is one page of this same app on the same
 // storage; it names its account with ?view=<id> and never writes "current" for the others. The
 // views write the list at the same time, so a write merges with what is stored, and a view
 // follows the other views' changes through the "storage" event. Switching asks the shell to show
@@ -47,7 +47,19 @@ function shell(): Shell | null {
 const desktopView = shell() !== null;
 let extraView = false; // this view was made by the shell for ?view=<id>
 
+/** Account ids known to have been in the stored list (read or written by this page). Only these can be "removed by another view". */
+const knownStored = new Set<string>();
+
 let index: Index = read();
+// The desktop app used to keep an encrypted copy of every account's key for one passkey prompt. Each account opens with its own passkey now.
+if (desktopView) {
+  try {
+    globalThis.localStorage?.removeItem('tegami.desktopBundle');
+  } catch {
+    // Storage unavailable.
+  }
+}
+rebuildFromKeys();
 openFromAddress();
 // A desktop view names its own account. Only this page's memory says so: the stored "current" is the account
 // the next launch shows, which the shell's switch writes (see switchAccount).
@@ -57,8 +69,33 @@ const listeners = new Set<() => void>();
 
 function read(): Index {
   const i = load<Index | null>(INDEX, null);
-  if (i && i.v === 1 && Array.isArray(i.list) && i.list.some((a) => a.id === i.current)) return i;
+  if (i && i.v === 1 && Array.isArray(i.list) && i.list.some((a) => a.id === i.current)) {
+    for (const a of i.list) knownStored.add(a.id);
+    return i;
+  }
   return { v: 1, current: FIRST_ACCOUNT, list: [{ id: FIRST_ACCOUNT }] };
+}
+
+/**
+ * An account whose key is on this device but whose line is missing from the list (a list that lost an entry) is listed again.
+ * Its name and public key are filled in when the account opens.
+ */
+function rebuildFromKeys() {
+  try {
+    const ls = globalThis.localStorage;
+    if (!ls) return;
+    const found = new Set<string>();
+    for (let i = 0; i < ls.length; i++) {
+      const m = /^tegami@([0-9a-z]{1,16})\.(vault|device|account)$/.exec(ls.key(i) ?? '');
+      if (m && !index.list.some((a) => a.id === m[1])) found.add(m[1]);
+    }
+    if (!found.size) return;
+    index = { ...index, list: [...index.list, ...[...found].sort().map((id) => ({ id }))] };
+    save(INDEX, index);
+    for (const a of index.list) knownStored.add(a.id);
+  } catch {
+    // Storage unavailable.
+  }
 }
 
 function sameEntry(a: AccountEntry, b: AccountEntry) {
@@ -68,7 +105,9 @@ function sameEntry(a: AccountEntry, b: AccountEntry) {
 /** The list as another view last stored it, or null. */
 function readStored(): Index | null {
   const i = load<Index | null>(INDEX, null);
-  return i && i.v === 1 && Array.isArray(i.list) && i.list.length ? i : null;
+  const ok = i && i.v === 1 && Array.isArray(i.list) && i.list.length ? i : null;
+  if (ok) for (const a of ok.list) knownStored.add(a.id);
+  return ok;
 }
 
 /**
@@ -83,7 +122,7 @@ function mergeStored(next: Index, prev: Index, stored: Index | null): AccountEnt
   for (const a of next.list) {
     const s = storedById.get(a.id);
     const p = prevById.get(a.id);
-    if (!s && p && sameEntry(a, p)) continue; // removed by another view
+    if (!s && p && sameEntry(a, p) && knownStored.has(a.id)) continue; // removed by another view (an entry that was never stored is not)
     list.push(s && p && sameEntry(a, p) ? s : a);
   }
   for (const s of stored.list) if (!next.list.some((a) => a.id === s.id) && !prevById.has(s.id)) list.push(s); // added by another view
@@ -99,6 +138,7 @@ function write(next: Index, persistCurrent?: string) {
     const saved: Index = { ...next, list, current: keep && list.some((a) => a.id === keep) ? keep : (list[0]?.id ?? next.current) };
     index = { ...next, list };
     save(INDEX, saved);
+    for (const a of saved.list) knownStored.add(a.id);
     reportToShell();
   } else {
     index = next;

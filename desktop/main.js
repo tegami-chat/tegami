@@ -11,14 +11,13 @@
 // friends screen (ai/) is one more view. All stay alive, only one is visible. The web app draws its own
 // account rail and asks this shell (window.tegamiDesktop, preload.js) to switch.
 //
-// The "bundle": the secret keys of the open accounts live in this process's memory only (never on disk).
-// The web app keeps a copy sealed with a passkey (client/src/lib/desktop-bundle.ts), so one prompt at launch opens all.
+// Each account unlocks with its own passkey, when the person opens it; once unlocked it stays connected until the app quits.
 //
 // Electron has no Web Push (Chromium's push service is a Google service that Electron does not
 // ship), so the shell keeps the page running in the tray and turns the unread count the page
 // already puts in its title, "(3) Tegami", into a desktop notification and a taskbar badge.
 
-const { app, BaseWindow, Menu, Notification, Tray, WebContentsView, dialog, ipcMain, nativeImage, net, session, shell, utilityProcess } = require('electron');
+const { app, BaseWindow, Menu, clipboard, Notification, Tray, WebContentsView, dialog, ipcMain, nativeImage, net, session, shell, utilityProcess } = require('electron');
 const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -70,11 +69,8 @@ const countByView = new Map(); // view -> unread count read from its page title
 let shownId = null; // the account whose view shows while 'chats' is selected
 let selected = 'chats'; // which view shows: 'chats' (an account's view) or 'ai'
 let railInfo = { running: 0, trouble: false };
-/** The bundle's keys in memory: account id -> { pubkey, skHex }. Never written anywhere; cleared on quit. */
-const secrets = new Map();
-let holder = null; // the view that holds the bundle's key and re-seals it when the keys change
+const lockedByView = new Map(); // view -> whether its account is locked (reported by the view)
 const ACCOUNT_ID = /^[0-9a-z]{1,16}$/;
-const HEX64 = /^[0-9a-f]{64}$/;
 let tray = null;
 let quitting = false;
 let unread = 0;
@@ -157,6 +153,7 @@ function start() {
   });
 
   aiView = makeAiView({ WebContentsView, session });
+  aiView.webContents.on('context-menu', (_e, params) => editMenu(aiView.webContents, params));
   web = makeAccountView(ses);
   aiView.setBackgroundColor('#f5fbf4');
   win.contentView.addChildView(aiView);
@@ -182,7 +179,7 @@ function start() {
     seen.views = () => ({ web, ai: aiView });
     seen.accountViews = () => Object.fromEntries(accountViews);
     seen.shown = () => shownId;
-    seen.secretCount = () => secrets.size;
+    seen.locked = () => lockedObject();
     seen.web = { local: 0, other: 0 };
   }
 
@@ -282,6 +279,7 @@ function makeAccountView(ses) {
     }
   });
   wc.on('will-attach-webview', (e) => e.preventDefault());
+  wc.on('context-menu', (_e, params) => editMenu(wc, params));
   // The window keeps the title 'Tegami'; the unread count is read from each page's title.
   wc.on('page-title-updated', (e, title) => {
     e.preventDefault();
@@ -308,13 +306,12 @@ function createAccountView(id) {
 /** Forgets and closes the view of an account that is gone from this device. */
 function destroyAccountView(id) {
   const v = accountViews.get(id);
-  secrets.delete(id);
   if (!v) return;
   accountViews.delete(id);
   idByView.delete(v);
   countByView.delete(v);
+  lockedByView.delete(v);
   allViews.delete(v);
-  if (holder === v) holder = null;
   if (v === web) web = [...allViews][0] ?? null;
   if (shownId === id) shownId = [...accountViews.keys()][0] ?? null;
   setImmediate(() => {
@@ -325,7 +322,7 @@ function destroyAccountView(id) {
     select(selected);
     onUnread(totalUnread());
     pushUnread();
-    pushHolder();
+    pushLocked();
   });
 }
 
@@ -338,20 +335,31 @@ function fromAccountView(e) {
 
 const totalUnread = () => [...countByView.values()].reduce((a, b) => a + b, 0);
 const unreadObject = () => Object.fromEntries([...accountViews].map(([id, v]) => [id, countByView.get(v) ?? 0]));
-const secretsObject = () => Object.fromEntries(secrets);
+const lockedObject = () => Object.fromEntries([...accountViews].filter(([, v]) => lockedByView.has(v)).map(([id, v]) => [id, lockedByView.get(v)]));
 
 function sendAll(channel, payload) {
   for (const v of allViews) if (!v.webContents.isDestroyed()) v.webContents.send(channel, payload);
 }
 const pushUnread = () => sendAll('desktop:unread', unreadObject());
-function pushHolder() {
-  if (holder && !holder.webContents.isDestroyed()) holder.webContents.send('desktop:bundle-map', secretsObject());
-}
-/** Hands an account's own key to its view (it opens itself with it; the view checks the public key first). */
-function pushSecret(id) {
-  const v = accountViews.get(id);
-  const s = secrets.get(id);
-  if (v && s && !v.webContents.isDestroyed()) v.webContents.send('desktop:secret', s);
+const pushLocked = () => sendAll('desktop:locked-map', lockedObject());
+
+/** The right-click menu of a view: cut, copy, paste and select all in fields, copy for selected text, copy for links. */
+function editMenu(wc, params) {
+  const items = [];
+  if (params.isEditable) {
+    const f = params.editFlags ?? {};
+    items.push(
+      { role: 'cut', label: '切り取り', enabled: !!f.canCut },
+      { role: 'copy', label: 'コピー', enabled: !!f.canCopy },
+      { role: 'paste', label: '貼り付け', enabled: !!f.canPaste },
+      { role: 'selectAll', label: 'すべて選択', enabled: !!f.canSelectAll },
+    );
+  } else if (params.selectionText) {
+    items.push({ role: 'copy', label: 'コピー' });
+  }
+  if (params.linkURL) items.push({ label: 'リンクをコピー', click: () => clipboard.writeText(params.linkURL) });
+  if (!items.length) return;
+  Menu.buildFromTemplate(items).popup({ window: win ?? undefined });
 }
 
 /** The calls the web app's views and the AI screen may make. Every call is checked for who made it. */
@@ -403,43 +411,25 @@ function registerIpc(ses) {
     if (shownId === null) shownId = current;
     const ids = Array.isArray(state.ids) ? state.ids.filter((x) => typeof x === 'string' && ACCOUNT_ID.test(x)) : [];
     for (const id of ids) if (!accountViews.has(id)) createAccountView(id);
-    pushSecret(current);
     pushUnread();
+    pushLocked();
   });
   ipcMain.handle('desktop:account-removed', (e, id) => {
     const v = fromAccountView(e);
     if (typeof id !== 'string' || !ACCOUNT_ID.test(id)) throw new Error('refused');
-    if (accountViews.size > 1 || accountViews.get(id) !== v) destroyAccountView(id);
-    else secrets.delete(id); // the last view stays: the page remounts on a new empty account
-    pushHolder();
+    if (accountViews.size > 1 || accountViews.get(id) !== v) destroyAccountView(id); // the last view stays: the page remounts on a new empty account
+    pushLocked();
   });
-  // The bundle. A view that unlocked its account hands the key over; the keys stay in memory here.
-  ipcMain.handle('desktop:secret-ready', (e, entry) => {
+  // A view tells whether its account is locked; the shell hands the map of all accounts to every view (the rail's lock marks).
+  ipcMain.handle('desktop:locked', (e, locked) => {
     const v = fromAccountView(e);
-    const id = entry?.accountId;
-    if (typeof id !== 'string' || accountViews.get(id) !== v || !HEX64.test(String(entry.pubkey)) || !HEX64.test(String(entry.skHex))) throw new Error('refused');
-    const old = secrets.get(id);
-    secrets.set(id, { pubkey: entry.pubkey, skHex: entry.skHex });
-    if (!old || old.skHex !== entry.skHex) pushHolder();
+    if (typeof locked !== 'boolean') throw new Error('refused');
+    lockedByView.set(v, locked);
+    pushLocked();
   });
-  // Keys opened from the bundle at launch (the first view opened its own account from it): each goes to its account's view.
-  ipcMain.handle('desktop:secrets', (e, map) => {
+  ipcMain.handle('desktop:locked-get', (e) => {
     fromAccountView(e);
-    if (!map || typeof map !== 'object') throw new Error('refused');
-    for (const [id, s] of Object.entries(map)) {
-      if (!ACCOUNT_ID.test(id) || !HEX64.test(String(s?.pubkey)) || !HEX64.test(String(s?.skHex))) continue;
-      secrets.set(id, { pubkey: s.pubkey, skHex: s.skHex });
-      pushSecret(id);
-    }
-    pushHolder();
-  });
-  ipcMain.handle('desktop:take-secret', (e, id) => {
-    const v = fromAccountView(e);
-    return typeof id === 'string' && accountViews.get(id) === v ? (secrets.get(id) ?? null) : null;
-  });
-  ipcMain.handle('desktop:bundle-holder', (e) => {
-    holder = fromAccountView(e);
-    return secretsObject();
+    return lockedObject();
   });
 }
 
@@ -686,7 +676,6 @@ function friendList() {
 
 app.on('before-quit', () => {
   quitting = true;
-  secrets.clear(); // the keys were only ever in memory
 });
 app.on('activate', show); // macOS: clicking the Dock icon brings the window back.
 app.on('window-all-closed', () => {}); // stay in the tray

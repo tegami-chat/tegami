@@ -9,7 +9,7 @@ import { Avatar } from '@/components/avatar';
 import { ChatList } from '@/components/chat-list';
 import { Palette, usePalette } from '@/constants/theme';
 import { accounts, cancelAdd, readyAccounts, removeAccountHere, useAccounts, useNewMarks, type AccountEntry } from '@/lib/accounts';
-import { desktopBridge, useDesktopUnread } from '@/lib/desktop-bridge';
+import { desktopBridge, useDesktopAiWarning, useDesktopLocked, useDesktopUnread } from '@/lib/desktop-bridge';
 import { setListTab, type PressState } from '@/lib/layout';
 import { takeRestoredKeys } from '@/lib/recovery';
 import { useTegami } from '@/lib/tegami';
@@ -87,6 +87,9 @@ function Rail({ adding: addingMode, locked }: { adding?: 'starting' | 'registeri
   const index = useAccounts();
   const marks = useNewMarks();
   const desktopUnread = useDesktopUnread();
+  const desktopLocked = useDesktopLocked();
+  const aiTrouble = useDesktopAiWarning();
+  const openAi = desktopBridge()?.openAi;
   const unreadAll = Object.values(unread).reduce((n, x) => n + x, 0);
   const inAppSettings = locked ? locked.view === 'settings' : path.startsWith('/app-settings');
   // An account is being added: its first screen shows beside the rail.
@@ -134,17 +137,23 @@ function Rail({ adding: addingMode, locked }: { adding?: 'starting' | 'registeri
         const isOpen = !addingNow && a.id === index.current;
         const name = accountName(a);
         const count = countOf(a);
+        const lockedMark = !!desktopLocked?.[a.id]; // only the desktop app tells; a browser has one account open at a time
         return (
           <Pressable
             key={a.id}
             role="button"
-            aria-label={name}
+            aria-label={lockedMark ? `${name} ロック中` : name}
             aria-current={current ? 'true' : undefined}
             // The browser's tooltip: accounts with the same first letter are told apart by their name.
             ref={(el: unknown) => (el as HTMLElement | null)?.setAttribute?.('title', name)}
             onPress={() => void open(a)}
             style={({ hovered }: PressState) => [s.account, hovered && s.railHover, current && s.railOn]}>
             <Avatar name={name} file={isOpen && !locked ? myAvatar : undefined} size={40} />
+            {lockedMark && (
+              <View style={s.lock}>
+                <MaterialIcons name="lock" size={11} color={c.background} />
+              </View>
+            )}
             {count > 0 && (
               <View style={[s.badge, s.count]} aria-label={current ? `未読の合計 ${count}件` : `未読 ${count}件`}>
                 <Text style={s.countText}>{count > 99 ? '99+' : count}</Text>
@@ -155,6 +164,7 @@ function Rail({ adding: addingMode, locked }: { adding?: 'starting' | 'registeri
       })}
       <RailButton icon="add" label="アカウントを追加" on={addingNow} onPress={addingNow ? () => {} : startAddingAccount} />
       <View style={s.grow} />
+      {typeof openAi === 'function' && <RailButton icon="smart-toy" label="このパソコンの友だちAI" on={false} warning={aiTrouble} onPress={() => openAi('home')} />}
       <RailButton icon="settings" label="アプリの設定" on={inAppSettings} onPress={locked ? () => locked.show('settings') : () => router.push('/app-settings' as Href)} />
     </View>
   );
@@ -165,12 +175,14 @@ function RailButton({
   label,
   on,
   count = 0,
+  warning = false,
   onPress,
 }: {
   icon: ComponentProps<typeof MaterialIcons>['name'];
   label: string;
   on: boolean;
   count?: number;
+  warning?: boolean;
   onPress: () => void;
 }) {
   const c = usePalette();
@@ -188,6 +200,7 @@ function RailButton({
           <Text style={s.countText}>{count > 99 ? '99+' : count}</Text>
         </View>
       )}
+      {warning && <View style={s.warn} aria-label="問題があります" />}
     </Pressable>
   );
 }
@@ -211,6 +224,8 @@ const styles = (c: Palette) =>
     badge: { position: 'absolute', top: 2, right: 0 },
     count: { minWidth: 20, height: 20, borderRadius: 10, paddingHorizontal: 6, backgroundColor: c.accent, alignItems: 'center', justifyContent: 'center' },
     countText: { fontSize: 12, lineHeight: 16, color: c.onAccent, fontWeight: '700' },
+    lock: { position: 'absolute', bottom: 2, right: 2, width: 18, height: 18, borderRadius: 9, backgroundColor: c.text, alignItems: 'center', justifyContent: 'center' },
+    warn: { position: 'absolute', top: 8, right: 8, width: 10, height: 10, borderRadius: 5, backgroundColor: c.danger },
     grow: { flex: 1 },
     list: { width: LIST_WIDTH, borderRightWidth: StyleSheet.hairlineWidth, borderRightColor: c.line, backgroundColor: c.background },
     main: { flex: 1, minWidth: 0 },

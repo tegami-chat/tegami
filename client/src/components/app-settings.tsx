@@ -2,22 +2,18 @@ import { router, type Href } from 'expo-router';
 import { Linking } from 'react-native';
 
 import { LinkRow, SettingsSection, ThemeRow } from '@/components/settings-ui';
-import { desktopBridge } from '@/lib/desktop-bridge';
 
 const STATS_URL = 'https://relay.tegami.chat/stats';
 
 /**
- * What belongs to this device and the app, not to one account: the screen's colors, the PCs friend AIs (desktop app),
- * the terms and the policy. On a wide screen they are the rail's 「アプリの設定」; the phone's settings list ends with them.
+ * What belongs to this device and the app, not to one account: the screen's colors, the terms and the policy. On a wide screen they are the rail's 「アプリの設定」; the phone's settings list ends with them.
  */
 export function AppSettingsSections({ locked = false }: { locked?: boolean }) {
   const go = (path: string) => router.push(path as Href);
-  const openAi = desktopBridge()?.openAi;
   return (
     <>
       <SettingsSection>
         <ThemeRow icon="dark-mode" symbol="moon" />
-        {typeof openAi === 'function' && <LinkRow icon="smart-toy" label="このパソコンの友だちAI" testID="manage-desktop-ai" onPress={() => openAi('home')} />}
       </SettingsSection>
 
       <SettingsSection>

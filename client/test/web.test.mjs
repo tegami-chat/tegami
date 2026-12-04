@@ -5775,6 +5775,86 @@ async function main() {
       await u.context.close();
     });
 
+    // Two plain (passkey-less) accounts: テストA is the first, テストB is open.
+    const twoAccounts = async () => {
+      const u = await newUser(browser, { prf: false });
+      const p = u.page;
+      await button(p, 'アカウントを作成').click();
+      await button(p, 'パスキーを使わずに始める').click();
+      await waitOpen(p);
+      await p.goto(ORIGIN + '/add');
+      await waitText(p, 'マイQRコード');
+      await p.getByPlaceholder('自分の名前').fill('テストA');
+      await p.goto(ORIGIN + '/');
+      await waitAccount(p, 'テストA');
+      await button(p, 'アカウントを追加').click();
+      await button(p, 'アカウントを作成').click();
+      await button(p, 'パスキーを使わずに始める').click();
+      await waitOpen(p);
+      await p.goto(ORIGIN + '/add');
+      await waitText(p, 'マイQRコード');
+      await p.getByPlaceholder('自分の名前').fill('テストB');
+      await p.goto(ORIGIN + '/');
+      await waitAccount(p, 'テストB');
+      return u;
+    };
+
+    if (!NARROW) await test('Account rail: an account whose line is missing from the list (its key is still stored) is listed again at startup', async () => {
+      const u = await twoAccounts();
+      const p = u.page;
+      // The line of the second account is lost from the list; its keys stay in storage.
+      await p.evaluate(() => {
+        const i = JSON.parse(localStorage.getItem('tegami.accounts'));
+        localStorage.setItem('tegami.accounts', JSON.stringify({ ...i, current: 'main', list: i.list.filter((a) => a.id === 'main') }));
+      });
+      assert((await p.evaluate(() => Object.keys(localStorage).filter((k) => /^tegami@.+\.(vault|device|account)$/.test(k)).length)) > 0, 'the second account has no key in storage');
+      await p.goto(ORIGIN + '/');
+      await waitOpen(p);
+      await button(p, 'テストA').waitFor();
+      assert((await p.evaluate(() => JSON.parse(localStorage.getItem('tegami.accounts')).list.length)) === 2, 'the account is not listed again');
+      await button(p, '名前なし').click();
+      await waitAccount(p, 'テストB');
+      await button(p, 'テストA').waitFor();
+      await button(p, 'テストB').waitFor();
+      await u.context.close();
+    });
+
+    // RAIL_SHOTS=<folder> also saves 11-ロック中の印.png and 12-このパソコンの友だちAIのボタン.png.
+    if (!NARROW) await test('Account rail in the desktop app: a locked account has a lock mark, and the rail has its own button for the friend AIs of this computer (a red dot when one is in trouble)', async () => {
+      const railShot = async (page, name) => {
+        if (!process.env.RAIL_SHOTS) return;
+        mkdirSync(process.env.RAIL_SHOTS, { recursive: true });
+        await page.waitForTimeout(400);
+        await page.screenshot({ path: join(process.env.RAIL_SHOTS, name) });
+      };
+      const u = await twoAccounts();
+      const p = u.page;
+      assert((await button(p, 'このパソコンの友だちAI').count()) === 0 && (await p.getByLabel('テストA ロック中').count()) === 0, 'desktop-only marks in a browser');
+      // What the desktop app's preload (desktop/preload.js) offers: the first account is locked, one friend AI is in trouble.
+      await u.context.addInitScript(() => {
+        window.tegamiDesktop = {
+          desktop: true,
+          lockedByAccount: (cb) => { cb({ main: true }); return () => {}; },
+          aiWarning: (cb) => { cb(true); return () => {}; },
+          openAi: (w) => { window.__openAi = w; },
+          reportLocked: () => {},
+        };
+      });
+      await p.goto(ORIGIN + '/');
+      await waitOpen(p);
+      await button(p, 'テストA ロック中').waitFor();
+      assert((await button(p, 'テストB').count()) === 1, 'the unlocked account has a lock mark');
+      await railShot(p, '11-ロック中の印.png');
+      await p.getByLabel('問題があります').waitFor();
+      await railShot(p, '12-このパソコンの友だちAIのボタン.png');
+      await button(p, 'このパソコンの友だちAI').click();
+      assert((await p.evaluate(() => window.__openAi)) === 'home', 'the button did not open the friend AIs screen');
+      await button(p, 'アプリの設定').click();
+      await waitText(p, '画面の色');
+      assert((await p.getByRole('main').getByText('このパソコンの友だちAI').locator('visible=true').count()) === 0, 'the friend AIs are still in the app settings');
+      await u.context.close();
+    });
+
     await test('Remove from this device: one of two accounts goes with its storage, the other stays; the last one leaves the first screen', async () => {
       const u = await person(browser, 'いち');
       const x = generateSecretKey();

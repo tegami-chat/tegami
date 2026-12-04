@@ -47,7 +47,7 @@ async function test(name, fn) {
     console.log(`ok   ${name}`);
   } catch (e) {
     results.push([false, name]);
-    console.log(`FAIL ${name}\n     ${e.message}`);
+    console.log(`FAIL ${name}\n     ${process.env.STACK ? e.stack : e.message}`);
   }
 }
 
@@ -147,11 +147,11 @@ async function main() {
           back: await call('ai:back', v.web.webContents, 'https://app.tegami.chat/'),
           backOk: await call('ai:back', v.ai.webContents, 'file:///x/ai/index.html'),
           showFromAi: await call('desktop:show', v.ai.webContents, 'file:///x/ai/index.html', 'main'),
-          secretFromAi: await call('desktop:take-secret', v.ai.webContents, 'file:///x/ai/index.html', 'main'),
+          lockedFromAi: await call('desktop:locked', v.ai.webContents, 'file:///x/ai/index.html', true),
           showFromOutside: await call('desktop:show', v.web.webContents, 'https://example.com/', 'main'),
         };
       });
-      assert(/refused/.test(r.back) && r.backOk === 'allowed' && /refused/.test(r.showFromAi) && /refused/.test(r.secretFromAi) && /refused/.test(r.showFromOutside), JSON.stringify(r));
+      assert(/refused/.test(r.back) && r.backOk === 'allowed' && /refused/.test(r.showFromAi) && /refused/.test(r.lockedFromAi) && /refused/.test(r.showFromOutside), JSON.stringify(r));
     });
 
     await test('the window is marked as the desktop app, so the web app shows its AI screens (the public browser version hides them)', async () => {
@@ -255,7 +255,7 @@ async function main() {
       await until(async () => app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0].isVisible()), 'window not shown');
     });
 
-    await test('two accounts make two views; only the shown one is visible; each view keeps its own unread count; the keys stay in memory and go to the right view', async () => {
+    await test('two accounts make two views; only the shown one is visible; each view keeps its own unread count; each view tells whether its account is locked and every view learns it', async () => {
       await page.evaluate(() => window.tegamiDesktop.reportAccounts({ current: 'main', ids: ['main', 'b2c3d4e5'] }));
       await until(async () => (await app.evaluate(() => Object.keys(globalThis.__tegami.accountViews()).sort().join(','))) === 'b2c3d4e5,main', 'the second view was not made');
       const second = () => app.windows().find((w) => w.url().includes('view=b2c3d4e5') || (w !== page && w.url().startsWith(ORIGIN)));
@@ -276,18 +276,23 @@ async function main() {
       await until(async () => (await app.evaluate(() => globalThis.__tegami.badge)) === 5, 'the badge is not the sum of both views');
       await w2.evaluate(() => (document.title = 'Tegami'));
       await page.evaluate(() => (document.title = 'Tegami'));
-      // Keys: only a view of that account may take its key; nothing is on disk.
-      const sk = 'ab'.repeat(32);
-      const pk = 'cd'.repeat(32);
-      await w2.evaluate(async ([pubkey, skHex]) => { await window.tegamiDesktop.reportAccounts({ current: 'b2c3d4e5', ids: ['b2c3d4e5'] }); await window.tegamiDesktop.secretReady({ accountId: 'b2c3d4e5', pubkey, skHex }); }, [pk, sk]);
-      assert((await w2.evaluate(() => window.tegamiDesktop.takeSecret('b2c3d4e5')))?.skHex === sk, 'the account view did not get its key');
-      assert((await page.evaluate(() => window.tegamiDesktop.takeSecret('b2c3d4e5'))) === null, 'another view got the key');
-      assert((await app.evaluate(() => globalThis.__tegami.secretCount())) === 1, 'the shell does not hold the key');
-      // Removing the account closes its view and drops its key.
-      await w2.evaluate(() => window.tegamiDesktop.accountRemoved('b2c3d4e5'));
+      // Locked state: each view reports its own account; every view gets the map, by account id.
+      await w2.evaluate(async () => { await window.tegamiDesktop.reportAccounts({ current: 'b2c3d4e5', ids: ['b2c3d4e5'] }); await window.tegamiDesktop.reportLocked(true); });
+      await page.evaluate(() => void window.tegamiDesktop.lockedByAccount((m) => (window.__locked = m)));
+      await until(async () => (await page.evaluate(() => window.__locked?.b2c3d4e5)) === true, 'the locked state of the second account was not delivered', 3000);
+      assert((await page.evaluate(() => window.__locked?.main)) !== true, 'the first account is marked locked');
+      assert((await app.evaluate(() => globalThis.__tegami.locked().b2c3d4e5)) === true, 'the shell does not hold the locked state');
+      await w2.evaluate(() => window.tegamiDesktop.reportLocked(false));
+      await until(async () => (await page.evaluate(() => window.__locked?.b2c3d4e5)) === false, 'the unlock was not delivered', 3000);
+      // Removing the account closes its view.
+      await w2.evaluate(() => window.tegamiDesktop.accountRemoved('b2c3d4e5')).catch(() => {}); // the view closes while it asks
       await until(async () => (await app.evaluate(() => Object.keys(globalThis.__tegami.accountViews()).join(','))) === 'main', 'the view was not closed');
-      assert((await app.evaluate(() => globalThis.__tegami.secretCount())) === 0, 'the key stayed in memory');
+      assert(!('b2c3d4e5' in (await app.evaluate(() => globalThis.__tegami.locked()))), 'the locked state stayed');
       assert((await app.evaluate(() => globalThis.__tegami.shown())) === 'main', 'did not go back to the first account');
+      // The sealed copy of every key that an earlier version kept is removed at startup.
+      await page.evaluate(() => localStorage.setItem('tegami.desktopBundle', 'x'));
+      await page.evaluate(() => setTimeout(() => location.reload(), 0)).catch(() => {});
+      await until(async () => (await page.evaluate(() => localStorage.getItem('tegami.desktopBundle')).catch(() => 'x')) === null, 'the old bundle stayed', 10000);
     });
 
     await test('the user agent is a plain Chrome (no Electron or app token, for Turnstile), and an account being added is closed again by cancelling', async () => {

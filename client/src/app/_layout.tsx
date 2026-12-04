@@ -16,6 +16,7 @@ import { RegisterGate } from '@/components/register-gate';
 import { usePalette } from '@/constants/theme';
 import { goToAccount } from '@/components/account-list';
 import { accountByKey, accounts, adding, readyAccounts, useAccounts } from '@/lib/accounts';
+import { desktopBridge } from '@/lib/desktop-bridge';
 import { aiFeaturesShown, isAiPage } from '@/lib/features';
 import { k, load } from '@/lib/storage';
 import { takeOpenRequest } from '@/lib/sw-store';
@@ -67,6 +68,10 @@ function Shell() {
   useEffect(() => {
     if (aiPageHidden && status === 'open') router.replace('/' as Href);
   }, [aiPageHidden, status]);
+  // The desktop app's rail marks the accounts that are locked.
+  useEffect(() => {
+    if (status !== 'loading') desktopBridge()?.reportLocked?.(status === 'locked');
+  }, [status]);
   if (status === 'loading') return null;
   // Every screen stays behind the gate until the account is open.
   // Adding an account on a wide screen: the rail stays, so the person can go back to another account.
