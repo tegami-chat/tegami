@@ -258,11 +258,11 @@ const mainButton = (page, name) => (NARROW ? button(page, name) : page.getByRole
 const openAccountList = (page) => (NARROW ? button(page, 'アカウントを切り替える').click() : page.goto(ORIGIN + '/accounts'));
 /** Opens the AI screen: the bottom bar's AI tab on a phone, the 友だちAI tab of the list column on a desktop. */
 const openAi = (page) => (NARROW ? tabBtn(page, 'AI') : listBtn(page, '友だちAI')).click();
-/** Desktop: the open account's button on the rail goes back to the chat list (without a reload, so a locked passkey account stays open). */
-const openChats = (page) => page.locator('[aria-current="true"]').first().click();
-/** Opens settings: the bottom bar's tab on a phone, the gear on the rail on a desktop. */
+/** Desktop: the トーク tab of the list column goes back to the chat list (without a reload, so a locked passkey account stays open). */
+const openChats = (page) => listBtn(page, 'トーク').click();
+/** Opens the account's settings: the bottom bar's tab on a phone, the open account's button on the rail on a desktop. */
 const openSettings = async (page, part) => {
-  await (NARROW ? tabBtn(page, '設定') : button(page, '設定')).click();
+  await (NARROW ? tabBtn(page, '設定') : page.locator('[aria-current="true"]').first()).click();
   // A row of the top list (the rail on a wide screen has buttons of its own: the page's is last).
   if (part) await page.getByRole('button', { name: part, exact: true }).last().click();
 };
@@ -2260,7 +2260,7 @@ async function main() {
       assert((await sealedNames(u.page)).length === 0, 'encrypted records left after logout');
       assert((await u.page.evaluate(() => window.__unknown.length)) === 0, 'logout told the password manager the passkey is gone');
 
-      await button(u.page, 'ログイン').click();
+      await button(u.page, 'パスキーでログイン').click();
       await waitOpen(u.page);
       assert(!(await text(u.page)).includes('パスワード管理アプリか紙に保管してください'), 'a code screen after logging in');
       await waitText(u.page, 'ともだち');
@@ -5519,7 +5519,8 @@ async function main() {
       // After starting, the same switch is in the settings.
       await button(page, 'アカウントを作成').click();
       await waitOpen(page);
-      await openSettings(page);
+      if (NARROW) await openSettings(page);
+      else await button(page, 'アプリの設定').click();
       await waitText(page, '画面の色');
       await button(page, 'ダーク').click();
       const bg = await page.evaluate(() => localStorage.getItem('tegami.theme'));
@@ -5542,7 +5543,7 @@ async function main() {
       // The list stays beside the open chat, with the open chat marked.
       await a.page.goto(ORIGIN + '/');
       await waitOpen(a.page);
-      for (const name of ['あゆみ', 'アカウントを追加', '設定']) assert(await button(a.page, name).first().isVisible(), `no ${name} on the rail`);
+      for (const name of ['あゆみ', 'アカウントを追加', 'アプリの設定']) assert(await button(a.page, name).first().isVisible(), `no ${name} on the rail`);
       for (const name of ['トーク', 'AI']) assert((await button(a.page, name).count()) === 0, `a ${name} button is still on the rail`);
       assert((await button(a.page, '友だち').count()) === 0, 'the rail has a 友だち button');
       for (const name of ['トーク', '友だち', '友だちAI']) assert(await listBtn(a.page, name).isVisible(), `no ${name} in the switch of the list column`);
@@ -5662,6 +5663,32 @@ async function main() {
       await button(p, 'テストA').click();
       await waitAccount(p, 'テストA');
       assert((await button(p, 'テストA').getAttribute('aria-current')) === 'true', 'the account did not switch');
+      // Adding an account keeps the rail: the other accounts are one click away, and キャンセル goes back.
+      await button(p, 'アカウントを追加').click();
+      await button(p, 'アカウントを作成').waitFor();
+      await button(p, 'パスキーでログイン').waitFor();
+      await button(p, 'キャンセル').waitFor();
+      for (const name of ['テストA', 'テストB', 'アプリの設定']) assert(await button(p, name).first().isVisible(), `no ${name} on the rail while adding`);
+      assert((await p.locator('[aria-current="true"]').count()) === 0, 'an account is marked while another is being added');
+      assert((await button(p, 'テストB').getAttribute('title')) === 'テストB', 'the rail button has no tooltip');
+      await railShot(p, '06-アカウントを追加.png');
+      await button(p, 'キャンセル').click();
+      await waitAccount(p, 'テストA');
+      await button(p, 'アカウントを追加').click();
+      await button(p, 'テストB').click();
+      await waitAccount(p, 'テストB');
+      assert((await JSON.parse(await p.evaluate(() => localStorage.getItem('tegami.accounts'))).list.length) === 2, 'adding left an empty account in the list');
+      await button(p, 'テストA').click();
+      await waitAccount(p, 'テストA');
+      // The settings: the app's (rail gear) and the account's (the open account's button).
+      await button(p, 'アプリの設定').click();
+      await waitText(p, '画面の色');
+      assert((await p.getByRole('main').getByText('プロフィール').locator('visible=true').count()) === 0, 'account settings in the app settings');
+      await railShot(p, '07-アプリの設定.png');
+      await button(p, 'テストA').click();
+      await p.getByRole('main').getByRole('button', { name: 'プロフィール', exact: true }).waitFor();
+      assert((await p.getByRole('main').getByText('画面の色').locator('visible=true').count()) === 0, 'the screen colors are still in the account settings');
+      await railShot(p, '08-アカウントの設定.png');
       // The list column: トーク, 友だち, 友だちAI.
       await listBtn(p, '友だちAI').click();
       await waitText(p, 'すべての友だちAIの設定');

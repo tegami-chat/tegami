@@ -330,10 +330,13 @@ export function addAccount() {
   return id;
 }
 
-/** Gives up adding: back to the account that was open before. */
-export function cancelAdd() {
+/**
+ * Gives up adding: back to the account that was open before, or to the one given (the rail's button for another account).
+ * The desktop app closes the adding view (switchAccount tells the shell) and shows that account.
+ */
+export function cancelAdd(to?: string) {
   clearPendingMove();
-  const back = index.back && index.list.some((a) => a.id === index.back) ? index.back : readyAccounts()[0]?.id;
+  const back = to && index.list.some((a) => a.id === to) ? to : index.back && index.list.some((a) => a.id === index.back) ? index.back : readyAccounts()[0]?.id;
   if (back) switchAccount(back);
 }
 

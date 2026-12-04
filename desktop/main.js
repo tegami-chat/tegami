@@ -103,6 +103,18 @@ function sameOrigin(url) {
   }
 }
 
+/**
+ * The user agent of a plain Chrome: Electron's own adds " Electron/x.y.z" and " <app name>/<version>", which Cloudflare Turnstile
+ * can take for a script. Set once on the session before any view loads, and never changed afterwards (a changing one looks odd too).
+ */
+function plainUserAgent(ua) {
+  // The app's own token is " <name>/<version>": cut by words, not by a pattern built from the name.
+  return String(ua)
+    .split(' ')
+    .filter((word) => !/^Electron\//.test(word) && !word.startsWith(`${app.getName()}/`) && !/^tegami-desktop\//i.test(word))
+    .join(' ');
+}
+
 function openOutside(url) {
   try {
     const u = new URL(url);
@@ -121,6 +133,8 @@ function start() {
   }
 
   const ses = session.fromPartition('persist:tegami');
+  ses.setUserAgent(plainUserAgent(ses.getUserAgent()));
+  if (seen) seen.userAgent = ses.getUserAgent();
   ses.setPermissionRequestHandler((wc, permission, callback, details) => {
     callback(ALLOWED.has(permission) && sameOrigin(details.requestingUrl || wc.getURL()));
   });

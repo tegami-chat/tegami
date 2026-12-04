@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { usePalette } from '@/constants/theme';
+import { accounts, readyAccounts } from '@/lib/accounts';
 import { useInsets } from '@/lib/insets';
 import { TURNSTILE_SITEKEY } from '@/lib/register';
 import { inviteCodeOf, useTegami } from '@/lib/tegami';
@@ -93,6 +94,13 @@ export function RegisterGate() {
 
   const s = styles(c);
   const insets = useInsets();
+  // Another account is open on this device: the new one can be dropped (it is not registered, so nothing is lost).
+  const canCancel = registration === 'needed' && readyAccounts().some((a) => a.id !== accounts().current);
+  const cancel = canCancel ? (
+    <Pressable role="button" onPress={() => void removeFromDevice()}>
+      <Text style={s.quiet}>キャンセル</Text>
+    </Pressable>
+  ) : null;
   const pad = { paddingTop: 24 + insets.top, paddingBottom: 24 + insets.bottom };
   if (registration === 'deleted') {
     return (
@@ -144,6 +152,7 @@ export function RegisterGate() {
           }}>
           <Text style={s.action}>ほかの端末から受け取る</Text>
         </Pressable>
+        {cancel}
       </View>
     );
   }
@@ -163,6 +172,7 @@ export function RegisterGate() {
           </Pressable>
         </>
       )}
+      {cancel}
     </View>
   );
 }
@@ -173,5 +183,6 @@ const styles = (c: ReturnType<typeof usePalette>) =>
     title: { fontSize: 20, color: c.text, fontWeight: '600', textAlign: 'center' },
     text: { fontSize: 16, color: c.text, textAlign: 'center' },
     input: { alignSelf: 'stretch', borderWidth: 1, borderColor: c.muted, borderRadius: 10, padding: 12, fontSize: 16, color: c.text },
+    quiet: { fontSize: 14, color: c.muted },
     action: { fontSize: 16, color: c.accent, fontWeight: '600' },
   });

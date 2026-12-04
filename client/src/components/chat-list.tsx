@@ -152,7 +152,15 @@ export function ChatList({
     <View style={s.fill} collapsable={false}>
       {wide ? (
         <View style={s.columnHead}>
-          <ListSwitch value={tab} onChange={setListTab} ai={aiFeaturesShown} />
+          <ListSwitch
+            value={tab}
+            onChange={(t) => {
+              setListTab(t);
+              // Leaves the settings pages (they have no list of their own): the column's tab is the way back.
+              if (pathname.startsWith('/settings') || pathname.startsWith('/app-settings') || pathname === '/call-network') router.navigate('/' as Href);
+            }}
+            ai={aiFeaturesShown}
+          />
           <View style={s.columnButtons}>
             {tab === 'chats' && (
               <Link href="/group" asChild>

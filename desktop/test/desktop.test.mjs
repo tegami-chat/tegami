@@ -290,6 +290,21 @@ async function main() {
       assert((await app.evaluate(() => globalThis.__tegami.shown())) === 'main', 'did not go back to the first account');
     });
 
+    await test('the user agent is a plain Chrome (no Electron or app token, for Turnstile), and an account being added is closed again by cancelling', async () => {
+      const ua = await app.evaluate(() => globalThis.__tegami.userAgent);
+      assert(/Chrome\/\d/.test(ua) && !/Electron|tegami/i.test(ua), `user agent: ${ua}`);
+      assert((await page.evaluate(() => navigator.userAgent)) === ua, 'the page sees another user agent');
+      // showAccount for an id nobody knows makes its view (the account being added); cancelling shows the other one and removes that view.
+      await page.evaluate(() => window.tegamiDesktop.showAccount('c3d4e5f6'));
+      await until(async () => (await app.evaluate(() => Object.keys(globalThis.__tegami.accountViews()).sort().join(','))) === 'c3d4e5f6,main', 'the view of the account being added was not made');
+      assert((await app.evaluate(() => globalThis.__tegami.shown())) === 'c3d4e5f6', 'the new view is not shown');
+      const adding = () => app.windows().find((w) => w.url().includes('view=c3d4e5f6') || (w !== page && w.url().startsWith(ORIGIN)));
+      await until(() => adding(), 'the adding view did not load', 20000);
+      await adding().evaluate(async () => { await window.tegamiDesktop.showAccount('main'); await window.tegamiDesktop.accountRemoved('c3d4e5f6'); });
+      await until(async () => (await app.evaluate(() => Object.keys(globalThis.__tegami.accountViews()).join(','))) === 'main', 'cancelling did not close the adding view');
+      assert((await app.evaluate(() => globalThis.__tegami.shown())) === 'main', 'did not go back to the first account');
+    });
+
     // Opt-in (PASSKEY=1): it opens the real Windows Hello window, which a person has to cancel.
     // Electron cannot close that window itself, and quitting while it is open hangs until it closes.
     if (process.env.PASSKEY) await test('the passkey prompt opens from "アカウントを作成" (a person cancels the Windows Hello window)', async () => {

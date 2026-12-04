@@ -9,13 +9,13 @@ import { AiConfirm } from '@/components/ai-confirm';
 import { AiProposals } from '@/components/ai-proposals';
 import { CallScreen } from '@/components/call-screen';
 import { CodeScreen } from '@/components/code-screen';
-import { DesktopShell } from '@/components/desktop-shell';
+import { AddingShell, DesktopShell } from '@/components/desktop-shell';
 import { Gate } from '@/components/gate';
 import { NameGate, useNameAsked } from '@/components/name-gate';
 import { RegisterGate } from '@/components/register-gate';
 import { usePalette } from '@/constants/theme';
 import { goToAccount } from '@/components/account-list';
-import { accountByKey, accounts, useAccounts } from '@/lib/accounts';
+import { accountByKey, accounts, adding, readyAccounts, useAccounts } from '@/lib/accounts';
 import { aiFeaturesShown, isAiPage } from '@/lib/features';
 import { k, load } from '@/lib/storage';
 import { takeOpenRequest } from '@/lib/sw-store';
@@ -69,11 +69,14 @@ function Shell() {
   }, [aiPageHidden, status]);
   if (status === 'loading') return null;
   // Every screen stays behind the gate until the account is open.
-  if (status !== 'open') return <Gate locked={status === 'locked'} />;
+  // Adding an account on a wide screen: the rail stays, so the person can go back to another account.
+  if (status !== 'open') return wide && adding() ? <AddingShell><Gate locked={status === 'locked'} /></AddingShell> : <Gate locked={status === 'locked'} />;
   // A new account's recovery code comes first: nothing else until the person says they kept it.
   if (newCode) return <CodeScreen code={newCode} onKept={dismissNewCode} />;
   // Not registered with the relay (no invite code): the Turnstile check first.
-  if (registration === 'needed' || registration === 'blocked' || registration === 'deleted') return <RegisterGate />;
+  if (registration === 'needed' || registration === 'blocked' || registration === 'deleted') {
+    return wide && registration === 'needed' && readyAccounts().some((a) => a.id !== accounts().current) ? <AddingShell registering><RegisterGate /></AddingShell> : <RegisterGate />;
+  }
   // A new account: ask once for a name (an account moved from another device brings its own).
   // The stored name is read too, because the state fills in a moment after the account opens.
   const named = myName.trim() || load<string>(k('myName'), '').trim();
@@ -99,6 +102,7 @@ function Shell() {
         <Stack.Screen name="add" options={{ title: '友だち追加', ...top }} />
         <Stack.Screen name="connect-ai" options={{ title: '友だちAIを追加', ...top }} />
         <Stack.Screen name="group" options={{ title: 'グループを作る', ...top }} />
+        <Stack.Screen name="app-settings" options={{ title: 'アプリの設定', ...top }} />
         <Stack.Screen name="settings/profile" options={{ title: 'プロフィール' }} />
         <Stack.Screen name="settings/account" options={{ title: 'アカウント' }} />
         <Stack.Screen name="settings/export-key" options={{ title: '秘密鍵を書き出す' }} />

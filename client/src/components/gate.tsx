@@ -168,6 +168,14 @@ export function Gate({ locked }: { locked: boolean }) {
             </Pressable>
           </>
         )}
+        {canCancel && (
+          <Pressable style={s.quiet} onPress={() => {
+              takeRestoredKeys();
+              cancelAdd();
+            }} role="button">
+            <Text style={s.quietText}>キャンセル</Text>
+          </Pressable>
+        )}
       </Frame>
     );
   }
@@ -229,7 +237,7 @@ export function Gate({ locked }: { locked: boolean }) {
           </Pressable>
           {!locked && !moved && Platform.OS === 'web' && passkeysAvailable() && (
             <Pressable style={({ pressed }) => [s.outlined, busy && s.busy, pressed && s.pressed]} onPress={login} disabled={busy} role="button">
-              <Text style={s.outlinedText}>ログイン</Text>
+              <Text style={s.outlinedText}>パスキーでログイン</Text>
             </Pressable>
           )}
         </>

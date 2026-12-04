@@ -73,9 +73,6 @@ export function AiHome({ othersAi = false }: { othersAi?: boolean }) {
         ))}
         {phoneName && <LinkRow icon="smart-toy" symbol="sparkles" label={phoneName} value={PHONE_AI_TAG} testID="ai-tab-phone-row" onPress={() => go('/ai/phone')} />}
         <LinkRow icon="add" symbol="plus" label="友だちAIを追加" testID="add-ai-row" onPress={() => setAdding(true)} />
-        {typeof desktopBridge()?.openAi === 'function' && (
-          <LinkRow label="このパソコンの友だちAIを管理" testID="manage-desktop-ai" onPress={() => desktopBridge()?.openAi?.('home')} />
-        )}
       </SettingsSection>
 
       <SettingsSection title="すべての友だちAIの設定">

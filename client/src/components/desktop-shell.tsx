@@ -7,9 +7,10 @@ import { accountName, goToAccount, startAddingAccount } from '@/components/accou
 import { Avatar } from '@/components/avatar';
 import { ChatList } from '@/components/chat-list';
 import { Palette, usePalette } from '@/constants/theme';
-import { readyAccounts, useAccounts, useNewMarks, type AccountEntry } from '@/lib/accounts';
+import { accounts, cancelAdd, readyAccounts, removeAccountHere, useAccounts, useNewMarks, type AccountEntry } from '@/lib/accounts';
 import { desktopBridge, useDesktopUnread } from '@/lib/desktop-bridge';
 import { setListTab, type PressState } from '@/lib/layout';
+import { takeRestoredKeys } from '@/lib/recovery';
 import { useTegami } from '@/lib/tegami';
 
 /** Width of the chat list column (Telegram 260 to 540, Signal 280 to 380). */
@@ -17,7 +18,7 @@ const LIST_WIDTH = 340;
 
 /**
  * The desktop layout (a wide browser window): a rail on the far left (one button per account, 「＋」 to add one,
- * 設定), the list column (the chats, the friends or the friend AIs, switched at its top) beside it, and the
+ * アプリの設定), the list column (the chats, the friends or the friend AIs, switched at its top) beside it, and the
  * screen that is open (a chat, settings, adding a friend) taking the rest.
  */
 export function DesktopShell({ children }: { children: ReactNode }) {
@@ -36,7 +37,22 @@ export function DesktopShell({ children }: { children: ReactNode }) {
   );
 }
 
-function Rail() {
+/** The rail beside the first screen while an account is being added, so the person can go back to another account. */
+export function AddingShell({ children, registering = false }: { children: ReactNode; registering?: boolean }) {
+  const c = usePalette();
+  const s = styles(c);
+  return (
+    <View style={s.row}>
+      <Rail adding={registering ? 'registering' : 'starting'} />
+      <View style={s.main} role="main">
+        {children}
+      </View>
+    </View>
+  );
+}
+
+/** `adding`: an account is being added, on its first screen ('starting') or at the check that registers its new key ('registering'). */
+function Rail({ adding: addingMode }: { adding?: 'starting' | 'registering' }) {
   const c = usePalette();
   const s = styles(c);
   const { myAvatar, unread } = useTegami();
@@ -45,17 +61,34 @@ function Rail() {
   const marks = useNewMarks();
   const desktopUnread = useDesktopUnread();
   const unreadAll = Object.values(unread).reduce((n, x) => n + x, 0);
-  const inSettings = path.startsWith('/settings') || path === '/call-network';
+  const inAppSettings = path.startsWith('/app-settings');
+  // An account is being added: its first screen shows beside the rail.
+  const addingNow = !!addingMode;
 
   // The open account shows its own messages; the others show what was told since they were last open
   // (the desktop app counts per account itself, and says so when it can).
   const countOf = (a: AccountEntry) =>
     a.id === index.current ? unreadAll : desktopUnread ? (desktopUnread[a.id] ?? 0) : a.pubkey ? (marks[a.pubkey] ?? 0) : 0;
-  const open = (a: AccountEntry) => {
+  const open = async (a: AccountEntry) => {
+    if (addingMode === 'starting') {
+      // Leaves the account being added (the desktop app closes its view) for this one.
+      takeRestoredKeys();
+      cancelAdd(a.id);
+      return;
+    }
+    if (addingMode === 'registering') {
+      // The new key is not registered yet and has nothing in it: it goes, and the account clicked opens.
+      await removeAccountHere(index.current);
+      if (accounts().current !== a.id) {
+        const show = desktopBridge()?.showAccount;
+        if (typeof show === 'function') show(a.id);
+        else goToAccount(a.id);
+      }
+      return;
+    }
     if (a.id === index.current) {
-      // The open account's button goes back to its chat list.
-      setListTab('chats');
-      if (!path.startsWith('/chat/') && path !== '/') router.navigate('/' as Href);
+      // The open account's button opens that account's settings.
+      router.navigate('/settings' as Href);
       return;
     }
     const show = desktopBridge()?.showAccount;
@@ -65,8 +98,8 @@ function Rail() {
 
   return (
     <View style={s.rail}>
-      {readyAccounts(index).map((a) => {
-        const current = a.id === index.current;
+      {readyAccounts(index).filter((a) => !addingMode || a.id !== index.current).map((a) => {
+        const current = !addingNow && a.id === index.current;
         const name = accountName(a);
         const count = countOf(a);
         return (
@@ -75,7 +108,9 @@ function Rail() {
             role="button"
             aria-label={name}
             aria-current={current ? 'true' : undefined}
-            onPress={() => open(a)}
+            // The browser's tooltip: accounts with the same first letter are told apart by their name.
+            ref={(el: unknown) => (el as HTMLElement | null)?.setAttribute?.('title', name)}
+            onPress={() => void open(a)}
             style={({ hovered }: PressState) => [s.account, hovered && s.railHover, current && s.railOn]}>
             <Avatar name={name} file={current ? myAvatar : undefined} size={40} />
             {count > 0 && (
@@ -86,9 +121,9 @@ function Rail() {
           </Pressable>
         );
       })}
-      <RailButton icon="add" label="アカウントを追加" on={false} onPress={startAddingAccount} />
+      <RailButton icon="add" label="アカウントを追加" on={addingNow} onPress={addingNow ? () => {} : startAddingAccount} />
       <View style={s.grow} />
-      <RailButton icon="settings" label="設定" on={inSettings} onPress={() => router.push('/settings' as Href)} />
+      <RailButton icon="settings" label="アプリの設定" on={inAppSettings} onPress={() => router.push('/app-settings' as Href)} />
     </View>
   );
 }

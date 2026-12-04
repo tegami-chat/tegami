@@ -1,17 +1,17 @@
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { router, type Href } from 'expo-router';
 import { useState } from 'react';
-import { Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { Avatar } from '@/components/avatar';
-import { CustomRow, LinkRow, SettingsPage, SettingsSection, SwitchRow, ThemeRow, ValueRow, settingsStyles } from '@/components/settings-ui';
+import { AppSettingsSections } from '@/components/app-settings';
+import { CustomRow, LinkRow, SettingsPage, SettingsSection, SwitchRow, ValueRow, settingsStyles } from '@/components/settings-ui';
 import { Palette, usePalette } from '@/constants/theme';
 import { useCallNetwork } from '@/lib/call-network';
 import { FEEDBACK_PUBKEY, openFeedback } from '@/lib/feedback';
 import { pushState, type PushState } from '@/lib/push';
+import { useWide } from '@/lib/layout';
 import { shortId, useTegami } from '@/lib/tegami';
-
-const STATS_URL = 'https://relay.tegami.chat/stats';
 
 /**
  * The top of the settings: one row per area. A row opens the area's own page, or is the switch
@@ -23,6 +23,8 @@ export default function Settings() {
   const s = { ...settingsStyles(c), ...styles(c) };
   const { myName, myAvatar, me, protectedByPasskey, passkeyStore, setNotifications, recoveryBehind } = useTegami();
   const callNet = useCallNetwork();
+  // A wide screen has the app's settings on the rail's gear; the phone's one list has both.
+  const wide = useWide();
 
   const [push, setPush] = useState<PushState>(() => pushState());
   const [pushBusy, setPushBusy] = useState(false);
@@ -87,15 +89,13 @@ export default function Settings() {
         {Platform.OS === 'web' && (
           <LinkRow icon="call" symbol="phone" label="通話の中継" value={(callNet.own ? '自分のサーバー' : 'Tegamiのサーバー') + (callNet.relayOnly ? '、常に中継' : '')} onPress={() => go('/call-network')} />
         )}
-        <ThemeRow icon="dark-mode" symbol="moon" />
       </SettingsSection>
 
       <SettingsSection>
         <LinkRow icon="mail-outline" symbol="envelope" label="意見を送る" onPress={feedback} />
-        <LinkRow icon="bar-chart" symbol="chart.bar" label="Tegami全体の利用状況" onPress={() => void Linking.openURL(STATS_URL)} />
-        <LinkRow icon="description" symbol="doc.text" label="利用規約" onPress={() => go('/settings/terms')} />
-        <LinkRow icon="privacy-tip" symbol="checkmark.shield" label="プライバシーポリシー" onPress={() => go('/settings/policy')} />
       </SettingsSection>
+
+      {!wide && <AppSettingsSections />}
     </SettingsPage>
   );
 }
