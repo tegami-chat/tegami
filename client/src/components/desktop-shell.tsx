@@ -61,13 +61,13 @@ export function AddingShell({ children, registering = false }: { children: React
  * and アプリの設定 opens beside the rail with no account key (nothing of the account is read there).
  * The open account's button comes back to the lock screen.
  */
-export function LockedShell({ children }: { children: ReactNode }) {
+export function LockedShell({ children, first = false }: { children: ReactNode; first?: boolean }) {
   const c = usePalette();
   const s = styles(c);
   const [view, setView] = useState<'lock' | 'settings'>('lock');
   return (
     <View style={s.row}>
-      <Rail locked={{ view, show: setView }} />
+      <Rail locked={{ view, show: setView, first }} />
       <View style={s.main} role="main">
         {view === 'settings' ? (
           <SettingsPage>
@@ -82,7 +82,7 @@ export function LockedShell({ children }: { children: ReactNode }) {
 }
 
 /** `adding`: an account is being added, on its first screen ('starting') or at the check that registers its new key ('registering'). */
-function Rail({ adding: addingMode, locked }: { adding?: 'starting' | 'registering'; locked?: { view: 'lock' | 'settings'; show: (v: 'lock' | 'settings') => void } }) {
+function Rail({ adding: addingMode, locked }: { adding?: 'starting' | 'registering'; locked?: { view: 'lock' | 'settings'; show: (v: 'lock' | 'settings') => void; first?: boolean } }) {
   const c = usePalette();
   const s = styles(c);
   const { myAvatar, unread } = useTegami();
@@ -103,6 +103,11 @@ function Rail({ adding: addingMode, locked }: { adding?: 'starting' | 'registeri
   // (the desktop app counts per account itself, and says so when it can).
   const countOf = (a: AccountEntry) =>
     a.id === index.current ? unreadAll : desktopUnread ? (desktopUnread[a.id] ?? 0) : a.pubkey ? (marks[a.pubkey] ?? 0) : 0;
+  // Beside a lock screen or the first screen: shows this view (closing the friend AIs) on the lock screen or アプリの設定.
+  const showHere = (v: 'lock' | 'settings') => {
+    if (aiShown) desktopBridge()?.showAccount?.(index.current);
+    locked?.show(v);
+  };
   const open = async (a: AccountEntry) => {
     if (addingMode === 'starting') {
       // Leaves the account being added (the desktop app closes its view) for this one.
@@ -172,10 +177,15 @@ function Rail({ adding: addingMode, locked }: { adding?: 'starting' | 'registeri
           </Pressable>
         );
       })}
-      <RailButton icon="add" label="アカウントを追加" on={addingNow} onPress={addingNow ? () => {} : startAddingAccount} />
+      {locked?.first ? (
+        // No account on this device: the button comes back to the first screen (from the friend AIs or アプリの設定).
+        <RailButton icon="add" label="アカウントを作成" on={locked.view === 'lock' && !aiShown} onPress={() => showHere('lock')} />
+      ) : (
+        <RailButton icon="add" label="アカウントを追加" on={addingNow} onPress={addingNow ? () => {} : startAddingAccount} />
+      )}
       <View style={s.grow} />
       {typeof openAi === 'function' && <RailButton icon="smart-toy" label="このパソコンの友だちAI" on={aiShown} warning={aiTrouble} onPress={aiShown ? () => {} : () => openAi('home')} />}
-      <RailButton icon="settings" label="アプリの設定" on={inAppSettings} onPress={locked ? () => locked.show('settings') : () => router.push('/app-settings' as Href)} />
+      <RailButton icon="settings" label="アプリの設定" on={inAppSettings} onPress={locked ? () => showHere('settings') : () => router.push('/app-settings' as Href)} />
     </View>
   );
 }

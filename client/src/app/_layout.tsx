@@ -79,6 +79,8 @@ function Shell() {
     if (wide && adding()) return <AddingShell><Gate locked={status === 'locked'} /></AddingShell>;
     // The lock screen of an account: the rail beside it, so the other accounts and アプリの設定 are reachable.
     if (wide && status === 'locked') return <LockedShell><Gate locked /></LockedShell>;
+    // The desktop app with no account left: the rail beside the first screen, so the friend AIs and アプリの設定 stay reachable.
+    if (wide && typeof desktopBridge()?.openAi === 'function' && readyAccounts().length === 0) return <LockedShell first><Gate locked={false} /></LockedShell>;
     return <Gate locked={status === 'locked'} />;
   }
   // A new account's recovery code comes first: nothing else until the person says they kept it.
