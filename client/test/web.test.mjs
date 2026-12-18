@@ -598,9 +598,9 @@ async function main() {
         const p = u.page;
         const aiWords = async () => (await text(p)).match(/AIの|AIで|AIに|自分の友だちAI|AIを|AI友だち|友だちAI|下書き|動いている|止まっている/g) ?? [];
         // The first screen does not offer AI.
-        await waitText(p, 'はじめる');
+        await waitText(p, 'アカウントを作成');
         assert(!(await text(p)).includes('AIを自由に使う'), 'the first screen offers AI');
-        await button(p, 'はじめる').click();
+        await button(p, 'アカウントを作成').click();
         await button(p, 'パスキーを使わずに始める').click();
         await waitOpen(p);
         // Two friends: a person and an AI (added by its link, as any contact).
@@ -641,13 +641,13 @@ async function main() {
           if (isPerson) assert(t.includes('通報'), `the chat info did not open: ${t.replace(/\s+/g, ' ').slice(0, 200)}`);
           assert(!/AIの設定|AIに任せること|AIの詳しい情報|自分の友だちAI|友だちAI/.test(t), `AI rows in the chat info: ${t.replace(/\s+/g, ' ').slice(0, 300)}`);
         }
-        // Settings: no AI rows. The 「AIに読ませない」 setting is in プライバシー instead.
+        // Settings: no AI rows. The 「送ったメッセージを相手のAIに読ませる」 setting is in プライバシー instead.
         await p.goto(NOAI_ORIGIN + '/settings');
         await waitText(p, 'プライバシー');
         assert((await p.getByRole('button', { name: 'AI', exact: true }).count()) === 0 && (await p.getByRole('tab', { name: /^AI/ }).count()) === 0, 'the AI row or tab is shown');
         assert(!(await text(p)).includes('AIのAPIキー'), 'the API key row is shown');
         await p.goto(NOAI_ORIGIN + '/settings/privacy');
-        await waitText(p, '自分のメッセージを相手のAIに読ませない');
+        await waitText(p, '送ったメッセージを相手のAIに読ませる');
         // The addresses of AI screens lead back to the chat list.
         for (const path of ['/ai', '/ai/phone', '/ai/log', '/ai/phone-chat', `/ai/mine/${aiHex}`, '/ai/level?layer=all', `/ai-about/${aiHex}`]) {
           await p.goto(NOAI_ORIGIN + path);
@@ -660,11 +660,14 @@ async function main() {
         await u.context.close();
         // The desktop app's window (marked by its preload) shows the same build with the AI screens.
         const d = await newUser(browser, { prf: false, origin: NOAI_ORIGIN, desktop: true });
-        await button(d.page, 'はじめる').click();
+        // As desktop/preload.js: the window can open the friend AIs screen (the account rail shows its button then).
+        await d.context.addInitScript(() => { window.tegamiDesktop = { desktop: true, openAi: (w) => { window.__openAi = w; } }; });
+        await button(d.page, 'アカウントを作成').click();
         await button(d.page, 'パスキーを使わずに始める').click();
         await waitOpen(d.page);
         await d.page.goto(NOAI_ORIGIN + '/settings');
-        await (NARROW ? tabBtn(d.page, 'AI') : button(d.page, 'AI').first()).waitFor({ timeout: 10000 });
+        // A wide window keeps the way in on the account rail (このパソコンの友だちAI), a narrow one in the AI tab.
+        await (NARROW ? tabBtn(d.page, 'AI') : button(d.page, 'このパソコンの友だちAI')).waitFor({ timeout: 10000 });
         await d.page.goto(NOAI_ORIGIN + '/ai');
         await waitText(d.page, '友だちAI');
         await d.context.close();
