@@ -1,9 +1,8 @@
 import { router } from 'expo-router';
 import { useState } from 'react';
-import { Modal, Platform, Pressable, Share, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, Share, StyleSheet, Text, View } from 'react-native';
 
-import { AccountList } from '@/components/account-list';
-import { CodeScreen } from '@/components/code-screen';
+import { AccountList, LogoutFlow } from '@/components/account-list';
 import { Dialog, DialogLayer } from '@/components/dialog';
 import { ActionRow, CustomRow, LinkRow, PersonRow, SettingsPage, SettingsSection, TextRow, ValueRow, settingsStyles } from '@/components/settings-ui';
 import { Palette, usePalette } from '@/constants/theme';
@@ -23,10 +22,7 @@ export default function AccountSettings() {
     turnOffRecovery,
     recoveryBehind,
     me,
-    removeFromDevice,
     deleteAccount,
-    prepareLogout,
-    codeForLogout,
     devices,
     thisDeviceId,
     deviceLogoutAsked,
@@ -34,12 +30,8 @@ export default function AccountSettings() {
     startMove,
   } = useTegami();
   const accountLabel = myName || (me ? shortId(me) : '');
-  // 'logout' (the person can log back in with this passkey), 'logout-cannot' (they could not: write the code down
-  // first), 'logout-pending' (the first backup is not uploaded yet: not now).
-  const [confirm, setConfirm] = useState<null | 'logout' | 'logout-cannot' | 'logout-pending' | 'everywhere' | 'move'>(null);
-  const [logoutBusy, setLogoutBusy] = useState(false);
-  // The recovery code shown before such a logout. Pressing 保管しました logs out.
-  const [logoutCode, setLogoutCode] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState<null | 'everywhere' | 'move'>(null);
+  const [loggingOut, setLoggingOut] = useState(false);
   // The device whose logout the person is being asked to confirm.
   const [logoutOf, setLogoutOf] = useState<{ id: string; n: string } | null>(null);
   const [askFailed, setAskFailed] = useState(false);
@@ -47,47 +39,6 @@ export default function AccountSettings() {
   const [deleteFailed, setDeleteFailed] = useState(false);
   const [moving, setMoving] = useState(false);
   const [moveFailed, setMoveFailed] = useState(false);
-
-  function leave() {
-    try {
-      if (router.canDismiss()) router.dismissAll();
-      router.replace('/');
-    } catch {
-      // Nothing to leave.
-    }
-  }
-
-  async function removeHere() {
-    setConfirm(null);
-    leave();
-    await removeFromDevice();
-  }
-
-  // Logging out asks for the passkey first, to check the person can log back in with it.
-  async function startLogout() {
-    setLogoutBusy(true);
-    setRecoveryFailed(null);
-    try {
-      const r = await prepareLogout();
-      setConfirm(r === 'ok' ? 'logout' : r === 'cannot' ? 'logout-cannot' : 'logout-pending');
-    } catch {
-      // The passkey prompt was cancelled: nothing changes.
-    } finally {
-      setLogoutBusy(false);
-    }
-  }
-
-  async function showLogoutCode() {
-    setConfirm(null);
-    setLogoutBusy(true);
-    try {
-      setLogoutCode(await codeForLogout());
-    } catch {
-      setRecoveryFailed('make');
-    } finally {
-      setLogoutBusy(false);
-    }
-  }
 
   async function moveAway() {
     setConfirm(null);
@@ -180,57 +131,16 @@ export default function AccountSettings() {
 
   const dialogs = (
     <>
-    <Modal visible={!!logoutCode} animationType="slide" presentationStyle={Platform.OS === 'ios' ? 'pageSheet' : 'fullScreen'} onRequestClose={() => {}}>
-      {logoutCode && (
-        <CodeScreen
-          inSheet={Platform.OS === 'ios'}
-          code={logoutCode}
-          onKept={() => {
-            setLogoutCode(null);
-            void removeHere();
-          }}
-        />
-      )}
-    </Modal>
+    {loggingOut && <LogoutFlow withCode onClose={() => setLoggingOut(false)} />}
     <DialogLayer visible={!!confirm || !!logoutOf} onRequestClose={() => { setConfirm(null); setLogoutOf(null); }}>
-      {confirm === 'logout' && (
-        <Dialog
-          title="ログアウトしますか？"
-          text="このパスキーで、またログインできます。30日より前のトークは戻りません。"
-          onClose={() => setConfirm(null)}
-          buttons={[
-            { label: 'キャンセル', variant: 'outlined', onPress: () => setConfirm(null) },
-            { label: 'ログアウト', variant: 'danger', onPress: () => void removeHere() },
-          ]}
-        />
-      )}
-      {confirm === 'logout-cannot' && (
-        <Dialog
-          title={protectedByPasskey ? 'このパスキーでは、またログインできません' : 'ログアウトすると、このアカウントに戻れません'}
-          text={protectedByPasskey ? 'ログアウトする前に、復旧コードを書き留めてください。' : 'この端末にだけ鍵があります。復旧コードを書き留めてから、ログアウトしてください。'}
-          onClose={() => setConfirm(null)}
-          buttons={[
-            { label: '復旧コードを表示', variant: 'danger', onPress: () => void showLogoutCode() },
-            { label: 'キャンセル', variant: 'outlined', onPress: () => setConfirm(null) },
-          ]}
-        />
-      )}
-      {confirm === 'logout-pending' && (
-        <Dialog
-          title="いまはログアウトできません"
-          text="復旧コードを預けられませんでした。時間をおいてやり直してください。"
-          onClose={() => setConfirm(null)}
-          buttons={[{ label: '閉じる', variant: 'outlined', onPress: () => setConfirm(null) }]}
-        />
-      )}
       {logoutOf && (
         <Dialog
           title={`${logoutOf.n}からログアウトしますか？`}
-          text={`${logoutOf.n}にログアウトを頼みます。${logoutOf.n}が次にTegamiを開いた時に、その端末のアカウントとトークが消えます。電源が入っていない端末や、なくした端末は、頼みを受け取れないことがあります。なくした時は「新しいアカウントに引っ越す」を使ってください。`}
+          text={`${logoutOf.n}は、次にTegamiを開いた時にログアウトします。`}
           onClose={() => setLogoutOf(null)}
           buttons={[
             { label: 'キャンセル', variant: 'outlined', onPress: () => setLogoutOf(null) },
-            { label: '頼む', variant: 'danger', onPress: () => void askLogout() },
+            { label: 'ログアウト', variant: 'danger', onPress: () => void askLogout() },
           ]}
         />
       )}
@@ -277,14 +187,14 @@ export default function AccountSettings() {
 
       <SettingsSection
         title="ログイン中の端末"
-        footer={[askFailed && failed('ログアウトを頼む'), 'ほかの端末は、次にTegamiを開いた時にログアウトします。']}>
+        footer={[askFailed && 'ログアウトできませんでした。通信を確認して、もう一度試してください。', 'ほかの端末は、次にTegamiを開いた時にログアウトします。']}>
         {rows.map((d) => (
           <PersonRow
             key={d.id}
             testID={`device-${d.id === thisDeviceId ? 'this' : d.id}`}
             label={d.n}
             detail={usedAt(d.at)}
-            side={d.id === thisDeviceId ? 'この端末' : deviceLogoutAsked[d.id] && deviceLogoutAsked[d.id] >= d.at - 5 ? 'ログアウトを頼みました' : undefined}
+            side={d.id === thisDeviceId ? 'この端末' : deviceLogoutAsked[d.id] && deviceLogoutAsked[d.id] >= d.at - 5 ? '次に開いた時にログアウト' : undefined}
             actionLabel={d.id === thisDeviceId || (deviceLogoutAsked[d.id] && deviceLogoutAsked[d.id] >= d.at - 5) ? undefined : 'ログアウト'}
             actionAriaLabel={`${d.n}からログアウト`}
             onAction={() => setLogoutOf({ id: d.id, n: d.n })}
@@ -329,7 +239,7 @@ export default function AccountSettings() {
       </SettingsSection>
 
       <SettingsSection footer={[deleteFailed && failed('アカウントを削除'), moveFailed && failed('引っ越しを始める')]}>
-        <ActionRow label="ログアウト" danger onPress={startLogout} disabled={deleting || logoutBusy} />
+        <ActionRow label="ログアウト" danger onPress={() => setLoggingOut(true)} disabled={deleting} />
         <ActionRow label={moving ? '引っ越しています' : '新しいアカウントに引っ越す'} danger onPress={() => setConfirm('move')} disabled={deleting || moving} />
         <ActionRow label={deleting ? '削除しています' : 'アカウントを削除'} danger onPress={() => setConfirm('everywhere')} disabled={deleting} />
       </SettingsSection>

@@ -27,7 +27,8 @@ export const TRANSFER_SECONDS = 10 * 60;
 
 // Set when this device has just taken over an account through a link, so the /link
 // screen sends the person to their chats instead of saying an account is already here.
-export const arrival = { moved: false, pasting: false };
+// `loggedOut`: another device asked this one to log out; the first screen says so once (it is dropped after a few seconds).
+export const arrival = { moved: false, pasting: false, loggedOut: false };
 
 // The one-time key from a link (https://app.tegami.chat/link#k=...). Taken out of the
 // address bar as soon as the app loads, before the router reads the address, so a

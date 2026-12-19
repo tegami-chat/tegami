@@ -2,7 +2,7 @@ import { getPublicKey } from 'nostr-tools/pure';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Image, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 
-import { AccountList, accountName, goToAccount } from '@/components/account-list';
+import { AccountList, LogoutFlow, accountName, goToAccount } from '@/components/account-list';
 import { ThemeSwitch } from '@/components/theme-switch';
 import { Palette, usePalette } from '@/constants/theme';
 import { aiFeaturesShown } from '@/lib/features';
@@ -44,6 +44,12 @@ export function Gate({ locked }: { locked: boolean }) {
     return sent;
   });
   const [pasted, setPasted] = useState('');
+  // This device was logged out from another one: said once, on the first screen that follows.
+  const [loggedOutByOther] = useState(() => {
+    const v = !locked && arrival.loggedOut;
+    arrival.loggedOut = false;
+    return v;
+  });
 
   function receivePasted() {
     const k = transferKey(pasted);
@@ -56,6 +62,8 @@ export function Gate({ locked }: { locked: boolean }) {
   // Restoring with a recovery code after losing every device.
   const [restoring, setRestoring] = useState<null | 'input' | 'checking' | 'failed' | 'other' | 'passkey'>(null);
   const [code, setCode] = useState('');
+  // The lock screen's way out: this device forgets the account (the key is not open, so no recovery code can be shown).
+  const [loggingOut, setLoggingOut] = useState(false);
 
   async function restore() {
     setRestoring('checking');
@@ -204,6 +212,7 @@ export function Gate({ locked }: { locked: boolean }) {
       ) : (
         <Hero />
       )}
+      {loggedOutByOther && !moved && <Text style={s.notice}>ほかの端末からログアウトされました</Text>}
       {twin ? (
         <>
           <Text style={s.notice}>{`アカウント「${accountName(twin)}」は、すでにこの端末にあります。`}</Text>
@@ -273,6 +282,12 @@ export function Gate({ locked }: { locked: boolean }) {
                 <Text style={s.quietText}>パスキーを使えない時は復旧コードで戻す</Text>
               </Pressable>
             ))}
+          {locked && (
+            <Pressable style={s.quiet} onPress={() => setLoggingOut(true)} role="button">
+              <Text style={s.quietText}>この端末からログアウト</Text>
+            </Pressable>
+          )}
+          {loggingOut && <LogoutFlow withCode={false} onClose={() => setLoggingOut(false)} />}
           {!locked && !moved && Platform.OS === 'web' && passkeysAvailable() && (
             <Pressable style={({ pressed }) => [s.outlined, busy && s.busy, pressed && s.pressed]} onPress={login} disabled={busy} role="button">
               <Text style={s.outlinedText}>パスキーでログイン</Text>

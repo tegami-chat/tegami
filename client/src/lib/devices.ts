@@ -6,7 +6,7 @@
 // My other devices keep the newest record of each id and show the list.
 //
 // 「ログアウト」 on another device's row sends DEVICE_LOGOUT_KIND with that device's id. The device that
-// is meant takes it the next time it is open and removes the account from itself, as 「この端末から削除」 does.
+// is meant takes it the next time it is open and removes the account from itself, as 「ログアウト」 does.
 // It is a request: a device that is off, lost or running an older app does not take it.
 
 import { Platform } from 'react-native';
@@ -15,7 +15,7 @@ import { k, load, save } from './storage';
 
 /** Rumor kind of a device's record about itself, sent to my own key (10103 and 10104 are taken by groups, see lib/groups.ts and lib/ai-actions.ts). */
 export const DEVICE_KIND = 10105;
-/** Rumor kind of the request 「この端末からアカウントを削除してください」, sent to my own key. */
+/** Rumor kind of the request 「この端末からログアウトしてください」, sent to my own key. */
 export const DEVICE_LOGOUT_KIND = 10106;
 /** A device not heard from for this long is not listed. */
 export const DEVICE_SHOW_SECONDS = 30 * 24 * 60 * 60;

@@ -2364,8 +2364,9 @@ async function main() {
 
       await gotoOpen(u.page, '/settings/account', 'この端末のアカウント');
       await button(u.page, 'ログアウト').click();
-      await waitText(u.page, 'このパスキーで、またログインできます。30日より前のトークは戻りません。');
-      assert((await text(u.page)).includes('ログアウトしますか？'), 'the happy path title');
+      await waitText(u.page, 'この端末から、このアカウントとトーク履歴が消えます。復旧コードかパスキーが無いと、このアカウントに戻れません。');
+      assert((await text(u.page)).includes('ログアウトしますか？'), 'the title');
+      assert((await u.page.getByTestId('dialog').getByRole('button', { name: '復旧コードを表示', exact: true }).count()) === 1, 'no way to show the code');
       await u.page.getByTestId('dialog').getByRole('button', { name: 'ログアウト', exact: true }).click();
       await button(u.page, 'アカウントを作成').waitFor({ timeout: 10000 });
       assert((await sealedNames(u.page)).length === 0, 'encrypted records left after logout');
@@ -2383,7 +2384,26 @@ async function main() {
       for (const x of [u, friend]) await x.context.close();
     });
 
-    await test('Logout without a wrapped code: says the passkey cannot log back in, shows the code kept on this device, then logs out', async () => {
+    await test('Lock screen: 「この端末からログアウト」 asks once (no recovery code), then leaves the first screen', async () => {
+      const u = await newUser(browser);
+      await button(u.page, 'アカウントを作成').click();
+      await waitText(u.page, 'パスワード管理アプリか紙に保管してください');
+      await button(u.page, '保管しました').click();
+      await waitOpen(u.page);
+      await u.page.reload();
+      await button(u.page, 'ロックを解除').waitFor({ timeout: 15000 });
+      await button(u.page, 'この端末からログアウト').click();
+      await waitText(u.page, 'この端末から、このアカウントとトーク履歴が消えます。復旧コードかパスキーが無いと、このアカウントに戻れません。');
+      assert((await u.page.getByTestId('dialog').getByRole('button', { name: '復旧コードを表示', exact: true }).count()) === 0, 'the code is offered while locked');
+      await u.page.getByTestId('dialog').getByRole('button', { name: 'キャンセル', exact: true }).click();
+      await button(u.page, 'この端末からログアウト').click();
+      await u.page.getByTestId('dialog').getByRole('button', { name: 'ログアウト', exact: true }).click();
+      await button(u.page, 'アカウントを作成').waitFor({ timeout: 10000 });
+      assert((await sealedNames(u.page)).length === 0, 'encrypted records left after logging out from the lock screen');
+      await u.context.close();
+    });
+
+    await test('Logout without a wrapped code: the one window; 「復旧コードを表示」 shows the code kept on this device, then logs out', async () => {
       await fetch(`http://localhost:${RELAY_PORT}/_backups`, { method: 'DELETE' });
       const u = await newUser(browser);
       await button(u.page, 'アカウントを作成').click();
@@ -2395,13 +2415,13 @@ async function main() {
       await fetch(`http://localhost:${RELAY_PORT}/_wraps`, { method: 'DELETE' });
       await gotoOpen(u.page, '/settings/account', 'この端末のアカウント');
       await button(u.page, 'ログアウト').click();
-      await waitText(u.page, 'このパスキーでは、またログインできません');
-      assert((await text(u.page)).includes('ログアウトする前に、復旧コードを書き留めてください。'), 'the body');
+      await waitText(u.page, 'この端末から、このアカウントとトーク履歴が消えます。復旧コードかパスキーが無いと、このアカウントに戻れません。');
+      assert(!(await text(u.page)).includes('このパスキーでは、またログインできません'), 'the old passkey warning');
       // Cancel: nothing changes.
       await u.page.getByTestId('dialog').getByRole('button', { name: 'キャンセル', exact: true }).click();
       assert((await sealedNames(u.page)).length > 0, 'cancel logged out');
       await button(u.page, 'ログアウト').click();
-      await waitText(u.page, 'このパスキーでは、またログインできません');
+      await waitText(u.page, 'この端末から、このアカウントとトーク履歴が消えます。復旧コードかパスキーが無いと、このアカウントに戻れません。');
       await button(u.page, '復旧コードを表示').click();
       await waitText(u.page, 'パスワード管理アプリか紙に保管してください');
       assert((await u.page.getByTestId('recovery-code').innerText()).trim() === code, 'not the code made at the start');
@@ -5985,7 +6005,7 @@ async function main() {
       // With one account, the list offers no removing (settings has "ログアウト").
       await openSettings(u.page, 'アカウント');
       await waitText(u.page, '使用中');
-      assert((await u.page.getByRole('button', { name: /^この端末から削除（/ }).count()) === 0, 'removing offered in the list with one account');
+      assert((await u.page.getByRole('button', { name: /^ログアウト（/ }).count()) === 0, 'removing offered in the list with one account');
       await button(u.page, 'アカウントを追加').last().click();
       await button(u.page, 'アカウントを作成').click();
       await button(u.page, 'パスキーを使わずに始める').click();
@@ -5995,17 +6015,17 @@ async function main() {
       await u.page.getByPlaceholder('自分の名前').fill('に');
       await u.page.goto(ORIGIN + '/settings/account');
       await waitText(u.page, '使用中');
-      await shot(u.page, 'account-list-remove', '設定のアカウントの一覧（2つある時は、それぞれに「削除」）');
+      await shot(u.page, 'account-list-remove', '設定のアカウントの一覧（2つある時は、それぞれに「ログアウト」）');
       const before = await storage(u.page);
       assert((await sealedNames(u.page)).includes('tegami.messages') && Object.keys(before).some((k) => k.startsWith('tegami@')), 'setup: both accounts keep storage');
       // Remove the first account (not the open one) from the list.
-      await button(u.page, 'この端末から削除（いち）').click();
-      await waitText(u.page, 'いちをこの端末から削除しますか？');
-      await shot(u.page, 'account-remove-dialog', '一覧の「削除」を押した時の確認');
+      await button(u.page, 'ログアウト（いち）').click();
+      await waitText(u.page, 'この端末から、このアカウントとトーク履歴が消えます。復旧コードかパスキーが無いと、このアカウントに戻れません。');
+      await shot(u.page, 'account-remove-dialog', '一覧の「ログアウト」を押した時の確認');
       await u.page.getByTestId('dialog').getByRole('button', { name: 'キャンセル', exact: true }).click();
       assert((await sealedNames(u.page)).includes('tegami.messages'), 'cancel removed the account');
-      await button(u.page, 'この端末から削除（いち）').click();
-      await u.page.getByTestId('dialog').getByRole('button', { name: '削除', exact: true }).click();
+      await button(u.page, 'ログアウト（いち）').click();
+      await u.page.getByTestId('dialog').getByRole('button', { name: 'ログアウト', exact: true }).click();
       for (let i = 0; i < 50 && (await sealedNames(u.page)).some((n) => n.startsWith('tegami.')); i++) await new Promise((r) => setTimeout(r, 100));
       assert(!(await sealedNames(u.page)).some((n) => n.startsWith('tegami.')), 'the removed account kept its messages');
       let s = await storage(u.page);
@@ -6018,9 +6038,8 @@ async function main() {
       // The one left is removed from settings: the first screen, with nothing kept.
       // This one has no passkey to log back in with: the code is shown first, and 保管しました logs out.
       await button(u.page, 'ログアウト').click();
-      await waitText(u.page, 'ログアウトすると、このアカウントに戻れません');
-      assert((await text(u.page)).includes('この端末にだけ鍵があります。'), 'the body for a device without a passkey');
-      await shot(u.page, 'remove-here-dialog', '設定の「ログアウト」を押した時の確認（パスキーが無い端末）');
+      await waitText(u.page, 'この端末から、このアカウントとトーク履歴が消えます。復旧コードかパスキーが無いと、このアカウントに戻れません。');
+      await shot(u.page, 'remove-here-dialog', '設定の「ログアウト」を押した時の確認。どの端末でも同じ');
       await button(u.page, '復旧コードを表示').click();
       await waitText(u.page, 'パスワード管理アプリか紙に保管してください');
       await button(u.page, '保管しました').click();
@@ -6055,12 +6074,12 @@ async function main() {
       await shot(a.page, 'devices-list', '設定のアカウントの「ログイン中の端末」。この端末とほかの端末が並ぶ');
       await gotoOpen(a2.page, '/settings/account', 'ログイン中の端末');
       await a2.page.waitForFunction(() => document.querySelectorAll('[data-testid^="device-"]').length >= 2, null, { timeout: 20000 });
-      // Ask the other one to log out: the dialog says it is a request.
+      // Ask the other one to log out.
       await a.page.getByRole('button', { name: /からログアウト$/ }).click();
-      await waitText(a.page, 'に、ログアウトを頼みます'.replace('に、', 'に'));
-      await shot(a.page, 'devices-logout-dialog', '他の端末の「ログアウト」を押した時の確認（頼みであることを言う）');
-      await a.page.getByTestId('dialog').getByRole('button', { name: '頼む', exact: true }).click();
-      await waitText(a.page, 'ログアウトを頼みました');
+      await waitText(a.page, 'は、次にTegamiを開いた時にログアウトします。');
+      await shot(a.page, 'devices-logout-dialog', '他の端末の「ログアウト」を押した時の確認');
+      await a.page.getByTestId('dialog').getByRole('button', { name: 'ログアウト', exact: true }).click();
+      await waitText(a.page, '次に開いた時にログアウト');
       // The asked device removes the account from itself the next time it hears (it is open, so at once).
       await button(a2.page, 'アカウントを作成').waitFor({ timeout: 20000 });
       assert((await sealedNames(a2.page)).length === 0, 'the asked device kept its records');
@@ -6167,9 +6186,9 @@ async function main() {
       assert((await envelopesFor(hex)).length === 0, 'a message to a deleted account was kept');
       // The other device learns it when it asks the relay, and can remove it there.
       await a2.page.reload();
-      await waitText(a2.page, 'このアカウントは削除済みです。この端末からも削除してください。');
+      await waitText(a2.page, 'このアカウントは削除済みです。');
       await shot(a2.page, 'deleted-elsewhere', 'ほかの端末でアカウントが削除された時');
-      await button(a2.page, 'この端末から削除').click();
+      await button(a2.page, 'ログアウト').click();
       await button(a2.page, 'アカウントを作成').waitFor({ timeout: 10000 });
       for (const u of [a, a2, b]) await u.context.close();
     });

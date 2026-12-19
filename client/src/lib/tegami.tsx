@@ -104,7 +104,7 @@ import {
   type Ledger,
   type Section,
 } from './own-sync';
-import { bundleSecret, cleanStamps, sendTransfer, type Bundle } from './transfer';
+import { arrival, bundleSecret, cleanStamps, sendTransfer, type Bundle } from './transfer';
 import { disablePush, enablePush, refreshPush, replaceSubscription, type PushState } from './push';
 import { DEVICE_KIND, DEVICE_LOGOUT_KIND, DEVICE_REFRESH_MS, DEVICE_SHOW_SECONDS, deviceId, mergeDevice, parseDevice, parseLogout, thisDevice, type DeviceInfo } from './devices';
 import { SIGNAL_KIND, freshSignal, wrapQuiet, wrapSignal } from './signal';
@@ -366,12 +366,11 @@ type TegamiState = {
   newCode: string | null;
   dismissNewCode: () => void;
   /**
-   * Before logging out: asks for the passkey and checks the person can log in with it again (the wrapped
-   * code opens, and the backup it opens holds this account). 'cannot': they could not log back in with this
-   * passkey. 'pending': the first backup could not be uploaded, so nothing is safe to log out of yet.
+   * Before logging out: 'pending' when the first backup could not be uploaded (so nothing is safe to log out of
+   * yet). Never asks for the passkey.
    */
-  prepareLogout: () => Promise<'ok' | 'cannot' | 'pending'>;
-  /** The recovery code to write down before logging out without a passkey login: this device's code, or a new one. */
+  prepareLogout: () => Promise<'ok' | 'pending'>;
+  /** The recovery code shown by 「復旧コードを表示」 in the logout window: this device's code, or a new one. */
   codeForLogout: () => Promise<string>;
   /** Creates a key kept on this device only (no passkey can protect it). */
   startWithoutPasskey: (moved?: Bundle) => Promise<void>;
@@ -3492,9 +3491,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => () => clearTimeout(retryTimer.current), []);
 
   // ---------- logging out ----------
-  const prepareLogout = useCallback(async (): Promise<'ok' | 'cannot' | 'pending'> => {
-    if (!secret || !me) return 'cannot';
-    // A backup that never went up cannot bring anyone back: one more try, then the logout waits.
+  // Only the safety that keeps data from being lost: a backup that never went up cannot bring anyone back.
+  const prepareLogout = useCallback(async (): Promise<'ok' | 'pending'> => {
+    if (!secret || !me) return 'ok';
     const rec = await loadLocal(secret);
     if (rec?.pending) {
       const done = await enqueue(() => finishPending(secret, rec)).then(
@@ -3503,20 +3502,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       );
       if (!done) return 'pending';
     }
-    if (!vault || !passkeysAvailable()) return 'cannot';
-    let c: Ceremony;
-    try {
-      c = await evaluateBoth(vault.credentialId);
-      learnHandle(c);
-    } catch (e) {
-      // This passkey does not give the second value: logging in with it will not work. A cancel is not that.
-      if (e instanceof PasskeyUnsupportedError) return 'cannot';
-      throw e;
-    }
-    // The wrapped code must open, and the backup it opens must hold this very account.
-    const r = await restoreWithPasskey(c.prf2);
-    return r.ok && backupIsMine(r.bundle, me) ? 'ok' : 'cannot';
-  }, [secret, me, vault, enqueue, finishPending, learnHandle]);
+    return 'ok';
+  }, [secret, me, enqueue, finishPending]);
 
   const codeForLogout = useCallback(async () => {
     if (!secret) throw new Error('not open');
@@ -3727,6 +3714,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     if (rumor.kind === DEVICE_LOGOUT_KIND) {
       // Meant for this device, and not an old request (the relay keeps envelopes 30 days).
       if (parseLogout(rumor.content) !== thisDeviceId || Math.floor(Date.now() / 1000) - rumor.created_at > DEVICE_SHOW_SECONDS) return;
+      arrival.loggedOut = true;
+      setTimeout(() => (arrival.loggedOut = false), 10_000);
       void removeFromDevice().catch(() => {});
       return;
     }

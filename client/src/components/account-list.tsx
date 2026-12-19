@@ -1,11 +1,12 @@
 import { router } from 'expo-router';
 import { useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { Badge } from '@/components/chat-row';
+import { CodeScreen } from '@/components/code-screen';
 import { Dialog, DialogLayer } from '@/components/dialog';
 import { Palette, usePalette } from '@/constants/theme';
-import { addAccount, readyAccounts, switchAccount, useAccounts, useNewMarks, type AccountEntry } from '@/lib/accounts';
+import { accounts, addAccount, readyAccounts, switchAccount, useAccounts, useNewMarks, type AccountEntry } from '@/lib/accounts';
 import { shortId, useTegami } from '@/lib/tegami';
 
 export function accountName(a: AccountEntry) {
@@ -13,7 +14,7 @@ export function accountName(a: AccountEntry) {
 }
 
 /** Leaves the screen the person is on before the app remounts on another account. */
-function toChats() {
+export function toChats() {
   try {
     if (router.canDismiss()) router.dismissAll();
     router.replace('/');
@@ -33,6 +34,98 @@ export function startAddingAccount() {
 }
 
 /**
+ * The one logout window: this device forgets the account (it stays on other devices, on the relay and in a recovery
+ * backup). `withCode`: the account is open, so 「復旧コードを表示」 can make its recovery code first. `id`: another
+ * account of this device (the open one when left out).
+ */
+export function LogoutFlow({ id, withCode, onClose }: { id?: string; withCode: boolean; onClose: () => void }) {
+  const { removeFromDevice, prepareLogout, codeForLogout } = useTegami();
+  const [step, setStep] = useState<'ask' | 'pending' | 'failed'>('ask');
+  const [code, setCode] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function finish() {
+    onClose();
+    if (!id || id === accounts().current) toChats();
+    await removeFromDevice(id);
+  }
+
+  async function logout() {
+    if (busy) return;
+    if (!withCode) return void finish();
+    setBusy(true);
+    try {
+      if ((await prepareLogout()) === 'pending') setStep('pending');
+      else await finish();
+    } catch {
+      setStep('failed');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function showCode() {
+    if (busy) return;
+    setBusy(true);
+    try {
+      setCode(await codeForLogout());
+    } catch {
+      setStep('failed');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <Modal visible={!!code} animationType="slide" presentationStyle={Platform.OS === 'ios' ? 'pageSheet' : 'fullScreen'} onRequestClose={() => {}}>
+        {code && (
+          <CodeScreen
+            inSheet={Platform.OS === 'ios'}
+            code={code}
+            onKept={() => {
+              setCode(null);
+              void finish();
+            }}
+          />
+        )}
+      </Modal>
+      <DialogLayer visible={!code} onRequestClose={onClose}>
+        {!code && step === 'ask' && (
+          <Dialog
+            title="ログアウトしますか？"
+            text="この端末から、このアカウントとトーク履歴が消えます。復旧コードかパスキーが無いと、このアカウントに戻れません。"
+            stacked={withCode}
+            onClose={onClose}
+            buttons={[
+              { label: 'キャンセル', variant: 'outlined', onPress: onClose },
+              ...(withCode ? [{ label: '復旧コードを表示', variant: 'outlined' as const, onPress: () => void showCode() }] : []),
+              { label: 'ログアウト', variant: 'danger', onPress: () => void logout() },
+            ]}
+          />
+        )}
+        {!code && step === 'pending' && (
+          <Dialog
+            title="いまはログアウトできません"
+            text="復旧コードを預けられませんでした。時間をおいてやり直してください。"
+            onClose={onClose}
+            buttons={[{ label: '閉じる', variant: 'outlined', onPress: onClose }]}
+          />
+        )}
+        {!code && step === 'failed' && (
+          <Dialog
+            title="ログアウトできませんでした"
+            text="通信を確認して、もう一度試してください。"
+            onClose={onClose}
+            buttons={[{ label: '閉じる', variant: 'outlined', onPress: onClose }]}
+          />
+        )}
+      </DialogLayer>
+    </>
+  );
+}
+
+/**
  * The accounts on this device: tap one to switch to it, or add one. With more than one, each
  * can be removed from this device (it stays on the others and on the relay).
  */
@@ -42,7 +135,6 @@ export function AccountList({ add = true, flat = false }: { add?: boolean; flat?
   const index = useAccounts();
   const list = readyAccounts(index);
   const marks = useNewMarks();
-  const { removeFromDevice } = useTegami();
   const [removing, setRemoving] = useState<AccountEntry | null>(null);
   // Not on the lock screen (add is false there): removing is for an open app.
   const canRemove = add && list.length > 1;
@@ -67,35 +159,16 @@ export function AccountList({ add = true, flat = false }: { add?: boolean; flat?
               {fresh > 0 && <Badge count={fresh} />}
             </Pressable>
             {canRemove && (
-              <Pressable style={s.remove} onPress={() => setRemoving(a)} role="button" aria-label={`この端末から削除（${accountName(a)}）`}>
-                <Text style={s.removeText}>削除</Text>
+              <Pressable style={s.remove} onPress={() => setRemoving(a)} role="button" aria-label={`ログアウト（${accountName(a)}）`}>
+                <Text style={s.removeText}>ログアウト</Text>
               </Pressable>
             )}
           </View>
         );
       })}
-      <DialogLayer visible={!!removing} onRequestClose={() => setRemoving(null)}>
-        {removing && (
-          <Dialog
-            title={`${accountName(removing)}をこの端末から削除しますか？`}
-            text="この端末のトーク履歴と設定が消えます。ほかの端末も復旧コードも無い時は、このアカウントに二度と戻れません。"
-            onClose={() => setRemoving(null)}
-            buttons={[
-              { label: 'キャンセル', variant: 'outlined', onPress: () => setRemoving(null) },
-              {
-                label: '削除',
-                variant: 'danger',
-                onPress: () => {
-                  const target = removing;
-                  setRemoving(null);
-                  if (target.id === index.current) toChats();
-                  void removeFromDevice(target.id);
-                },
-              },
-            ]}
-          />
-        )}
-      </DialogLayer>
+      {removing && (
+        <LogoutFlow id={removing.id} withCode={removing.id === index.current} onClose={() => setRemoving(null)} />
+      )}
       {add && (
         <Pressable style={[s.addRow, list.length > 0 && s.line]} onPress={startAddingAccount} role="button">
           <Text style={s.add}>アカウントを追加</Text>
