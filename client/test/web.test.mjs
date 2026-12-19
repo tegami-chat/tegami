@@ -3321,6 +3321,8 @@ async function main() {
       await u.page.goto(`${ORIGIN}/?a=${aKey}`);
       await waitOpen(u.page);
       await waitAccount(u.page, 'えー');
+      // The app clears the address a few times over about 2 seconds (openFromAddress): wait for it.
+      for (let i = 0; i < 40 && u.page.url().includes('a='); i++) await u.page.waitForTimeout(100);
       assert(!u.page.url().includes('a='), `the key stayed in the address: ${u.page.url()}`);
       // A key that is not on this device changes nothing.
       await u.page.goto(`${ORIGIN}/?a=${'0'.repeat(64)}`);
