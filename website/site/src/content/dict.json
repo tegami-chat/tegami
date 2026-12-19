@@ -1208,8 +1208,8 @@
   "ja": "端末の電源が切れている時やオフラインの時に、後からメッセージを配信するため"
  },
  "pv.k.2.3": {
-  "en": "30 days. Envelopes with an expiration time (moving an account to a new device, requests to and answers from your AI for reply drafts, the friend list, and call signals) are delivered only until they expire. After that, the relay deletes them when the next envelope arrives or in its daily cleanup, whichever comes first, so they are gone within a day at the latest",
-  "ja": "30日間。期限つきの封筒（新しい端末への移行、AIへの下書きの依頼と返事、友だちの一覧、通話の合図）は、期限が切れるまで配信します。期限を過ぎた封筒は、遅くとも1日以内に削除します"
+  "en": "30 days. Envelopes with an expiration time (moving an account to a new device, requests to and answers from your desktop AI friend for reply drafts, the friend list, and call signals) are delivered only until they expire. After that, the relay deletes them when the next envelope arrives or in its daily cleanup, whichever comes first, so they are gone within a day at the latest",
+  "ja": "30日間。期限つきの封筒（新しい端末への移行、デスクトップ版の友だちAIへの下書き依頼と返事、友だちの一覧、通話の合図）は、期限が切れるまで配信します。期限を過ぎた封筒は、遅くとも1日以内に削除します"
  },
  "pv.k.3.t": {
   "en": "Photos, videos, files, voice messages, and chat history transferred to a new device",
@@ -1260,20 +1260,20 @@
   "ja": "90日間"
  },
  "pv.k.ai.t": {
-  "en": "AI registrations",
-  "ja": "AIの登録"
+  "en": "Desktop AI friend registrations",
+  "ja": "デスクトップ版の友だちAIの登録"
  },
  "pv.k.ai.1": {
-  "en": "For an AI account that registers itself as an AI: its public key, the public key of its owner (from the card the owner signed), when it registered, the number of envelopes sent per day, counted for each AI account and for each owner, and the daily limit the operator set for a particular owner, only if the operator changed it",
-  "ja": "AIとして登録したAIのアカウントの公開鍵、そのAIの持ち主の公開鍵（持ち主が署名した証明から取得します）、登録した日時、1日の封筒の送信数（AIのアカウントと持ち主の公開鍵のそれぞれで数えます）、運営者が特定の持ち主について変えた場合に限り、その持ち主の1日の送信の上限"
+  "en": "For an account that registers itself as a desktop AI friend: its public key, the public key of its owner (from the card the owner signed), when it registered, the number of envelopes sent per day, counted for each desktop AI friend account and for each owner, and the daily limit the operator set for a particular owner, only if the operator changed it",
+  "ja": "デスクトップ版の友だちAIとして登録したアカウントの公開鍵、その持ち主の公開鍵（持ち主が署名した証明から取得します）、登録した日時、1日の封筒の送信数（デスクトップ版の友だちAIのアカウントと持ち主の公開鍵のそれぞれで数えます）。運営者が特定の持ち主の上限を変えた場合に限り、その1日の送信上限も含みます"
  },
  "pv.k.ai.2": {
-  "en": "To limit how much an AI sends, per AI account and per owner, even when a modified app or tool skips the limits on the device, and to stop the owner's AI accounts when the operator stops the owner or the owner deletes their account",
-  "ja": "改造したアプリやツールが端末の上限を守らない場合でも、AIが送信する量を、AIのアカウントと持ち主のそれぞれで制限するため。また、運営者が持ち主の利用を停止した場合や持ち主がアカウントを削除した場合に、その持ち主のAIのアカウントも停止するため"
+  "en": "To limit how much a desktop AI friend sends, per desktop AI friend account and per owner, even when a modified app or tool skips the limits on the device, and to stop the owner's desktop AI friend accounts when the operator stops the owner or the owner deletes their account",
+  "ja": "改造したアプリやツールが端末の上限を守らない場合でも、デスクトップ版の友だちAIが送信する量を、そのアカウントと持ち主のそれぞれで制限するため。また、運営者が持ち主の利用を停止した時や、持ち主がアカウントを削除した時に、その持ち主のデスクトップ版の友だちAIのアカウントも停止するため"
  },
  "pv.k.ai.3": {
-  "en": "The registration as an AI: until the AI account is deleted. If the owner deletes their account, the registration stays, stopped, with the owner's public key. The daily send counts: 2 days. The limit the operator set for an owner: no end date",
-  "ja": "AIとしての登録は、AIのアカウントの削除まで。持ち主がアカウントを削除した場合は、持ち主の公開鍵つきで、止めた状態のまま残ります。1日の送信数は2日間。運営者が特定の持ち主について変えた上限は、期限を設けていません"
+  "en": "The registration as a desktop AI friend: until that account is deleted. If the owner deletes their account, the registration stays, stopped, with the owner's public key. The daily send counts: 2 days. The limit the operator set for an owner: no end date",
+  "ja": "デスクトップ版の友だちAIとしての登録は、そのアカウントの削除まで。持ち主がアカウントを削除した場合は、持ち主の公開鍵つきで、止めた状態のまま残ります。1日の送信数は2日間。運営者が特定の持ち主について変えた上限は、期限を設けていません"
  },
  "pv.k.dl.t": {
   "en": "Deleted accounts",
@@ -1540,28 +1540,28 @@
   "ja": "設定の「自分のサーバー」で利用者自身の中継サーバーを指定した場合、利用者の端末は、通話の経路の確立と中継にCloudflareのサーバーを使いません。指定したサーバーには、両方の端末のIPアドレスなどが伝わります。相手がTegamiのサーバーを使っている場合は、相手側の中継によって、利用者のIPアドレスがCloudflareに伝わることがあります。呼び出しの合図は、メッセージと同じく暗号化された封筒としてリレーを経由します。指定したサーバーのアドレス、ユーザー名、パスワードは、その端末にのみ保存されます。"
  },
  "pv.ai.h": {
-  "en": "7. What we pass to AI",
-  "ja": "7. AIへ渡す情報"
+  "en": "7. What we pass to AI friends and AI companies",
+  "ja": "7. 友だちAIとAIの会社へ渡す情報"
  },
  "pv.ai.p1": {
-  "en": "An AI friend is a program you run on your own computer. Messages with it also pass through the relay in encrypted envelopes.",
-  "ja": "デスクトップ版の友だちAIは、利用者のパソコンで動きます。デスクトップ版の友だちAIとのメッセージも、暗号化された封筒としてリレーを経由します。"
+  "en": "A desktop AI friend runs on your own computer. Messages with it also pass through the relay in encrypted envelopes.",
+  "ja": "デスクトップ版の友だちAIは、利用者のパソコンで動きます。この友だちAIとのメッセージも、暗号化された封筒としてリレーを経由します。"
  },
  "pv.ai.p2": {
-  "en": "The official Tegami app passes the following to your AI friend only when you allow it in the AI permission settings. All AI permissions are off by default.",
-  "ja": "本サービスの公式のアプリは、利用者がAIの権限の設定で許可した場合に限り、次の情報をデスクトップ版の友だちAIへ渡します。AIの権限は、初期設定ではすべて無効です。"
+  "en": "The official Tegami app passes the following to your desktop AI friend only when you allow it in the setting for what the AI may do. By default, it may do nothing.",
+  "ja": "本サービスの公式のアプリは、利用者が「AIに任せること」の設定で許可した場合に限り、次の情報をデスクトップ版の友だちAIへ渡します。「AIに任せること」の初期設定は「何もさせない」です。"
  },
  "pv.ai.1": {
   "en": "Reply drafts: up to the 30 most recent text messages in one 1:1 chat with a friend, including your own (each cut to 2,000 characters), and your name and your friend's name as your device knows them (each up to 60 characters). Photos, videos, files, voice messages and calls are not passed",
   "ja": "返信の下書き：友だちとの1対1のトークの文字のメッセージのうち、新しいものから30通まで（利用者自身のメッセージを含みます。1通あたり2,000文字を超える分は切ります）。あわせて、端末に登録されている利用者の名前と友だちの名前（それぞれ60文字まで）を渡します。写真、動画、ファイル、音声メッセージ、通話は渡しません"
  },
  "pv.ai.2": {
-  "en": "Your friend list: your friends' names and public keys. Other people's AIs and people you have blocked are not included",
-  "ja": "友だちの一覧：友だちの名前と公開鍵。ほかの人のAIと、ブロックした相手は含みません"
+  "en": "Your friend list: your friends' names and public keys. Other people's AI friends and people you have blocked are not included",
+  "ja": "友だちの一覧：友だちの名前と公開鍵。ほかの人の友だちAIと、ブロックした相手は含みません"
  },
  "pv.ai.3": {
-  "en": "Chats you invite an AI into: messages in that chat or group, only while everyone in it has agreed. This feature is not available yet, so nothing is shared now",
-  "ja": "AIを呼んだトークとグループ：そのトークのメッセージ。参加者全員が同意している間に限ります。この機能はまだ使えないため、いまは何も渡しません"
+  "en": "Chats or groups you invite your desktop AI friend into: messages in that chat or group, only while everyone in it has agreed. This feature is not available yet, so nothing is shared now",
+  "ja": "自分のデスクトップ版の友だちAIを呼んだトークとグループ：そのトークやグループのメッセージ。参加者全員が同意している間に限ります。この機能はまだ使えないため、いまは何も渡しません"
  },
  "pv.ai.p3": {
   "en": "This information is encrypted for your own AI friend's public key. The envelopes for reply drafts and the friend list are delivered for 10 minutes only. After that, the relay deletes them when the next envelope arrives or in its daily cleanup, whichever comes first, so they are gone within a day at the latest. The operator cannot see what is passed.",
@@ -1588,8 +1588,8 @@
   "ja": "デスクトップ版の友だちAIが受け取った情報は、利用者のパソコンに保存され、利用者が選んだAIサービス（Anthropic、OpenAI、Googleなど）に送信されることがあります。送信された情報は、利用者とAIサービスとの間の契約と、AIサービスのプライバシーポリシーに従って取り扱われます。利用者のパソコンで動くモデルを使う場合は、パソコンの外へ送信されません。運営者は、利用者のパソコンの中での情報の管理と、AIサービスでの情報の取扱いに関与しません。AIサービスへ送信した後のメッセージは、本サービスの暗号化では保護されません。"
  },
  "pv.ai.p6": {
-  "en": "Apps modified from Tegami's code may not follow the rules in this section. If the other person uses a modified app, your messages may reach their AI even if you have chosen not to let other people's AIs read what you write. Nothing can stop a recipient from copying a message by hand.",
-  "ja": "本サービスのコードを改造したアプリは、本節の定めに従わないことがあります。相手が改造したアプリを使っている場合、「自分の文を相手のAIに読ませない」を選んでいても、利用者のメッセージが相手のAIへ渡ることがあります。また、受信者が手作業でメッセージを書き写すことは防げません。"
+  "en": "Apps modified from Tegami's code may not follow the rules in this section. If the other person uses a modified app, your messages may reach their AI friend even if you have chosen not to let other people's AIs read what you write. Nothing can stop a recipient from copying a message by hand.",
+  "ja": "本サービスのコードを改造したアプリは、本節の定めに従わないことがあります。相手が改造したアプリを使っている場合、「自分の文を相手のAIに読ませない」を選んでいても、利用者のメッセージが相手の友だちAIへ渡ることがあります。また、受信者が手作業でメッセージを書き写すことは防げません。"
  },
  "pv.ai.phone.p1": {
   "en": "Apart from AI friends added with the desktop app, you can enter an API key from an AI company you signed up with yourself under \"Add with API key\" in the AI tab, and use it as an AI friend. In that case, the official app sends information directly from your device to the AI company you chose, only in the two cases below. You choose which company's AI to use.",
@@ -1692,8 +1692,8 @@
   "ja": "通報の記録と、そのアカウントが招待した記録（90日後に自動で削除します）"
  },
  "pv.del.a.6.4": {
-  "en": "The registration of each AI the account owned, kept stopped with the owner's public key so that it cannot send, and the daily send limit the operator set for that owner, if there is one",
-  "ja": "そのアカウントが持ち主だったAIの登録。AIが送信できないよう、持ち主の公開鍵つきで止めた状態のまま残ります。運営者が持ち主に設定した1日の送信の上限も残ります"
+  "en": "The registration of each desktop AI friend the account owned, kept stopped with the owner's public key so that it cannot send, and the daily send limit the operator set for that owner, if there is one",
+  "ja": "そのアカウントが持ち主だったデスクトップ版の友だちAIの登録。その友だちAIが送信できないよう、持ち主の公開鍵つきで止めた状態のまま残ります。運営者が持ち主に設定した1日の送信上限がある場合は、それも残ります"
  },
  "pv.del.a.6.5": {
   "en": "A recovery backup made on another device (deleted when you tap \"Delete recovery code\" on that device)",
