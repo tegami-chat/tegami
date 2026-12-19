@@ -247,27 +247,65 @@ const gotoOpen = async (page, path, expect) => {
 const giveUpAdding = (page) =>
   NARROW
     ? button(page, 'キャンセル').click()
-    : page.locator('[role="button"][aria-label]:not([aria-label="アカウントを追加"]):not([aria-label="アプリの設定"]):not([aria-label="このパソコンの友だちAI"])').first().click();
+    : page.locator('[role="button"][aria-label]:not([aria-label="アカウントを追加"]):not([aria-label="設定"])').first().click();
 /** A tab of the phone's bottom bar (トーク, AI, 設定). */
 const tabBtn = (page, name) => page.getByRole('tab', { name: new RegExp('^' + name) });
 /** The switch at the top left of the chat list (トーク, 友だち): in the トーク tab on a phone, in the list column on a desktop. */
 const listBtn = (page, name) => page.getByTestId('list-switch').getByRole('tab', { name, exact: true });
 /** Shows the chat list or the friends list. */
-const goList = (page, name) => listBtn(page, name).click();
+const goList = async (page, name) => {
+  await closeSettingsWindowIfOpen(page);
+  await listBtn(page, name).click();
+};
+/** Desktop: shuts the settings window when it is open (the list behind it cannot be reached through it). */
+const closeSettingsWindowIfOpen = async (page) => {
+  if (!NARROW && (await page.getByRole('dialog', { name: '設定' }).count())) {
+    await page.getByRole('button', { name: '設定を閉じる', exact: true }).click();
+    await page.getByRole('dialog', { name: '設定' }).waitFor({ state: 'detached' });
+  }
+};
 /** Waits until the open account has this name (the account button says only that it switches). */
 const waitAccount = (page, name) =>
   page.waitForFunction((n) => { const i = JSON.parse(localStorage.getItem('tegami.accounts') || '{}'); return (i.list || []).some((a) => a.id === i.current && a.name === n); }, name, { timeout: 15000 });
 /** Opens the list of accounts: the account button in a phone's header; on a desktop the account page (the rail has the accounts themselves). */
 /** A button of the open screen: on a desktop the list column (the 友だちAI tab) may have a button of the same name. */
-const mainButton = (page, name) => (NARROW ? button(page, name) : page.getByRole('main').getByRole('button', { name, exact: true }));
+const mainButton = (page, name) => (NARROW ? button(page, name) : page.getByRole('main').or(page.getByRole('dialog', { name: '設定' })).getByRole('button', { name, exact: true }));
+/** Back one screen: the browser's back on a phone, the arrow at the top left of the settings window or of the details column on a desktop. */
+const back = (page) => (NARROW ? page.goBack() : button(page, '戻る').click());
 const openAccountList = (page) => (NARROW ? button(page, 'アカウントを切り替える').click() : page.goto(ORIGIN + '/accounts'));
-/** Opens the AI screen: the bottom bar's AI tab on a phone, the 友だちAI tab of the list column on a desktop. */
-const openAi = (page) => (NARROW ? tabBtn(page, 'AI') : listBtn(page, '友だちAI')).click();
+/** Opens the AI screen: the bottom bar's AI tab on a phone, the 友だちAI item of the settings window on a desktop. */
+const openAi = async (page) => {
+  if (NARROW) return tabBtn(page, 'AI').click();
+  await openSettingsWindow(page);
+  await page.getByRole('dialog', { name: '設定' }).getByRole('button', { name: '友だちAI', exact: true }).click();
+};
+/** Desktop: opens the settings window (the gear at the bottom of the rail). */
+const openSettingsWindow = async (page) => {
+  if (!(await page.getByRole('dialog', { name: '設定' }).count())) await page.getByRole('button', { name: '設定', exact: true }).first().click();
+  await page.getByRole('dialog', { name: '設定' }).waitFor();
+};
 /** Desktop: the トーク tab of the list column goes back to the chat list (without a reload, so a locked passkey account stays open). */
-const openChats = (page) => listBtn(page, 'トーク').click();
-/** Opens the account's settings: the bottom bar's tab on a phone, the open account's button on the rail on a desktop. */
+const openChats = async (page) => {
+  await closeSettingsWindowIfOpen(page);
+  await listBtn(page, 'トーク').click();
+};
+/** The account page with the list of accounts: the settings list's アカウント row (on a desktop inside the window's account item). */
+const openAccountPage = async (page) => {
+  if (NARROW) return page.getByRole('button', { name: 'アカウント', exact: true }).last().click();
+  await openSettingsWindow(page);
+  const w = page.getByRole('dialog', { name: '設定' });
+  await w.getByRole('button', { name: 'アカウント', exact: true }).first().click();
+  await w.getByRole('button', { name: 'アカウント', exact: true }).last().click();
+};
+/** Opens one item of the settings window (a desktop); a phone's one list has them all, so it opens the settings tab. */
+const openItem = async (page, name) => {
+  if (NARROW) return openSettings(page);
+  await openSettingsWindow(page);
+  await page.getByRole('dialog', { name: '設定' }).getByRole('button', { name, exact: true }).first().click();
+};
+/** Opens the account's settings: the bottom bar's tab on a phone, the gear of the rail (the settings window) on a desktop. */
 const openSettings = async (page, part) => {
-  await (NARROW ? tabBtn(page, '設定') : page.locator('[aria-current="true"]').first()).click();
+  await (NARROW ? tabBtn(page, '設定').click() : openSettingsWindow(page));
   // A row of the top list (the rail on a wide screen has buttons of its own: the page's is last).
   if (part) await page.getByRole('button', { name: part, exact: true }).last().click();
 };
@@ -672,12 +710,18 @@ async function main() {
         const d = await newUser(browser, { prf: false, origin: NOAI_ORIGIN, desktop: true });
         // As desktop/preload.js: the window can open the friend AIs screen (the account rail shows its button then).
         await d.context.addInitScript(() => { window.tegamiDesktop = { desktop: true, openAi: (w) => { window.__openAi = w; } }; });
-        await button(d.page, 'アカウントを作成').click();
+        await d.page.reload();
+        await (NARROW ? d.page : d.page.getByRole('main')).getByRole('button', { name: 'アカウントを作成', exact: true }).click();
         await button(d.page, 'パスキーを使わずに始める').click();
         await waitOpen(d.page);
-        await d.page.goto(NOAI_ORIGIN + '/settings');
-        // A wide window keeps the way in on the account rail (このパソコンの友だちAI), a narrow one in the AI tab.
-        await (NARROW ? tabBtn(d.page, 'AI') : button(d.page, 'このパソコンの友だちAI')).waitFor({ timeout: 10000 });
+        // A wide window keeps the way in in the settings window's 友だちAI item (このパソコンの友だちAI), a narrow one in the AI tab.
+        if (NARROW) await tabBtn(d.page, 'AI').waitFor({ timeout: 10000 });
+        else {
+          await openAi(d.page);
+          await button(d.page, 'このパソコンの友だちAI').waitFor({ timeout: 10000 }).catch(async (e) => {
+            throw new Error(`${e.message.split('\n')[0]} (page: ${(await text(d.page)).replace(/\s+/g, ' ').slice(0, 900)} | html: ${await d.page.evaluate(() => JSON.stringify(!!window.tegamiDesktop) + typeof window.tegamiDesktop?.openAi + [...document.querySelectorAll('[data-testid=desktop-ai-row]')].length)})`);
+          });
+        }
         await d.page.goto(NOAI_ORIGIN + '/ai');
         await waitText(d.page, '友だちAI');
         await d.context.close();
@@ -1312,8 +1356,8 @@ async function main() {
       assert(got.platform === 'web', 'platform missing');
 
       // The choice is remembered.
-      // Reloading /settings shows the lock first, then the same screen again.
-      await u.page.reload();
+      // Reloading /settings shows the lock first, then the same screen again (on a desktop the address opens the window on its item).
+      await u.page.goto(ORIGIN + '/settings/privacy');
       await button(u.page, 'ロックを解除').click();
       await waitText(u.page, '不具合の報告');
       assert(await u.page.getByRole('switch', { name: '不具合が起きた時に報告を送る' }).isChecked(), 'the choice was not remembered');
@@ -1335,7 +1379,13 @@ async function main() {
         await button(u.page, '戻る').click();
         await u.page.getByRole('button', { name: 'プライバシー', exact: true }).last().waitFor();
         await button(u.page, '戻る').click();
-      } else await openChats(u.page);
+      } else {
+        // The settings window: the arrow goes back to the account item's list, and the close mark leaves it.
+        await button(u.page, '戻る').click();
+        await u.page.getByRole('button', { name: 'プライバシー', exact: true }).last().waitFor();
+        await button(u.page, '設定を閉じる').click();
+        await u.page.getByRole('dialog', { name: '設定' }).waitFor({ state: 'detached' });
+      }
       await waitOpen(u.page);
       await u.context.close();
     });
@@ -1579,7 +1629,7 @@ async function main() {
       await button(u.page, 'パスキーを使わずに始める').click();
       await waitOpen(u.page);
       assert(await u.page.evaluate(async () => !!(await navigator.serviceWorker.getRegistration('/sw.js'))), 'the service worker is not registered');
-      await openSettings(u.page);
+      await openItem(u.page, '通知');
       const sw = u.page.getByRole('switch', { name: '通知', exact: true });
       await sw.waitFor();
       assert(!(await sw.isChecked()), 'notifications are on before asking');
@@ -1613,7 +1663,7 @@ async function main() {
       await button(page, 'アカウントを作成').click();
       await button(page, 'パスキーを使わずに始める').click();
       await waitOpen(page);
-      await openSettings(page);
+      await openItem(page, '通知');
       await waitText(page, 'ホーム画面に追加');
       await context.close();
     });
@@ -2807,8 +2857,10 @@ async function main() {
         await p.goto(ORIGIN + '/');
         await waitWord('ai-online-row', '止まっている');
         assert((await p.getByTestId('ai-online-row').count()) === 1, 'a person shows a state in the list');
-        assert((await p.getByTestId('desktop-ai-tag-row').innerText()) === 'デスクトップ版', 'my desktop AI has no tag in the list');
-        assert((await p.getByTestId('desktop-ai-tag-row').count()) === 1, 'a person shows the desktop tag in the list');
+        // A desktop layout tags a friend AI with a plain 「AI」; a phone says what it runs on.
+        const tagRow = NARROW ? 'desktop-ai-tag-row' : 'ai-tag-row';
+        assert((await p.getByTestId(tagRow).innerText()) === (NARROW ? 'デスクトップ版' : 'AI'), 'my desktop AI has no tag in the list');
+        assert((await p.getByTestId(tagRow).count()) === 1, 'a person shows the desktop tag in the list');
 
         // A watcher starts and says so on its own.
         watch = spawn(process.execPath, [join(AGENT, 'agent.mjs'), 'watch', '--command', `node "${join(AGENT, 'test/echo.mjs')}"`], { env, stdio: 'pipe' });
@@ -3114,7 +3166,7 @@ async function main() {
       await waitAccount(u.page, 'あい');
       // B still has its message after switching back from settings.
       await openSettings(u.page, 'アカウント');
-      await u.page.getByRole('button', { name: 'びい', exact: true }).first().click();
+      await u.page.getByRole('button', { name: 'びい', exact: true }).last().click();
       await waitOpen(u.page);
       await u.page.getByText('知らない人から').click();
       await waitText(u.page, 'びいさんへの手紙');
@@ -3200,13 +3252,13 @@ async function main() {
         }
         throw new Error(`expected ${n} registrations, got ${list.length}`);
       };
-      await openSettings(u.page);
+      await openItem(u.page, '通知');
       await sw().click();
       const [first] = await until(1);
-      await u.page.getByRole('button', { name: 'アカウント', exact: true }).last().click();
+      await openAccountPage(u.page);
       await button(u.page, 'アカウントを追加').last().click();
       await begin();
-      await openSettings(u.page);
+      await openItem(u.page, '通知');
       assert(!(await sw().isChecked()), 'the second account shows notifications on before turning them on');
       await sw().click();
       const both = await until(2);
@@ -3216,10 +3268,10 @@ async function main() {
       assert(kept.pubkey === first.pubkey, 'the wrong account was removed');
       assert((await u.page.evaluate(() => window.__unsubscribed)) === 0, 'the shared subscription was stopped while the first account uses it');
       // The first account (no name: shown by its short id) still has notifications on.
-      await u.page.getByRole('button', { name: 'アカウント', exact: true }).last().click();
-      await (NARROW ? u.page : u.page.getByRole('main')).getByRole('button', { name: /^npub1[^（]*$/ }).click();
+      await openAccountPage(u.page);
+      await (NARROW ? u.page : u.page.getByRole('dialog', { name: '設定' })).getByRole('button', { name: /^npub1[^（]*$/ }).click();
       await waitOpen(u.page);
-      await openSettings(u.page);
+      await openItem(u.page, '通知');
       assert(await sw().isChecked(), 'the first account lost its notifications');
       await sw().click();
       await until(0);
@@ -3341,10 +3393,10 @@ async function main() {
       await waitAccount(u.page, 'えー');
       // Seen: back on B, A is no longer marked.
       await openSettings(u.page, 'アカウント');
-      await u.page.getByRole('button', { name: 'びー', exact: true }).first().click();
+      await u.page.getByRole('button', { name: 'びー', exact: true }).last().click();
       await waitOpen(u.page);
       await openSettings(u.page, 'アカウント');
-      await u.page.getByRole('button', { name: 'えー', exact: true }).first().waitFor();
+      await u.page.getByRole('button', { name: 'えー', exact: true }).last().waitFor();
       // Tapping it while the app is closed opens /?a=<key>: that account, and the address goes back to /.
       await push({ t: 'message', p: aKey });
       await u.page.getByRole('button', { name: 'えー（未読 1件）', exact: true }).waitFor({ timeout: 5000 });
@@ -3443,7 +3495,8 @@ async function main() {
       await openAi(p);
       await waitText(p, 'すべての友だちAIの設定');
       assert((await p.getByTestId('ai-level-row').innerText()) === '何もさせない', 'the AI screen does not say nothing');
-      for (const word of ['友だちAI', 'クロード', '友だちAIを追加', 'AIに任せること', 'AIが書いたと表示する', '個別の設定', 'AIがしたことの記録'])
+      // The add row is on the add-a-friend screen in a desktop layout.
+      for (const word of ['友だちAI', 'クロード', ...(NARROW ? ['友だちAIを追加'] : []), 'AIに任せること', 'AIが書いたと表示する', '個別の設定', 'AIがしたことの記録'])
         await waitText(p, word);
       for (const gone of ['AIモデル', 'AIの使用', 'AI友だち', '読むことと下書きだけにする'])
         assert(!(await text(p)).includes(gone), `${gone} is still on the AI screen`);
@@ -3463,7 +3516,7 @@ async function main() {
       await waitText(p, '許可する期間');
       assert((await radio('ずっと').getAttribute('aria-checked')) === 'true', 'always is not picked');
       await shot(p, 'ai-level', 'AIに任せること。4つの段階から1つ選ぶ。選ぶと期間が出る');
-      await p.goBack();
+      await back(p);
       await p.waitForFunction(() => /返事の下書きを作る/.test(document.body.innerText));
       assert(/返事の下書きを作る/.test(await p.getByTestId('ai-level-row').innerText()), 'the row does not show the step');
 
@@ -3483,8 +3536,8 @@ async function main() {
       assert(isOn(now.ais[aiHex].read) && now.ais[aiHex].draft === false, 'the AI step was not saved');
       await radio('すべての友だちAIと同じ（返事の下書きを作る）').click();
       assert(!(await perms()).ais[aiHex], 'following again left the AI switches');
-      await p.goBack();
-      await p.goBack();
+      await back(p);
+      await back(p);
 
       // A chat: the friend's own step is under the chat's details.
       await p.goto(ORIGIN + '/');
@@ -3568,7 +3621,8 @@ async function main() {
         __tegamiStore.setItem('tegami.ai.permissions', JSON.stringify(v));
         return __tegamiStore.flush();
       }, b.hex);
-      await p.reload();
+      // (A desktop layout leaves the address at / once the window is open, so the page is opened again by its address.)
+      await p.goto(ORIGIN + '/ai/level?layer=all');
       await waitText(p, 'AIに任せること');
 
       // Plain text goes without a window; a photo and money always ask, with to whom and what.
@@ -3617,7 +3671,8 @@ async function main() {
         __tegamiStore.setItem('tegami.ai.permissions', JSON.stringify(v));
         return __tegamiStore.flush();
       });
-      await p.reload();
+      // (A desktop layout leaves the address at / once the window is open, so the page is opened again by its address.)
+      await p.goto(ORIGIN + '/ai/level?layer=all');
       await waitText(p, 'AIに任せること');
       answer = await ask({ action: 'read', friend: b.hex });
       await waitText(p, 'クロードがトークを読もうとしています');
@@ -3630,7 +3685,8 @@ async function main() {
         v.all.contacts = { until: Math.floor(Date.now() / 1000) - 5 };
         __tegamiStore.setItem('tegami.ai.permissions', JSON.stringify(v));
       });
-      await p.reload();
+      // (A desktop layout leaves the address at / once the window is open, so the page is opened again by its address.)
+      await p.goto(ORIGIN + '/ai/level?layer=all');
       await waitText(p, 'AIに任せること');
       await p.waitForFunction(() => JSON.parse(__tegamiStore.getItem('tegami.ai.permissions')).all.contacts === false, null, { timeout: 5000 });
       await p.goto(ORIGIN + '/ai');
@@ -4429,7 +4485,7 @@ async function main() {
       await a.page.getByRole('radio', { name: 'トークを読むだけ', exact: true }).click();
       await a2.page.goto(ORIGIN + '/');
       await a2.page.getByTestId('ai-widened').waitFor({ timeout: 20000 });
-      await waitText(a2.page, 'ほかの端末でAIの権限が増えました。心当たりがなければ「AI」のタブで確認してください');
+      await waitText(a2.page, NARROW ? 'ほかの端末でAIの権限が増えました。心当たりがなければ「AI」のタブで確認してください' : 'ほかの端末でAIの権限が増えました。心当たりがなければ設定の「友だちAI」で確認してください');
       await shot(a2.page, 'ai-widened', 'トーク一覧：ほかの端末でAIの権限が広がった時の1行');
       await a2.page.getByTestId('ai-widened').click();
       await waitText(a2.page, 'すべての友だちAIの設定');
@@ -5044,7 +5100,8 @@ async function main() {
       // Tapping my own row opens settings.
       await a.page.getByText('あゆみ', { exact: true }).first().click();
       await waitText(a.page, '名前とアイコン');
-      await a.page.goBack();
+      if (NARROW) await a.page.goBack();
+      else await closeSettingsWindowIfOpen(a.page);
       await waitText(a.page, '友だち（2）');
 
       // Long press (right click) on a friend row opens the menu sheet; 削除 asks and removes the friend.
@@ -5719,7 +5776,7 @@ async function main() {
       await button(page, 'アカウントを作成').click();
       await waitOpen(page);
       if (NARROW) await openSettings(page);
-      else await button(page, 'アプリの設定').click();
+      else await openItem(page, '画面の色');
       await waitText(page, '画面の色');
       await button(page, 'ダーク').click();
       const bg = await page.evaluate(() => localStorage.getItem('tegami.theme'));
@@ -5742,10 +5799,12 @@ async function main() {
       // The list stays beside the open chat, with the open chat marked.
       await a.page.goto(ORIGIN + '/');
       await waitOpen(a.page);
-      for (const name of ['あゆみ', 'アカウントを追加', 'アプリの設定']) assert(await button(a.page, name).first().isVisible(), `no ${name} on the rail`);
+      for (const name of ['あゆみ', 'アカウントを追加', '設定']) assert(await button(a.page, name).first().isVisible(), `no ${name} on the rail`);
+      assert((await button(a.page, 'このパソコンの友だちAI').count()) === 0, 'the friend AI button is still on the rail');
       for (const name of ['トーク', 'AI']) assert((await button(a.page, name).count()) === 0, `a ${name} button is still on the rail`);
       assert((await button(a.page, '友だち').count()) === 0, 'the rail has a 友だち button');
-      for (const name of ['トーク', '友だち', '友だちAI']) assert(await listBtn(a.page, name).isVisible(), `no ${name} in the switch of the list column`);
+      for (const name of ['トーク', '友だち']) assert(await listBtn(a.page, name).isVisible(), `no ${name} in the switch of the list column`);
+      assert((await listBtn(a.page, '友だちAI').count()) === 0, 'the list column still has a 友だちAI tab');
       assert(await button(a.page, '友だち追加').isVisible(), 'no 友だち追加 in the list column');
       await a.page.getByText('ばんり', { exact: true }).first().click();
       await a.page.getByPlaceholder('メッセージ').waitFor();
@@ -5807,6 +5866,75 @@ async function main() {
       for (const u of [a, b, c]) await u.context.close();
     });
 
+    if (!NARROW) await test('Settings window: the gear opens one window over the list and the chat, a screen inside has an arrow back, the close mark and Esc shut it, an address opens it on its page', async () => {
+      const a = await person(browser, 'あゆみ');
+      const b = await person(browser, 'ばんり');
+      await befriend(b, a);
+      await befriend(a, b);
+      const p = a.page;
+      await p.goto(ORIGIN + '/');
+      await waitOpen(p);
+      await p.getByText('ばんり', { exact: true }).first().click();
+      await p.getByPlaceholder('メッセージ').waitFor();
+      const chatUrl = p.url();
+      const win = p.getByRole('dialog', { name: '設定' });
+      await button(p, '設定').click();
+      await win.waitFor();
+      assert(p.url() === chatUrl, 'opening the window changed the address');
+      // Everything of the old two lists is in the items; the account item is the first.
+      await win.getByRole('button', { name: 'プライバシー', exact: true }).click();
+      await win.getByText('ブロックした人').waitFor();
+      await win.getByRole('button', { name: '戻る', exact: true }).click();
+      await win.getByRole('button', { name: 'プライバシー', exact: true }).waitFor();
+      await button(p, '設定を閉じる').click();
+      await win.waitFor({ state: 'detached' });
+      assert(p.url() === chatUrl && (await p.getByPlaceholder('メッセージ').isVisible()), 'the chat did not stay as it was');
+      await button(p, '設定').click();
+      await win.waitFor();
+      await p.keyboard.press('Escape');
+      await win.waitFor({ state: 'detached' });
+      assert(p.url() === chatUrl, 'Esc changed the address');
+      // An address opens the window on that page and leaves the chat list.
+      await p.goto(ORIGIN + '/settings/talk');
+      await win.getByText('未読数を表示').waitFor();
+      await p.waitForFunction(() => location.pathname === '/');
+      assert((await win.getByRole('button', { name: '戻る', exact: true }).count()) === 1, 'the page has no arrow back inside the window');
+      for (const u of [a, b]) await u.context.close();
+    });
+
+    if (!NARROW) await test('Chat details column: the AI row opens inside the column, not over the chat, and the arrow goes back to the details', async () => {
+      const a = await person(browser, 'あおい');
+      const b = await person(browser, 'テストB');
+      await befriend(b, a);
+      await befriend(a, b);
+      const p = a.page;
+      await p.goto(ORIGIN + '/');
+      await p.getByText('テストB').first().click();
+      await button(p, 'メニュー').click();
+      const info = p.getByRole('complementary');
+      await info.getByText('通報').waitFor();
+      const chatUrl = p.url();
+      await info.getByRole('button', { name: 'AI', exact: true }).click();
+      await info.getByText('AIに任せること').waitFor();
+      assert(p.url() === chatUrl, 'the AI screen took the main column');
+      assert(await p.getByPlaceholder('メッセージ').isVisible(), 'the chat is hidden by the AI screen');
+      await info.getByRole('button', { name: '戻る', exact: true }).click();
+      await info.getByText('通報').waitFor();
+      for (const u of [a, b]) await u.context.close();
+    });
+
+    if (!NARROW) await test('Friend AI in the chat list: my AI is listed among the chats with a small AI tag, like a person', async () => {
+      const a = await person(browser, 'あおい');
+      const aiLink = `${ORIGIN}/i#${nip19.npubEncode(getPublicKey(generateSecretKey()))}&n=${encodeURIComponent('クロード')}&m=${encodeURIComponent('Anthropic Claude')}`;
+      await befriendMyAi(a, aiLink);
+      const p = a.page;
+      await p.goto(ORIGIN + '/');
+      await p.getByTestId('ai-tag-row').first().waitFor();
+      assert((await p.getByTestId('desktop-ai-tag-row').count()) === 0 && (await p.getByTestId('phone-ai-tag-row').count()) === 0, 'an old tag is still shown');
+      assert((await p.getByTestId('ai-tag-row').first().innerText()) === 'AI', 'the tag does not say AI');
+      await a.context.close();
+    });
+
     await test('Call button: the header offers voice and video, as LINE', async () => {
       const a = await person(browser, 'あん');
       const b = await person(browser, 'べん');
@@ -5825,7 +5953,7 @@ async function main() {
     });
 
     // RAIL_SHOTS=<folder> also saves screenshots of the rail, the 友だちAI tab, the API key AI's chat and its details.
-    if (!NARROW) await test('Account rail: one button per account (the open one marked, the others with their unread count), ＋ adds one, 友だちAI is a tab of the list column, the API key AI is in the chats and has details like a chat', async () => {
+    if (!NARROW) await test('Account rail: one button per account (the open one marked, the others with their unread count), ＋ adds one, the settings are one window, the API key AI is in the chats and has details like a chat', async () => {
       const railShot = async (page, name) => {
         if (!process.env.RAIL_SHOTS) return;
         mkdirSync(process.env.RAIL_SHOTS, { recursive: true });
@@ -5869,7 +5997,7 @@ async function main() {
       // The rail is the way back: no キャンセル beside it, and no information sections below.
       assert((await button(p, 'キャンセル').count()) === 0, 'キャンセル shows beside the rail');
       assert(!(await text(p)).includes('いつもの機能はぜんぶあります'), 'the first screen shows the information sections');
-      for (const name of ['テストA', 'テストB', 'アプリの設定']) assert(await button(p, name).first().isVisible(), `no ${name} on the rail while adding`);
+      for (const name of ['テストA', 'テストB', '設定']) assert(await button(p, name).first().isVisible(), `no ${name} on the rail while adding`);
       assert((await p.locator('[aria-current="true"]').count()) === 0, 'an account is marked while another is being added');
       assert((await button(p, 'テストB').getAttribute('title')) === 'テストB', 'the rail button has no tooltip');
       await railShot(p, '06-アカウントを追加.png');
@@ -5882,27 +6010,38 @@ async function main() {
       assert((await JSON.parse(await p.evaluate(() => localStorage.getItem('tegami.accounts'))).list.length) === 2, 'adding left an empty account in the list');
       await button(p, 'テストA').click();
       await waitAccount(p, 'テストA');
-      // The settings: the app's (rail gear) and the account's (the open account's button).
-      await button(p, 'アプリの設定').click();
-      await waitText(p, '画面の色');
-      assert((await p.getByRole('main').getByText('プロフィール').locator('visible=true').count()) === 0, 'account settings in the app settings');
-      await railShot(p, '07-アプリの設定.png');
+      // The open account's own button does nothing (the settings are on the gear): no window opens.
       await button(p, 'テストA').click();
-      await p.getByRole('main').getByRole('button', { name: 'プロフィール', exact: true }).waitFor();
-      assert((await p.getByRole('main').getByText('画面の色').locator('visible=true').count()) === 0, 'the screen colors are still in the account settings');
+      await p.waitForTimeout(300);
+      assert((await p.getByRole('dialog', { name: '設定' }).count()) === 0, 'the open account button opened the settings');
+      // The settings: one window with the items down its left; the list and the chat stay behind it.
+      await button(p, '設定').click();
+      const win = p.getByRole('dialog', { name: '設定' });
+      await win.waitFor();
+      for (const item of ['アカウント', '通知', '友だちAI', '画面の色', '利用規約とポリシー']) await win.getByRole('button', { name: item, exact: true }).first().waitFor();
+      assert(await listBtn(p, 'トーク').isVisible(), 'the list column went away behind the settings window');
+      await win.getByRole('button', { name: '画面の色', exact: true }).click();
+      await button(win, 'ダーク').waitFor();
+      assert((await win.getByText('プロフィール').locator('visible=true').count()) === 0, 'account settings in the screen colors');
+      await railShot(p, '07-画面の色.png');
+      await win.getByRole('button', { name: 'アカウント', exact: true }).first().click();
+      await win.getByRole('button', { name: 'プロフィール', exact: true }).waitFor();
+      assert((await button(win, 'ダーク').count()) === 0, 'the screen colors are still in the account item');
       await railShot(p, '08-アカウントの設定.png');
-      // The list column: トーク, 友だち, 友だちAI.
-      await listBtn(p, '友だちAI').click();
+      // The friend AIs: their settings are an item of the window; adding one is on the add-a-friend screen, not here.
+      await win.getByRole('button', { name: '友だちAI', exact: true }).click();
       await waitText(p, 'すべての友だちAIの設定');
-      await waitText(p, '友だちAIを追加');
-      assert(await p.getByRole('main').getByText('友だちAIを追加').count() === 0, 'the 友だちAI screen is repeated in the main pane');
-      await railShot(p, '02-友だちAIのタブ.png');
+      assert((await text(p)).includes('友だちAIを追加') === false, 'the add row is still in the settings');
+      await railShot(p, '02-友だちAIの設定.png');
+      await p.keyboard.press('Escape');
+      await win.waitFor({ state: 'detached' });
+      assert((await listBtn(p, '友だちAI').count()) === 0, 'the list column has a 友だちAI tab');
       // 「デスクトップ版で追加」 outside the desktop app: says the desktop app is needed.
-      await button(p, '友だちAIを追加').click();
+      await button(p, '友だち追加').click();
+      await p.getByRole('button', { name: '友だちAI', exact: true }).click();
       await button(p, 'デスクトップ版で追加').click();
       await waitText(p, 'Windows か Mac に Tegami のデスクトップ版を入れると');
       await p.getByRole('main').getByRole('button', { name: 'デスクトップ版を入れる', exact: true }).waitFor();
-      assert(await listBtn(p, '友だちAI').getAttribute('aria-selected') === 'true', 'the list column left the 友だちAI tab');
       // The API key AI: in the chats as soon as its key is saved, with no messages, then its chat and its details.
       await p.goto(ORIGIN + '/ai/phone');
       await waitText(p, 'AnthropicのAPIキーを作る');
@@ -5911,8 +6050,8 @@ async function main() {
       await waitText(p, '最後の4文字：wxyz');
       await p.goto(ORIGIN + '/');
       await goList(p, 'トーク');
-      await p.getByTestId('phone-ai-tag-row').waitFor();
-      await p.getByTestId('phone-ai-tag-row').click();
+      await p.getByTestId('ai-tag-row').waitFor();
+      await p.getByTestId('ai-tag-row').click();
       await p.getByPlaceholder('メッセージ').fill('こんにちは');
       await button(p, '送る').click();
       await waitText(p, 'こんにちは。テストの答えです。');
@@ -5933,7 +6072,7 @@ async function main() {
     });
 
     // RAIL_SHOTS=<folder> also saves 09-ロックの画面.png and 10-ロック中のアプリの設定.png.
-    if (!NARROW) await test('Lock screen rail: the lock screen of a wide window has the account rail and アプリの設定 (no account needed), and the open account button comes back to the lock screen', async () => {
+    if (!NARROW) await test('Lock screen rail: the lock screen of a wide window has the account rail and the settings window with the app items only (no account needed)', async () => {
       const railShot = async (page, name) => {
         if (!process.env.RAIL_SHOTS) return;
         mkdirSync(process.env.RAIL_SHOTS, { recursive: true });
@@ -5957,17 +6096,23 @@ async function main() {
       await waitAccount(p, 'テストB');
       await p.goto(ORIGIN + '/');
       await button(p, 'ロックを解除').waitFor();
-      for (const n of ['テストA', 'テストB', 'アプリの設定', 'アカウントを追加']) assert(await button(p, n).first().isVisible(), `no ${n} on the rail of the lock screen`);
+      for (const n of ['テストA', 'テストB', '設定', 'アカウントを追加']) assert(await button(p, n).first().isVisible(), `no ${n} on the rail of the lock screen`);
       assert((await button(p, 'アカウントを切り替える').count()) === 0, 'アカウントを切り替える shows on the lock screen beside the rail');
       assert((await button(p, 'テストB').getAttribute('aria-current')) === 'true', 'the open account is not marked on the lock screen');
       assert(!(await text(p)).includes('いつもの機能はぜんぶあります'), 'the lock screen shows the information sections');
       await railShot(p, '09-ロックの画面.png');
-      await button(p, 'アプリの設定').click();
-      await waitText(p, '画面の色');
-      assert(!(await text(p)).includes('ロックを解除'), 'the lock screen shows in the app settings');
-      assert((await button(p, 'アプリの設定').getAttribute('aria-current')) === 'page', 'the gear is not marked');
-      await railShot(p, '10-ロック中のアプリの設定.png');
-      await button(p, 'テストB').click();
+      await button(p, '設定').click();
+      const win = p.getByRole('dialog', { name: '設定' });
+      await win.getByRole('button', { name: '画面の色', exact: true }).waitFor();
+      assert((await button(p, '設定').getAttribute('aria-current')) === 'page', 'the gear is not marked');
+      // No account item while the account is locked; the terms and the policy open inside the window.
+      for (const gone of ['アカウント', '通知']) assert((await win.getByRole('button', { name: gone, exact: true }).count()) === 0, `${gone} shows while locked`);
+      await win.getByRole('button', { name: '利用規約とポリシー', exact: true }).click();
+      await win.getByRole('button', { name: '利用規約', exact: true }).click();
+      await win.getByRole('button', { name: '戻る', exact: true }).waitFor();
+      await railShot(p, '10-ロック中の設定.png');
+      await p.keyboard.press('Escape');
+      await win.waitFor({ state: 'detached' });
       await button(p, 'ロックを解除').waitFor();
       // Another account's button switches to it (still locked).
       await button(p, 'テストA').click();
@@ -6023,7 +6168,7 @@ async function main() {
     });
 
     // RAIL_SHOTS=<folder> also saves 11-ロック中の印.png and 12-このパソコンの友だちAIのボタン.png.
-    if (!NARROW) await test('Account rail in the desktop app: a locked account has a lock mark, and the rail has its own button for the friend AIs of this computer (a red dot when one is in trouble)', async () => {
+    if (!NARROW) await test('Account rail in the desktop app: a locked account has a lock mark, and the settings window has the friend AIs of this computer (a red dot on the gear when one is in trouble)', async () => {
       const railShot = async (page, name) => {
         if (!process.env.RAIL_SHOTS) return;
         mkdirSync(process.env.RAIL_SHOTS, { recursive: true });
@@ -6032,7 +6177,7 @@ async function main() {
       };
       const u = await twoAccounts();
       const p = u.page;
-      assert((await button(p, 'このパソコンの友だちAI').count()) === 0 && (await p.getByLabel('テストA ロック中').count()) === 0, 'desktop-only marks in a browser');
+      assert((await p.getByRole('button', { name: /^このパソコンの友だちAI/ }).count()) === 0 && (await p.getByLabel('テストA ロック中').count()) === 0, 'desktop-only marks in a browser');
       // What the desktop app's preload (desktop/preload.js) offers: the first account is locked, one friend AI is in trouble.
       await u.context.addInitScript(() => {
         window.tegamiDesktop = {
@@ -6048,13 +6193,13 @@ async function main() {
       await button(p, 'テストA ロック中').waitFor();
       assert((await button(p, 'テストB').count()) === 1, 'the unlocked account has a lock mark');
       await railShot(p, '11-ロック中の印.png');
-      await p.getByLabel('問題があります').waitFor();
-      await railShot(p, '12-このパソコンの友だちAIのボタン.png');
-      await button(p, 'このパソコンの友だちAI').click();
-      assert((await p.evaluate(() => window.__openAi)) === 'home', 'the button did not open the friend AIs screen');
-      await button(p, 'アプリの設定').click();
-      await waitText(p, '画面の色');
-      assert((await p.getByRole('main').getByText('このパソコンの友だちAI').locator('visible=true').count()) === 0, 'the friend AIs are still in the app settings');
+      await p.getByLabel('問題があります').first().waitFor();
+      assert((await button(p, 'このパソコンの友だちAI').count()) === 0, 'the friend AI button is still on the rail');
+      await openAi(p);
+      await railShot(p, '12-このパソコンの友だちAIの行.png');
+      await p.getByRole('button', { name: /^このパソコンの友だちAI/ }).click();
+      assert((await p.evaluate(() => window.__openAi)) === 'home', 'the row did not open the friend AIs screen');
+      await p.getByRole('dialog', { name: '設定' }).waitFor({ state: 'detached' });
       await u.context.close();
     });
 
@@ -6566,9 +6711,15 @@ async function main() {
       assert((await button(p, 'AIで返事の下書きを作る').count()) === 0, 'the ask button shows without a key');
       await button(p, 'その他').click();
       await p.goto(ORIGIN + '/ai');
-      await waitText(p, '友だちAIを追加');
+      await waitText(p, NARROW ? '友だちAIを追加' : 'すべての友だちAIの設定');
       assert((await p.getByTestId('ai-tab-phone-row').count()) === 0, 'the API key AI shows as a row without a key');
-      await button(p, '友だちAIを追加').click();
+      if (NARROW) {
+        await button(p, '友だちAIを追加').click();
+      } else {
+        // A desktop layout adds a friend AI from the add-a-friend screen (its 友だちAI choice).
+        await p.goto(ORIGIN + '/add');
+        await button(p, '友だちAI').click();
+      }
       await waitText(p, 'デスクトップ版で追加');
       await shot(p, 'phone-ai-settings-row', 'AIの画面。「友だちAIを追加」を押すと、APIキーで追加とデスクトップ版で追加の2つが出る');
       await button(p, 'APIキーで追加').click();
@@ -6610,11 +6761,11 @@ async function main() {
       // Nothing is said yet, but the saved key puts it in the chat list already (after the chats that have messages).
       await p.goto(ORIGIN + '/');
       await goList(p, 'トーク');
-      await p.getByTestId('phone-ai-tag-row').waitFor();
+      await p.getByTestId(NARROW ? 'phone-ai-tag-row' : 'ai-tag-row').waitFor();
       await goList(p, '友だち');
       await p.getByTestId('phone-ai-row').waitFor();
       const row = await p.getByTestId('phone-ai-row').innerText();
-      assert(row.includes('Claude') && row.includes('APIキー'), `the friend row does not say the company and APIキー: ${row}`);
+      assert(row.includes('Claude') && row.includes(NARROW ? 'APIキー' : 'AI'), `the friend row does not say the company and its tag: ${row}`);
       await shot(p, 'phone-ai-row-in-list', 'APIキーを入れた後の友だちの一覧。会社の名前と「APIキー」の行が出る');
 
       // Own chat: one round trip.
@@ -6632,13 +6783,14 @@ async function main() {
       await waitText(p, 'この端末に残っているAIとのトークが消えます。戻せません。');
       await shot(p, 'phone-info-delete-confirm', '「トークを削除」を押した時の確認');
       await button(p, 'キャンセル').click();
-      await button(p, '戻る').first().click();
+      // The details are a column beside the chat on a desktop; only a phone has a screen to go back from.
+      if (NARROW) await button(p, '戻る').first().click();
       await waitText(p, 'テストの答えです');
       assert(asked.length === 1 && asked[0].key === KEY, 'the key did not go to the AI company');
       // After the talk the chat list has the row with the last line and the time, like any chat.
       await p.goto(ORIGIN + '/');
       await goList(p, 'トーク');
-      await p.getByTestId('phone-ai-tag-row').waitFor();
+      await p.getByTestId(NARROW ? 'phone-ai-tag-row' : 'ai-tag-row').waitFor();
       const chatRow = await p.getByText('こんにちは。テストの答えです。').first().innerText();
       assert(chatRow.includes('テストの答え'), 'the chat list row does not show the last line');
       await shot(p, 'phone-ai-row-in-chats', '話した後のトークの一覧。ほかのトークと同じ形で並ぶ');

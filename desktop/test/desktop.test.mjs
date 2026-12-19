@@ -249,11 +249,11 @@ async function main() {
       assert(app.windows().length === windowsAtStart, 'a second window opened');
     });
 
-    // The rail's own button for the friend AIs, pressed for real in an unlocked and a locked account: the AI screen must show
-    // right of the rail, with bounds and on top (account views are added after the AI screen and fill the window, so the AI
+    // The way to the friend AIs (the settings window's 友だちAI item, then このパソコンの友だちAI), pressed for real in an unlocked and a
+    // locked account: the AI screen must show right of the rail, with bounds and on top (account views are added after the AI screen and fill the window, so the AI
     // screen has to be raised above them), and again after another account's button closed it.
     for (const kind of ['unlocked', 'locked']) {
-      await test(`the rail's friend AI button opens the AI screen in a ${kind} account, again after an account button closed it`, async () => {
+      await test(`the settings window's friend AI row opens the AI screen in a ${kind} account, again after an account button closed it`, async () => {
         const win = (w, h) => app.evaluate(({ BaseWindow }, [a, b]) => BaseWindow.getAllWindows()[0].setContentSize(a, b), [w, h]);
         await win(1200, 700);
         await page.evaluate((kind) => {
@@ -263,8 +263,8 @@ async function main() {
           else localStorage.setItem('tegami.vault', JSON.stringify({ v: 1, credentialId: 'AAAA', iv: 'AAAAAAAAAAAAAAAA', ciphertext: 'AAAAAAAAAAAAAAAAAAAAAAAA' }));
         }, kind);
         await page.reload();
-        const robot = page.getByRole('button', { name: 'このパソコンの友だちAI', exact: true });
-        await robot.waitFor({ timeout: 20000 });
+        const gear = page.getByRole('button', { name: '設定', exact: true });
+        await gear.waitFor({ timeout: 20000 });
         // A new account is asked for a name first.
         if (kind === 'unlocked') {
           await page.getByPlaceholder('名前', { exact: true }).fill('テスト');
@@ -281,7 +281,10 @@ async function main() {
           return { shown: ai.getVisible(), bounds: ai.getBounds(), onTop: top };
         });
         const open = async (round) => {
-          await robot.click();
+          await gear.click();
+          const dialog = page.getByRole('dialog', { name: '設定' });
+          await dialog.getByRole('button', { name: '友だちAI', exact: true }).click();
+          await dialog.getByRole('button', { name: 'このパソコンの友だちAI', exact: true }).click();
           await until(async () => (await state()).shown, `round ${round}: the button did not show the AI screen`);
           const st = await state();
           assert(st.onTop, `round ${round}: the AI screen is under an account view`);
@@ -289,7 +292,7 @@ async function main() {
         };
         await open(1);
         // Another account's button (the open one here) closes it and shows the account.
-        await page.locator('[aria-current="true"], [role="button"][aria-label]:not([aria-label="このパソコンの友だちAI"]):not([aria-label="アカウントを追加"]):not([aria-label="アプリの設定"])').first().click();
+        await page.locator('[aria-current="true"], [role="button"][aria-label]:not([aria-label="設定"]):not([aria-label="アカウントを追加"])').first().click();
         await until(async () => !(await state()).shown, 'an account button did not close the AI screen');
         await open(2);
         await page.evaluate(() => window.tegamiDesktop.showAccount('main'));
