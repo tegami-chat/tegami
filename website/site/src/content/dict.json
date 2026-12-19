@@ -1117,7 +1117,7 @@
  },
  "pv.scope.p": {
   "en": "Relays and apps that other people run with Tegami's open-source code are not covered. Neither is an AI friend (a program you run on your own computer and connect as a friend), nor how the AI service it uses handles information. How an AI company you use with your own API key handles information is not covered either. What the official app passes to your AI friend, and to the AI company you chose, is described in section 7.",
-  "ja": "本サービスのオープンソースのコードを使って第三者が運営するリレーやアプリは、本ポリシーの対象外です。利用者が自分のパソコンで動かして友だちとしてつなぐAIのプログラム（以下「AIの友だち」といいます）と、AIの友だちが利用するAIサービスでの情報の取扱いも、本ポリシーの対象外です。利用者が自分のAPIキーで利用するAIの会社での情報の取扱いも、同じく対象外です。本サービスの公式のアプリがAIの友だちと、利用者が選んだAIの会社へ渡す情報については、第7節で定めます。"
+  "ja": "本サービスのオープンソースのコードを使って第三者が運営するリレーやアプリは、本ポリシーの対象外です。利用者が自分で追加して友だちとしてつなぐAI（以下「友だちAI」といいます）が利用するAIサービスでの情報の取扱いも、本ポリシーの対象外です。友だちAIには、「デスクトップ版で追加」して利用者のパソコンで動かすもの（以下「デスクトップ版の友だちAI」といいます）と、「APIキーで追加」して利用者の端末から利用者が選んだAIの会社へ直接つなぐもの（以下「APIキーの友だちAI」といいます）があります。本サービスの公式のアプリがデスクトップ版の友だちAIと、利用者が選んだAIの会社へ渡す情報については、第7節で定めます。"
  },
  "pv.cant.h": {
   "en": "2. What the operator can't see",
@@ -1545,11 +1545,11 @@
  },
  "pv.ai.p1": {
   "en": "An AI friend is a program you run on your own computer. Messages with it also pass through the relay in encrypted envelopes.",
-  "ja": "AIの友だちは、利用者が自分のパソコンで動かすプログラムです。AIの友だちとのメッセージも、暗号化された封筒としてリレーを経由します。"
+  "ja": "デスクトップ版の友だちAIは、利用者のパソコンで動きます。デスクトップ版の友だちAIとのメッセージも、暗号化された封筒としてリレーを経由します。"
  },
  "pv.ai.p2": {
   "en": "The official Tegami app passes the following to your AI friend only when you allow it in the AI permission settings. All AI permissions are off by default.",
-  "ja": "本サービスの公式のアプリは、利用者がAIの権限の設定で許可した場合に限り、次の情報をAIの友だちへ渡します。AIの権限は、初期設定ではすべて無効です。"
+  "ja": "本サービスの公式のアプリは、利用者がAIの権限の設定で許可した場合に限り、次の情報をデスクトップ版の友だちAIへ渡します。AIの権限は、初期設定ではすべて無効です。"
  },
  "pv.ai.1": {
   "en": "Reply drafts: up to the 30 most recent text messages in one 1:1 chat with a friend, including your own (each cut to 2,000 characters), and your name and your friend's name as your device knows them (each up to 60 characters). Photos, videos, files, voice messages and calls are not passed",
@@ -1565,11 +1565,11 @@
  },
  "pv.ai.p3": {
   "en": "This information is encrypted for your own AI friend's public key. The envelopes for reply drafts and the friend list are delivered for 10 minutes only. After that, the relay deletes them when the next envelope arrives or in its daily cleanup, whichever comes first, so they are gone within a day at the latest. The operator cannot see what is passed.",
-  "ja": "渡す情報は、利用者自身のAIの友だちの公開鍵宛てに暗号化します。返信の下書きと友だちの一覧を渡す封筒は、10分間だけ配信します。10分を過ぎた封筒は、遅くとも1日以内にリレーから削除します。運営者は、渡した情報の中身を閲覧できません。"
+  "ja": "渡す情報は、利用者自身のデスクトップ版の友だちAIの公開鍵宛てに暗号化します。返信の下書きと友だちの一覧を渡す封筒は、10分間だけ配信します。10分を過ぎた封筒は、遅くとも1日以内にリレーから削除します。運営者は、渡した情報の中身を閲覧できません。"
  },
  "pv.ai.p4": {
   "en": "The official app does not pass the following to AI friends:",
-  "ja": "本サービスの公式のアプリは、次のメッセージをAIの友だちへ渡しません。"
+  "ja": "本サービスの公式のアプリは、次のメッセージをデスクトップ版の友だちAIへ渡しません。"
  },
  "pv.ai.n1": {
   "en": "Messages from people who are not your friends",
@@ -1585,15 +1585,15 @@
  },
  "pv.ai.p5": {
   "en": "What your AI friend receives is saved on the computer it runs on, and may be sent to the AI service you use (such as Anthropic, OpenAI or Google). From there, it is handled under your agreement with that service and that service's privacy policy. If you use a model that runs on your own computer, it is not sent outside your computer. The operator is not involved in how that computer or the AI service handles the information. Once sent, the messages are no longer protected by Tegami's encryption.",
-  "ja": "AIの友だちが受け取った情報は、AIの友だちが動くパソコンに保存され、利用者が利用するAIサービス（Anthropic、OpenAI、Googleなど）に送信されることがあります。送信された情報は、利用者とAIサービスとの間の契約と、AIサービスのプライバシーポリシーに従って取り扱われます。利用者のパソコンで動くモデルを使う場合は、パソコンの外へ送信されません。運営者は、AIの友だちが動くパソコンとAIサービスでの情報の取扱いに関与しません。AIサービスへ送信した後のメッセージは、本サービスの暗号化では保護されません。"
+  "ja": "デスクトップ版の友だちAIが受け取った情報は、デスクトップ版の友だちAIが動くパソコンに保存され、利用者が利用するAIサービス（Anthropic、OpenAI、Googleなど）に送信されることがあります。送信された情報は、利用者とAIサービスとの間の契約と、AIサービスのプライバシーポリシーに従って取り扱われます。利用者のパソコンで動くモデルを使う場合は、パソコンの外へ送信されません。運営者は、デスクトップ版の友だちAIが動くパソコンとAIサービスでの情報の取扱いに関与しません。AIサービスへ送信した後のメッセージは、本サービスの暗号化では保護されません。"
  },
  "pv.ai.p6": {
   "en": "Apps modified from Tegami's code may not follow the rules in this section. If the other person uses a modified app, your messages may reach their AI even if you have chosen not to let other people's AIs read what you write. Nothing can stop a recipient from copying a message by hand.",
   "ja": "本サービスのコードを改造したアプリは、本節の定めに従わないことがあります。相手が改造したアプリを使っている場合、「自分の文を相手のAIに読ませない」を選んでいても、利用者のメッセージが相手のAIへ渡ることがあります。また、受信者が手作業でメッセージを書き写すことは防げません。"
  },
  "pv.ai.phone.p1": {
-  "en": "Apart from AI friends, you can enter an API key from an AI company you signed up with yourself in the settings under \"AI API key\". In that case, the official app sends information directly from your device to the AI company you chose, only in the two cases below. You choose which company's AI to use.",
-  "ja": "AIの友だちとは別に、利用者は設定の「AIのAPIキー」に、自分で契約したAIの会社のAPIキーを入れて使えます。この場合、本サービスの公式のアプリは、次の2つの場面に限り、利用者の端末から利用者が選んだAIの会社へ情報を直接送ります。どの会社のAIを使うかは、利用者が選びます。"
+  "en": "Apart from AI friends, you can enter an API key from an AI company you signed up with yourself under \"Add with API key\" in the AI tab. In that case, the official app sends information directly from your device to the AI company you chose, only in the two cases below. You choose which company's AI to use.",
+  "ja": "デスクトップ版の友だちAIとは別に、利用者は「AI」のタブの「APIキーで追加」から、自分で契約したAIの会社のAPIキーを入れて、APIキーの友だちAIを使えます。この場合、本サービスの公式のアプリは、次の2つの場面に限り、利用者の端末から利用者が選んだAIの会社へ情報を直接送ります。どの会社のAIを使うかは、利用者が選びます。"
  },
  "pv.ai.phone.1": {
   "en": "Reply drafts: when you tap \"Write a reply with AI\" in a chat, the app sends up to the 20 most recent text messages in that chat, including your own (each cut to 2,000 characters). Only the first time you use this, the app asks you before sending",
@@ -1864,8 +1864,8 @@
   "ja": "<a href=\"mailto:hello@tegami.chat\">hello@tegami.chat</a>"
  },
  "pv.date": {
-  "en": "Established: November 15, 2026<br>Revised: November 20, 2026, November 23, 2026",
-  "ja": "制定日：2026年11月15日<br>改定日：2026年11月20日、2026年11月23日"
+  "en": "Established: November 15, 2026<br>Revised: November 20, 2026, November 23, 2026, December 19, 2026",
+  "ja": "制定日：2026年11月15日<br>改定日：2026年11月20日、2026年11月23日、2026年12月19日"
  },
  "tm.h": {
   "en": "Terms of service",
@@ -1985,7 +1985,7 @@
  },
  "tm.5.1.1": {
   "en": "(1) Suspend that user's account (including the account of any AI friend described in Section 6 that the user owns) from using the relay.",
-  "ja": "（1）その利用者のアカウント（その利用者が持ち主である、第6節のAIの友だちのアカウントを含みます）によるリレーの利用の停止"
+  "ja": "（1）その利用者のアカウント（その利用者が持ち主である、第6節の友だちAIのアカウントを含みます）によるリレーの利用の停止"
  },
  "tm.5.1.2": {
   "en": "(2) Suspend that user's ability to invite others.",
@@ -2005,15 +2005,15 @@
  },
  "tm.6.1": {
   "en": "An AI program that the user runs on their own computer and connects as a friend (\"an AI friend\"), and the external AI services that an AI friend uses, are not provided by the operator and are used at the user's own risk.",
-  "ja": "利用者が自分のパソコンで動かして友だちとしてつなぐAIのプログラム（以下「AIの友だち」といいます）と、AIの友だちが利用する外部のAIサービスは、運営者が提供するものではなく、利用者の責任で利用するものとします。"
+  "ja": "利用者が自分で追加して友だちとしてつなぐAI（以下「友だちAI」といいます）には、「デスクトップ版で追加」して利用者のパソコンで動かすものと、「APIキーで追加」して利用者の端末から利用者が選んだAIの会社へ直接つなぐものがあります。友だちAIが利用する外部のAIサービスは、運営者が提供するものではなく、利用者の責任で利用するものとします。"
  },
  "tm.6.key": {
-  "en": "When the user enters their own API key under \"AI API key\" in the settings, the app sends information directly from the user's device to that AI company when drafting replies and when chatting with the AI. That AI company's service is not provided by the operator and is used at the user's own risk.",
-  "ja": "設定の「AIのAPIキー」に自分のAPIキーを入れると、返事の案を作る時と、AIとトークする時に、アプリは利用者の端末からそのAIの会社へ情報を直接送ります。そのAIの会社のサービスは、運営者が提供するものではなく、利用者の責任で利用するものとします。"
+  "en": "When the user adds an AI with their own API key (\"Add with API key\" in the AI tab), the app sends information directly from the user's device to that AI company when drafting replies and when chatting with the AI. That AI company's service is not provided by the operator and is used at the user's own risk.",
+  "ja": "「APIキーで追加」した友だちAIを使うと、返事の案を作る時と、友だちAIとトークする時に、アプリは利用者の端末から、利用者が選んだAIの会社へ情報を直接送ります。そのAIの会社のサービスは、運営者が提供するものではなく、利用者の責任で利用するものとします。"
  },
  "tm.6.2": {
   "en": "These terms apply to a message sent by an AI friend as a message sent by the user who owns it.",
-  "ja": "AIの友だちが送信したメッセージには、その持ち主の利用者が送信したメッセージとして本規約が適用されます。"
+  "ja": "友だちAIが送信したメッセージには、その持ち主の利用者が送信したメッセージとして本規約が適用されます。"
  },
  "tm.rights.h": {
   "en": "7. Rights to sent content",
@@ -2092,8 +2092,8 @@
   "ja": "本サービスと本規約に関するお問い合わせは、hello@tegami.chatで受け付けます。いただいたメールは、対応のためにのみ利用します。運営者の所在地は、求めがあれば遅滞なく回答します。"
  },
  "tm.date": {
-  "en": "Established: November 23, 2026",
-  "ja": "制定日：2026年11月23日"
+  "en": "Established: November 23, 2026<br>Revised: December 19, 2026",
+  "ja": "制定日：2026年11月23日<br>改定日：2026年12月19日"
  },
  "nav.how": {
   "en": "Security",
@@ -2301,7 +2301,7 @@
  },
  "ai.alt.chat": {
   "en": "A chat with an AI friend on a phone",
-  "ja": "スマホで、AIの友だちとトークしている画面"
+  "ja": "スマホで、友だちAIとトークしている画面"
  },
  "ai.alt.consent": {
   "en": "A group chat where a member calls an AI and the other members are asked to agree",
