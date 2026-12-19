@@ -21,7 +21,8 @@ import { aiFeaturesShown, isAiPage } from '@/lib/features';
 import { k, load } from '@/lib/storage';
 import { takeOpenRequest } from '@/lib/sw-store';
 import { CallProvider } from '@/lib/calls';
-import { useWide } from '@/lib/layout';
+import { openChatInfo, useWide } from '@/lib/layout';
+import { openSettingsWindow, settingsTarget } from '@/lib/settings-window';
 import { report } from '@/lib/crash';
 import { TegamiProvider, useTegami } from '@/lib/tegami';
 import { registerServiceWorker } from '@/lib/push';
@@ -68,6 +69,22 @@ function Shell() {
   useEffect(() => {
     if (aiPageHidden && status === 'open') router.replace('/' as Href);
   }, [aiPageHidden, status]);
+  // The desktop layout shows the settings and the AI settings as a window over the chat list and the chat, not as pages
+  // of the main column: an address that was opened or followed (a link, the browser's back) opens the window on its item.
+  useEffect(() => {
+    if (!wide || status !== 'open' || aiPageHidden) return;
+    const search = (globalThis as { location?: { search?: string } }).location?.search ?? '';
+    if (path === '/ai/chat') {
+      const id = new URLSearchParams(search).get('id');
+      router.replace('/' as Href);
+      if (id) openChatInfo(id);
+      return;
+    }
+    const target = settingsTarget(path, search);
+    if (!target) return;
+    openSettingsWindow(target.item, target.to);
+    router.replace('/' as Href);
+  }, [wide, status, path, aiPageHidden]);
   // The desktop app's rail marks the accounts that are locked.
   useEffect(() => {
     if (status !== 'loading') desktopBridge()?.reportLocked?.(status === 'locked');

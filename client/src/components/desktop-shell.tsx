@@ -1,19 +1,18 @@
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
-import { router, usePathname, type Href } from 'expo-router';
-import { useState, type ComponentProps, type ReactNode } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { accountName, goToAccount, startAddingAccount } from '@/components/account-list';
-import { AppSettingsSections } from '@/components/app-settings';
 import { Avatar } from '@/components/avatar';
 import { ChatList } from '@/components/chat-list';
 import { Palette, usePalette } from '@/constants/theme';
 import { accounts, cancelAdd, readyAccounts, removeAccountHere, useAccounts, useNewMarks, type AccountEntry } from '@/lib/accounts';
-import { desktopBridge, useDesktopAiShown, useDesktopAiWarning, useDesktopLocked, useDesktopUnread } from '@/lib/desktop-bridge';
-import { setListTab, type PressState } from '@/lib/layout';
+import { desktopBridge, useDesktopAiShown, useDesktopLocked, useDesktopUnread } from '@/lib/desktop-bridge';
+import type { PressState } from '@/lib/layout';
 import { takeRestoredKeys } from '@/lib/recovery';
+import { openSettingsWindow, useSettingsWindow } from '@/lib/settings-window';
 import { useTegami } from '@/lib/tegami';
-import { SettingsPage } from '@/components/settings-ui';
+import { SettingsWindow } from '@/components/settings-window';
 
 /** Width of the rail. The desktop app places the friend AI screen right of it (desktop/main.js RAIL_WIDTH: keep both the same). */
 export const RAIL_WIDTH = 72;
@@ -23,8 +22,8 @@ const LIST_WIDTH = 340;
 
 /**
  * The desktop layout (a wide browser window): a rail on the far left (one button per account, 「＋」 to add one,
- * アプリの設定), the list column (the chats, the friends or the friend AIs, switched at its top) beside it, and the
- * screen that is open (a chat, settings, adding a friend) taking the rest.
+ * the settings), the list column (the chats or the friends, switched at its top) beside it, and the
+ * screen that is open (a chat, adding a friend) taking the rest. The settings are a window over all of it.
  */
 export function DesktopShell({ children }: { children: ReactNode }) {
   const c = usePalette();
@@ -38,6 +37,7 @@ export function DesktopShell({ children }: { children: ReactNode }) {
       <View style={s.main} role="main">
         {children}
       </View>
+      <SettingsWindow />
     </View>
   );
 }
@@ -52,50 +52,41 @@ export function AddingShell({ children, registering = false }: { children: React
       <View style={s.main} role="main">
         {children}
       </View>
+      <SettingsWindow locked />
     </View>
   );
 }
 
 /**
  * The rail beside the lock screen of the open account (a wide screen): the other accounts are one click away,
- * and アプリの設定 opens beside the rail with no account key (nothing of the account is read there).
- * The open account's button comes back to the lock screen.
+ * and the settings open as a window with the app's own items only (nothing of the account is read there).
  */
 export function LockedShell({ children, first = false }: { children: ReactNode; first?: boolean }) {
   const c = usePalette();
   const s = styles(c);
-  const [view, setView] = useState<'lock' | 'settings'>('lock');
   return (
     <View style={s.row}>
-      <Rail locked={{ view, show: setView, first }} />
+      <Rail locked={{ first }} />
       <View style={s.main} role="main">
-        {view === 'settings' ? (
-          <SettingsPage>
-            <AppSettingsSections locked />
-          </SettingsPage>
-        ) : (
-          children
-        )}
+        {children}
       </View>
+      <SettingsWindow locked />
     </View>
   );
 }
 
 /** `adding`: an account is being added, on its first screen ('starting') or at the check that registers its new key ('registering'). */
-function Rail({ adding: addingMode, locked }: { adding?: 'starting' | 'registering'; locked?: { view: 'lock' | 'settings'; show: (v: 'lock' | 'settings') => void; first?: boolean } }) {
+function Rail({ adding: addingMode, locked }: { adding?: 'starting' | 'registering'; locked?: { first?: boolean } }) {
   const c = usePalette();
   const s = styles(c);
   const { myAvatar, unread } = useTegami();
-  const path = usePathname();
   const index = useAccounts();
   const marks = useNewMarks();
   const desktopUnread = useDesktopUnread();
   const desktopLocked = useDesktopLocked();
-  const aiTrouble = useDesktopAiWarning();
   const aiShown = useDesktopAiShown();
-  const openAi = desktopBridge()?.openAi;
+  const settingsOpen = useSettingsWindow().open;
   const unreadAll = Object.values(unread).reduce((n, x) => n + x, 0);
-  const inAppSettings = locked ? locked.view === 'settings' : path.startsWith('/app-settings');
   // An account is being added: its first screen shows beside the rail.
   const addingNow = !!addingMode;
 
@@ -103,10 +94,9 @@ function Rail({ adding: addingMode, locked }: { adding?: 'starting' | 'registeri
   // (the desktop app counts per account itself, and says so when it can).
   const countOf = (a: AccountEntry) =>
     a.id === index.current ? unreadAll : desktopUnread ? (desktopUnread[a.id] ?? 0) : a.pubkey ? (marks[a.pubkey] ?? 0) : 0;
-  // Beside a lock screen or the first screen: shows this view (closing the friend AIs) on the lock screen or アプリの設定.
-  const showHere = (v: 'lock' | 'settings') => {
+  // The friend AI screen of the desktop app covers the area beside the rail: this shows the open account's own view again.
+  const showHere = () => {
     if (aiShown) desktopBridge()?.showAccount?.(index.current);
-    locked?.show(v);
   };
   const open = async (a: AccountEntry) => {
     if (addingMode === 'starting') {
@@ -131,15 +121,8 @@ function Rail({ adding: addingMode, locked }: { adding?: 'starting' | 'registeri
       if (typeof show === 'function') show(a.id);
       return;
     }
-    if (a.id === index.current && locked) {
-      locked.show('lock');
-      return;
-    }
-    if (a.id === index.current) {
-      // The open account's button opens that account's settings.
-      router.navigate('/settings' as Href);
-      return;
-    }
+    // The open account's own button does nothing more (the settings are on the gear).
+    if (a.id === index.current) return;
     const show = desktopBridge()?.showAccount;
     if (typeof show === 'function') show(a.id);
     else goToAccount(a.id);
@@ -148,7 +131,7 @@ function Rail({ adding: addingMode, locked }: { adding?: 'starting' | 'registeri
   return (
     <View style={s.rail}>
       {readyAccounts(index).filter((a) => !addingMode || a.id !== index.current).map((a) => {
-        const current = !addingNow && a.id === index.current && (!locked || locked.view === 'lock');
+        const current = !addingNow && a.id === index.current;
         const isOpen = !addingNow && a.id === index.current;
         const name = accountName(a);
         const count = countOf(a);
@@ -179,13 +162,20 @@ function Rail({ adding: addingMode, locked }: { adding?: 'starting' | 'registeri
       })}
       {locked?.first ? (
         // No account on this device: the button comes back to the first screen (from the friend AIs or アプリの設定).
-        <RailButton icon="add" label="アカウントを作成" on={locked.view === 'lock' && !aiShown} onPress={() => showHere('lock')} />
+        <RailButton icon="add" label="アカウントを作成" on={!aiShown} onPress={showHere} />
       ) : (
         <RailButton icon="add" label="アカウントを追加" on={addingNow} onPress={addingNow ? () => {} : startAddingAccount} />
       )}
       <View style={s.grow} />
-      {typeof openAi === 'function' && <RailButton icon="smart-toy" label="このパソコンの友だちAI" on={aiShown} warning={aiTrouble} onPress={aiShown ? () => {} : () => openAi('home')} />}
-      <RailButton icon="settings" label="アプリの設定" on={inAppSettings} onPress={locked ? () => showHere('settings') : () => router.push('/app-settings' as Href)} />
+      <RailButton
+        icon="settings"
+        label="設定"
+        on={settingsOpen}
+        onPress={() => {
+          showHere();
+          openSettingsWindow('account');
+        }}
+      />
     </View>
   );
 }
