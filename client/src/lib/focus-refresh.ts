@@ -1,5 +1,6 @@
-import { useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
+
+import { useScreenFocus } from '@/lib/page-nav';
 
 /**
  * Draws the screen again each time it comes back to the front, and gives a function to draw it by hand.
@@ -7,11 +8,9 @@ import { useCallback, useState } from 'react';
  */
 export function useRefreshOnFocus(): (() => void) & { tick: number } {
   const [tick, set] = useState(0);
-  useFocusEffect(
-    useCallback(() => {
-      set((n) => n + 1);
-    }, []),
-  );
+  useScreenFocus(() => {
+    set((n) => n + 1);
+  });
   const refresh = useCallback(() => set((n) => n + 1), []);
   // The tick goes into what the screen reads, so the React Compiler does not keep an old answer.
   return Object.assign(refresh, { tick });

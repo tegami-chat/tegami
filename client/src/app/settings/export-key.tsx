@@ -1,11 +1,11 @@
-import { useFocusEffect } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useState } from 'react';
 import { Platform, Pressable, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { Dialog } from '@/components/dialog';
 import { CustomRow, InlineAction, SettingsPage, SettingsSection, TextRow, settingsStyles } from '@/components/settings-ui';
 import { Palette, usePalette } from '@/constants/theme';
 import { KeyExportError, MIN_PASSWORD } from '@/lib/key-export';
+import { useScreenFocus } from '@/lib/page-nav';
 import { useTegami } from '@/lib/tegami';
 
 /** Writes the secret key out as NIP-49 text. The result and the passwords live only in this screen's state. */
@@ -39,7 +39,7 @@ export default function ExportKey() {
   }
 
   // Leaving the screen drops the result and the passwords.
-  useFocusEffect(useCallback(() => clear, []));
+  useScreenFocus(() => clear);
 
   async function run() {
     setBusy(true);

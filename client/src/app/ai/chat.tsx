@@ -1,15 +1,21 @@
-import { router, Stack, useLocalSearchParams, type Href } from 'expo-router';
+import { useLocalSearchParams } from 'expo-router';
 
 import { LinkRow, SettingsPage, SettingsSection, SwitchRow } from '@/components/settings-ui';
 import { aiMarkWanted, choiceOf, useAiMark } from '@/lib/ai-mark';
 import { chatReadChoice, setChatReadChoice } from '@/lib/ai-optout';
 import { AI_LEVEL_SHORT, effectiveLevel, setLevel, useAiPermissions } from '@/lib/ai-permissions';
 import { useRefreshOnFocus } from '@/lib/focus-refresh';
+import { PageTitle, useGo } from '@/lib/page-nav';
 import { isGroup, isMyAi, useTegami } from '@/lib/tegami';
 
 /** What AI does in one chat: the step, whether my messages go to the other person's AI, and the AI mark. */
-export default function ChatAiScreen() {
+export default function ChatAiRoute() {
   const { id } = useLocalSearchParams<{ id: string }>();
+  return <ChatAiScreen id={id} />;
+}
+
+export function ChatAiScreen({ id }: { id?: string }) {
+  const go = useGo();
   const { contacts, myNoAi } = useTegami();
   const aiPerm = useAiPermissions();
   const aiMark = useAiMark();
@@ -30,11 +36,11 @@ export default function ChatAiScreen() {
     const values = [...new Set((mine.length ? mine : [{ pubkey: '' }]).map((x) => aiMarkWanted(aiMark, x.pubkey, '')))];
     return `この友だちAIと同じ（${values.length === 1 ? word(values[0]) : 'AIによって違う'}）`;
   })();
-  const open = (pathname: string) => router.push({ pathname, params: { layer: 'friend', id } } as unknown as Href);
+  const open = (pathname: string) => go({ pathname, params: { layer: 'friend', id } });
 
   return (
     <SettingsPage>
-      <Stack.Screen options={{ title: 'AI' }} />
+      <PageTitle title="AI" />
       {!group && (
         <SettingsSection>
           <LinkRow label="AIに任せること" value={stepValue} onPress={() => open('/ai/level')} />

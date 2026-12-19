@@ -1,13 +1,12 @@
-import { router, type Href } from 'expo-router';
 import { Platform } from 'react-native';
 
 import { LinkRow, SettingsPage, SettingsSection, SwitchRow } from '@/components/settings-ui';
 import { aiFeaturesShown } from '@/lib/features';
+import { useGo } from '@/lib/page-nav';
 import { useTegami } from '@/lib/tegami';
 
-const go = (path: string) => router.push(path as Href);
-
 export default function PrivacySettings() {
+  const go = useGo();
   const { blocked, crashReports, setCrashReportsOn, myNoAi, setMyNoAi } = useTegami();
   return (
     <SettingsPage>

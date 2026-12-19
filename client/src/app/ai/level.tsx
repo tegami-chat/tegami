@@ -1,4 +1,4 @@
-import { Stack, useLocalSearchParams } from 'expo-router';
+import { useLocalSearchParams } from 'expo-router';
 
 import { ChoiceRow, SettingsPage, SettingsSection } from '@/components/settings-ui';
 import {
@@ -15,6 +15,7 @@ import {
   type AiLevel,
   type Scope,
 } from '@/lib/ai-permissions';
+import { PageTitle } from '@/lib/page-nav';
 
 const TERMS = [
   { value: 'always', label: 'ずっと' },
@@ -31,8 +32,12 @@ const hhmm = (s: number) => new Date(s * 1000).toLocaleTimeString([], { hour: '2
  * What AI may do: one step to pick (not six switches), and for how long. The whole account sets
  * the widest step; an AI or a chat can pick a narrower one, never a wider one.
  */
-export default function AiLevelScreen() {
+export default function AiLevelRoute() {
   const { layer, id } = useLocalSearchParams<{ layer: string; id: string }>();
+  return <AiLevelScreen layer={layer} id={id} />;
+}
+
+export function AiLevelScreen({ layer, id }: { layer?: string; id?: string }) {
   const p = useAiPermissions();
   const scope: Scope | null = layer === 'all' ? { layer: 'all' } : (layer === 'ai' || layer === 'friend') && id ? { layer, id } : null;
   if (!scope) return null;
@@ -56,7 +61,7 @@ export default function AiLevelScreen() {
 
   return (
     <SettingsPage>
-      <Stack.Screen options={{ title: 'AIに任せること' }} />
+      <PageTitle title="AIに任せること" />
       <SettingsSection
         footer={
           scope.layer !== 'all' && upTo.length < aiLevelsUpTo(maxAiLevel()).length

@@ -2,6 +2,8 @@ import { useSyncExternalStore } from 'react';
 import { router } from 'expo-router';
 import { Platform, useWindowDimensions } from 'react-native';
 
+import { closeSettingsWindow } from '@/lib/settings-window';
+
 /**
  * From this width the browser shows the desktop layout: a rail of icons, the chat list and the
  * open chat side by side. Narrower windows (phones) keep the one-column screens.
@@ -15,8 +17,8 @@ export function useWide(): boolean {
   return Platform.OS === 'web' && width >= WIDE_MIN;
 }
 
-// Which list the desktop list column shows: the chats, the friends or the friend AIs (when the AI screens are shown). The switch at its top left changes it.
-export type ListTab = 'chats' | 'friends' | 'ai';
+// Which list the desktop list column shows: the chats or the friends. The switch at its top left changes it.
+export type ListTab = 'chats' | 'friends';
 let tab: ListTab = 'chats';
 const listeners = new Set<() => void>();
 export function setListTab(next: ListTab) {
@@ -62,4 +64,24 @@ export function openChat(peer: string, m?: string) {
   const fromChat = Platform.OS === 'web' && (g.innerWidth ?? 0) >= WIDE_MIN && !!g.location?.pathname?.startsWith('/chat/');
   if (fromChat) router.replace({ pathname: '/chat/[peer]', params });
   else router.push({ pathname: '/chat/[peer]', params });
+}
+
+// The chat whose details should open beside it once it is on screen (set by openChatInfo, read by the chat screen).
+let infoWanted: string | null = null;
+export function takeInfoWanted(peer: string): boolean {
+  if (infoWanted !== peer) return false;
+  infoWanted = null;
+  return true;
+}
+
+/** Opens a chat with its details open beside it (the details screen over the chat on a narrow screen). */
+export function openChatInfo(peer: string) {
+  closeSettingsWindow();
+  const g = globalThis as { innerWidth?: number };
+  if (Platform.OS === 'web' && (g.innerWidth ?? 0) >= WIDE_MIN) {
+    infoWanted = peer;
+    openChat(peer);
+  } else {
+    router.push(`/chat/${encodeURIComponent(peer)}/info` as unknown as Parameters<typeof router.push>[0]);
+  }
 }

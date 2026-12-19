@@ -1,4 +1,3 @@
-import { Stack, router, type Href } from 'expo-router';
 import { useState } from 'react';
 
 import { Dialog, DialogLayer } from '@/components/dialog';
@@ -7,6 +6,8 @@ import { customSet, resetCustom } from '@/lib/ai-custom';
 import { useAiMark } from '@/lib/ai-mark';
 import { useAiPermissions } from '@/lib/ai-permissions';
 import { useRefreshOnFocus } from '@/lib/focus-refresh';
+import { PageTitle, useGo } from '@/lib/page-nav';
+import { openChatInfo } from '@/lib/layout';
 import { chatName, personName, useTegami } from '@/lib/tegami';
 
 /** The AIs and chats that decided for themselves, and the way to give them all back to the whole account. */
@@ -18,7 +19,8 @@ export default function AiCustomScreen() {
   const refresh = useRefreshOnFocus();
   const set = customSet(p, m, refresh.tick);
   const empty = !set.ais.length && !set.chats.length;
-  const open = (pathname: string, params: Record<string, string>) => router.push({ pathname, params } as unknown as Href);
+  const go = useGo();
+  const open = (pathname: string, params: Record<string, string>) => go({ pathname, params });
 
   return (
     <SettingsPage
@@ -43,7 +45,7 @@ export default function AiCustomScreen() {
           />
         </DialogLayer>
       }>
-      <Stack.Screen options={{ title: '個別の設定' }} />
+      <PageTitle title="個別の設定" />
       {empty ? (
         <SettingsSection>
           <TextRow>個別の設定はありません</TextRow>
@@ -60,7 +62,7 @@ export default function AiCustomScreen() {
           {set.chats.length > 0 && (
             <SettingsSection title="トーク">
               {set.chats.map((id) => (
-                <LinkRow key={id} label={chatName(id, contacts, groups)} onPress={() => router.push(`/chat/${encodeURIComponent(id)}/info` as Href)} />
+                <LinkRow key={id} label={chatName(id, contacts, groups)} onPress={() => openChatInfo(id)} />
               ))}
             </SettingsSection>
           )}

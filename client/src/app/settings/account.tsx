@@ -1,4 +1,3 @@
-import { router } from 'expo-router';
 import { useState } from 'react';
 import { Platform, Pressable, Share, StyleSheet, Text, View } from 'react-native';
 
@@ -7,12 +6,14 @@ import { Dialog, DialogLayer } from '@/components/dialog';
 import { ActionRow, CustomRow, LinkRow, PersonRow, SettingsPage, SettingsSection, TextRow, ValueRow, settingsStyles } from '@/components/settings-ui';
 import { Palette, usePalette } from '@/constants/theme';
 import { DEVICE_SHOW_SECONDS, thisDevice } from '@/lib/devices';
+import { useGo } from '@/lib/page-nav';
 import { shortId, useTegami } from '@/lib/tegami';
 
 /** The account: which ones are on this device, how the key is kept, another device, recovery, deleting. */
 export default function AccountSettings() {
   const c = usePalette();
   const s = { ...settingsStyles(c), ...styles(c) };
+  const go = useGo();
   const {
     myName,
     protectedByPasskey,
@@ -235,7 +236,7 @@ export default function AccountSettings() {
         ) : (
           <ActionRow label="復旧コードを作る" onPress={makeCode} disabled={recoveryBusy} />
         )}
-        <LinkRow label="秘密鍵を書き出す" onPress={() => router.push('/settings/export-key')} />
+        <LinkRow label="秘密鍵を書き出す" onPress={() => go('/settings/export-key')} />
       </SettingsSection>
 
       <SettingsSection footer={[deleteFailed && failed('アカウントを削除'), moveFailed && failed('引っ越しを始める')]}>

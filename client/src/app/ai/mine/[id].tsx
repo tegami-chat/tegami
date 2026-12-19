@@ -1,10 +1,11 @@
-import { Stack, router, useLocalSearchParams, type Href } from 'expo-router';
+import { useLocalSearchParams } from 'expo-router';
 
 import { ActionRow, LinkRow, SettingsPage, SettingsSection, ValueRow } from '@/components/settings-ui';
 import { choiceOf, aiMarkWanted, useAiMark } from '@/lib/ai-mark';
 import { AI_LEVEL_SHORT, effectiveLevel, setAiLevel, setLevel, useAiPermissions } from '@/lib/ai-permissions';
 import { liveOwner } from '@/lib/ai-owner';
 import { useAiAlive } from '@/lib/ai-alive';
+import { PageTitle, useBack, useGo } from '@/lib/page-nav';
 import { displayName, personName, useTegami } from '@/lib/tegami';
 
 const word = (on: boolean) => (on ? '表示する' : '表示しない');
@@ -15,8 +16,14 @@ function StateRow({ pubkey }: { pubkey: string }) {
 }
 
 /** One of my AIs: who it is, what it may do, its mark, and the way to stop it or take it off my list. */
-export default function MyAiScreen() {
+export default function MyAiRoute() {
   const { id } = useLocalSearchParams<{ id: string }>();
+  return <MyAiScreen id={id} />;
+}
+
+export function MyAiScreen({ id }: { id?: string }) {
+  const go = useGo();
+  const back = useBack();
   const p = useAiPermissions();
   const m = useAiMark();
   const { contacts, me, setMyAi } = useTegami();
@@ -30,12 +37,12 @@ export default function MyAiScreen() {
   const own = setLevel(p, { layer: 'ai', id });
   const levelValue = own === undefined ? AI_LEVEL_SHORT[all] : AI_LEVEL_SHORT[effectiveLevel(p, { layer: 'ai', id })];
   const markValue = choiceOf(m.ais[id]) === 'follow' ? word(m.all) : word(aiMarkWanted(m, id, ''));
-  const open = (pathname: string) => router.push({ pathname, params: { layer: 'ai', id } } as unknown as Href);
+  const open = (pathname: string) => go({ pathname, params: { layer: 'ai', id } });
   const stopped = effectiveLevel(p, { layer: 'ai', id }) === 'none';
 
   return (
     <SettingsPage>
-      <Stack.Screen options={{ title: name }} />
+      <PageTitle title={name} />
       <SettingsSection>
         <ValueRow label="名前" value={name} />
         <StateRow pubkey={id} />
@@ -54,7 +61,7 @@ export default function MyAiScreen() {
           danger
           onPress={() => {
             setMyAi(id, false);
-            if (router.canGoBack()) router.back();
+            back();
           }}
         />
       </SettingsSection>

@@ -1,16 +1,16 @@
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
-import { router, type Href } from 'expo-router';
-import { useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { Avatar } from '@/components/avatar';
 import { AppSettingsSections } from '@/components/app-settings';
-import { CustomRow, LinkRow, SettingsPage, SettingsSection, SwitchRow, ValueRow, settingsStyles } from '@/components/settings-ui';
+import { NotificationsSection } from '@/components/notifications-section';
+import { CustomRow, LinkRow, SettingsPage, SettingsSection, settingsStyles } from '@/components/settings-ui';
 import { Palette, usePalette } from '@/constants/theme';
 import { useCallNetwork } from '@/lib/call-network';
 import { FEEDBACK_PUBKEY, openFeedback } from '@/lib/feedback';
-import { pushState, type PushState } from '@/lib/push';
-import { useWide } from '@/lib/layout';
+import { openChat, useWide } from '@/lib/layout';
+import { useGo, useInPageStack } from '@/lib/page-nav';
+import { closeSettingsWindow } from '@/lib/settings-window';
 import { shortId, useTegami } from '@/lib/tegami';
 
 /**
@@ -19,34 +19,27 @@ import { shortId, useTegami } from '@/lib/tegami';
  * call pages have their own pages below them, as before).
  */
 export default function Settings() {
+  return <SettingsList />;
+}
+
+/** In the settings window of the desktop layout the account item shows it; the notifications and the app's settings are items of their own there. */
+export function SettingsList() {
+  const inWindow = useInPageStack();
   const c = usePalette();
   const s = { ...settingsStyles(c), ...styles(c) };
-  const { myName, myAvatar, me, protectedByPasskey, passkeyStore, setNotifications, recoveryBehind } = useTegami();
+  const { myName, myAvatar, me, protectedByPasskey, passkeyStore, recoveryBehind } = useTegami();
   const callNet = useCallNetwork();
   // A wide screen has the app's settings on the rail's gear; the phone's one list has both.
   const wide = useWide();
 
-  const [push, setPush] = useState<PushState>(() => pushState());
-  const [pushBusy, setPushBusy] = useState(false);
-  const [pushFailed, setPushFailed] = useState(false);
-  async function togglePush(on: boolean) {
-    setPushBusy(true);
-    setPushFailed(false);
-    try {
-      setPush(await setNotifications(on));
-    } catch {
-      setPushFailed(true);
-      setPush(pushState());
-    } finally {
-      setPushBusy(false);
-    }
-  }
-  const pushUsable = push !== 'needs-home-screen' && push !== 'unsupported';
-
-  const go = (path: string) => router.push(path as Href);
+  const go = useGo();
   function feedback() {
     openFeedback();
-    go(`/chat/${FEEDBACK_PUBKEY}`);
+    // The window closes (the chat opens behind it).
+    if (inWindow) {
+      closeSettingsWindow();
+      openChat(FEEDBACK_PUBKEY);
+    } else go(`/chat/${FEEDBACK_PUBKEY}`);
   }
 
   const onPhone = Platform.OS === 'ios';
@@ -72,18 +65,9 @@ export default function Settings() {
         <LinkRow icon="devices" symbol="laptopcomputer.and.iphone" label="ほかの端末で使う" onPress={() => go('/settings/devices')} />
       </SettingsSection>
 
-      <SettingsSection
-        footer={[
-          Platform.OS === 'web' && push === 'needs-home-screen' && 'iPhoneでは、Safariの共有ボタンから「ホーム画面に追加」を選び、ホーム画面のTegamiから開くと通知を使えます。',
-          push === 'unsupported' && Platform.OS === 'web' && 'このブラウザでは通知を使えません。',
-          Platform.OS === 'web' && push === 'denied' && '通知が許可されていません。ブラウザか端末の設定で、Tegamiの通知を許可してください。',
-          Platform.OS === 'web' && pushFailed && '通知を設定できませんでした。通信を確認して、もう一度試してください。',
-        ]}>
-        {pushUsable && Platform.OS === 'web' ? (
-          <SwitchRow icon="notifications-none" symbol="bell" label="通知" value={push === 'on'} onChange={togglePush} disabled={pushBusy} />
-        ) : (
-          <ValueRow icon="notifications-none" symbol="bell" label="通知" value={Platform.OS === 'web' ? '使えません' : 'まだ使えません'} />
-        )}
+      {!inWindow && <NotificationsSection />}
+
+      <SettingsSection>
         <LinkRow icon="chat-bubble-outline" symbol="bubble.left" label="トーク" onPress={() => go('/settings/talk')} />
         <LinkRow icon="shield" symbol="hand.raised" label="プライバシー" onPress={() => go('/settings/privacy')} />
         {Platform.OS === 'web' && (
@@ -95,7 +79,7 @@ export default function Settings() {
         <LinkRow icon="mail-outline" symbol="envelope" label="意見を送る" onPress={feedback} />
       </SettingsSection>
 
-      {!wide && <AppSettingsSections />}
+      {!inWindow && !wide && <AppSettingsSections />}
     </SettingsPage>
   );
 }

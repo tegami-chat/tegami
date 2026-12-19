@@ -1,4 +1,3 @@
-import { router, type Href } from 'expo-router';
 import { useEffect, useState } from 'react';
 
 import { MenuSheet } from '@/components/menu-sheet';
@@ -9,24 +8,44 @@ import { AI_LEVEL_SHORT, effectiveLevel, useAiPermissions } from '@/lib/ai-permi
 import { useAiAlive } from '@/lib/ai-alive';
 import { useRefreshOnFocus } from '@/lib/focus-refresh';
 import { PHONE_AI_TAG, usePhoneAiName, usePhoneKeySaved } from '@/lib/phone-ai/ask';
-import { desktopBridge } from '@/lib/desktop-bridge';
+import { desktopBridge, useDesktopAiWarning } from '@/lib/desktop-bridge';
+import { useGo, useInPageStack } from '@/lib/page-nav';
+import { closeSettingsWindow } from '@/lib/settings-window';
 import { displayName, isMyAi, useTegami } from '@/lib/tegami';
-
-const go = (path: string) => router.push(path as Href);
 
 /** One of my AIs: its name, and whether it is running now. */
 const AiRow = cardRow(function AiRow({ pubkey, name }: { pubkey: string; name: string }) {
   const state = useAiAlive(pubkey);
+  const go = useGo();
   return (
     <LinkRow
       icon="smart-toy"
       symbol="sparkles"
       label={name}
       value={state ? (state === 'online' ? '動いている' : '止まっている') : undefined}
-      onPress={() => router.push({ pathname: '/ai/mine/[id]', params: { id: pubkey } } as unknown as Href)}
+      onPress={() => go({ pathname: '/ai/mine/[id]', params: { id: pubkey } })}
     />
   );
 });
+
+/** The way to the desktop app's own screen for the friend AIs on this computer (nothing of an account is read for it). */
+export function DesktopAiRow() {
+  const openDesktopAi = desktopBridge()?.openAi;
+  const desktopTrouble = useDesktopAiWarning();
+  if (typeof openDesktopAi !== 'function') return null;
+  return (
+    <LinkRow
+      icon="computer"
+      label="このパソコンの友だちAI"
+      value={desktopTrouble ? '問題があります' : undefined}
+      testID="desktop-ai-row"
+      onPress={() => {
+        closeSettingsWindow();
+        openDesktopAi('home');
+      }}
+    />
+  );
+}
 
 /**
  * AI: my own AIs, what all of them may do, and the way to stop them all. Every screen that has the AI
@@ -35,6 +54,10 @@ const AiRow = cardRow(function AiRow({ pubkey, name }: { pubkey: string; name: s
  * AI screen and keeps that switch in the privacy page.
  */
 export function AiHome({ othersAi = false }: { othersAi?: boolean }) {
+  const go = useGo();
+  // In the settings window of the desktop layout: friend AIs are added from the add-a-friend screen, and the desktop app's own screen opens from here.
+  const inWindow = useInPageStack();
+  const openDesktopAi = desktopBridge()?.openAi;
   const p = useAiPermissions();
   const m = useAiMark();
   const { contacts, stopAi, aiStopped, resumeAi, seenAiWidened, myNoAi, setMyNoAi } = useTegami();
@@ -65,13 +88,16 @@ export function AiHome({ othersAi = false }: { othersAi?: boolean }) {
           />
         ) : null
       }>
+      {(!inWindow || mine.length > 0 || phoneName || typeof openDesktopAi === 'function') && (
       <SettingsSection title="友だちAI">
         {mine.map((x) => (
           <AiRow key={x.pubkey} pubkey={x.pubkey} name={displayName(x)} />
         ))}
         {phoneName && <LinkRow icon="smart-toy" symbol="sparkles" label={phoneName} value={PHONE_AI_TAG} testID="ai-tab-phone-row" onPress={() => go('/ai/phone')} />}
-        <LinkRow icon="add" symbol="plus" label="友だちAIを追加" testID="add-ai-row" onPress={() => setAdding(true)} />
+        {inWindow && <DesktopAiRow />}
+        {!inWindow && <LinkRow icon="add" symbol="plus" label="友だちAIを追加" testID="add-ai-row" onPress={() => setAdding(true)} />}
       </SettingsSection>
+      )}
 
       <SettingsSection title="すべての友だちAIの設定">
         <LinkRow label="AIに任せること" value={AI_LEVEL_SHORT[level]} testID="ai-level-row" onPress={() => go('/ai/level?layer=all')} />

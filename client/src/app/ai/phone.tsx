@@ -1,10 +1,10 @@
-import { Stack } from 'expo-router';
 import { useState } from 'react';
 import { Linking, Platform, Pressable, StyleSheet, Text, TextInput } from 'react-native';
 
 import { Dialog } from '@/components/dialog';
 import { ActionRow, CustomRow, PickerRow, SettingsPage, SettingsSection, TextRow, settingsStyles } from '@/components/settings-ui';
 import { Palette, usePalette } from '@/constants/theme';
+import { PageTitle } from '@/lib/page-nav';
 import { PHONE_AI_NAME, chooseProvider, phoneChoice, savePhoneChoice } from '@/lib/phone-ai/ask';
 import { KeyStoreClosedError, getKeyStore, keyTail } from '@/lib/phone-ai/key-store';
 import { PROVIDER_LIST, getProvider } from '@/lib/phone-ai/providers';
@@ -64,7 +64,7 @@ export default function PhoneAiScreen() {
 
   return (
     <SettingsPage after={removeDialog}>
-      <Stack.Screen options={{ title: saved ? PHONE_AI_NAME[choice.provider] : 'APIキーで追加' }} />
+      <PageTitle title={saved ? PHONE_AI_NAME[choice.provider] : 'APIキーで追加'} />
       <SettingsSection title="AIの会社" headingRole>
         <PickerRow
           label="AIの会社"
