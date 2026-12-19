@@ -1357,7 +1357,8 @@ async function main() {
 
       // The choice is remembered.
       // Reloading /settings shows the lock first, then the same screen again (on a desktop the address opens the window on its item).
-      await u.page.goto(ORIGIN + '/settings/privacy');
+      if (NARROW) await u.page.reload();
+      else await u.page.goto(ORIGIN + '/settings/privacy');
       await button(u.page, 'ロックを解除').click();
       await waitText(u.page, '不具合の報告');
       assert(await u.page.getByRole('switch', { name: '不具合が起きた時に報告を送る' }).isChecked(), 'the choice was not remembered');
