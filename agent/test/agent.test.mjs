@@ -1,6 +1,7 @@
 // End-to-end test of tegami-agent against a relay.
 // Default: starts the in-memory development relay from ../client/dev/relay.mjs.
 // RELAY=ws://127.0.0.1:8787 npm test   runs against the real relay code (wrangler dev).
+import { giveCard } from './give-card.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -134,6 +135,7 @@ try {
   check('the AI is not registered before it is given a link', (await ask(nip19.decode(invite.match(/npub1[0-9a-z]+/)[0]).data, true)) === null);
   const added = cli('add', `https://app.tegami.chat/i#${owner.npub}&n=${encodeURIComponent('テストA')}&c=${ownerCode}`, '--trust');
   check('add registers the AI with the code in the link', added.includes('Registered with the Tegami relay'));
+  giveCard(HOME, owner.sk, agentPk);
   cli('add', friend.npub, '--name', 'ともだち');
   // AIの検査 by a model is tested with a fake Claude Code in check.test.mjs. Here the MCP server would
   // run the real `claude`, so the model check is off for this AI friend.

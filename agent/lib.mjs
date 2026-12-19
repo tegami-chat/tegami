@@ -59,9 +59,20 @@ const HEX = /^[0-9a-f]{64}$/;
 
 // The owner's app says "stop" (client: the AI permissions' すべてオフにする): content
 // {"v":1,"stop":true,"at":unix}, in a quiet envelope with no expiry, from the owner's key.
-// {"stop":false} (or {"resume":true}) lets the AI go on; so does `tegami-agent resume`.
-// A word older than the last one (by `at`) changes nothing.
+// {"stop":false} (or {"resume":true}) lets the AI go on. A word older than the last one (by `at`)
+// changes nothing. The app's stop is kept apart from this computer's own (`tegami-agent stop`):
+// `tegami-agent resume` ends only this computer's, never the app's. The app's stop is the owner's
+// one record, the same on every device of the owner (client/src/lib/own-sync.ts "p:stopped").
 export const STOP_KIND = 25069;
+
+// Who besides the owner this AI may answer with its own key: the owner's app hands over the list
+// of people (never a blocked one, never one whose step is 何もさせない) as
+// {"v":1,"people":[pubkey],"at":unix}, from the owner's key. This computer keeps it as a copy for
+// ALLOW_TTL seconds from `at` (the same as the owner card's life); the app sends it again when
+// anything changes and with each new owner card. A copy that ran out, or never came, means the
+// owner only.
+export const ALLOW_KIND = 25075;
+export const ALLOW_TTL = 30 * 24 * 3600;
 
 // Is this AI running now? The owner's app asks (ALIVE_ASK_KIND {"v":1,"n"}, from the owner's key)
 // and a running `watch` answers (ALIVE_KIND {"v":1,"online":true|false,"at":unix}), both to the
@@ -392,9 +403,60 @@ export class Agent {
     this.pool = null;
   }
 
-  /** The owner: the first trusted contact (the person whose app holds the AI permissions). */
+  /**
+   * The owner: the one person this AI was paired with (owner.json, written by pairing). Someone
+   * added with `add --trust` is only an owner if nobody was before. An older record has no
+   * owner.json: then the owner is the trusted contact whose signed card for this AI is still good;
+   * with no such card, nobody (the AI answers no one until its owner pairs again or their app
+   * sends a card).
+   */
   get owner() {
-    return this.contacts.find((c) => c.trusted) ?? null;
+    const pk = this.ownerKey();
+    return pk ? this.contacts.find((c) => c.pubkey === pk) ?? null : null;
+  }
+
+  ownerKey() {
+    const rec = read(this.dir, 'owner.json', null);
+    if (HEX.test(rec?.pubkey ?? '')) return rec.pubkey;
+    const card = read(this.dir, 'owner-card.json', null)?.card;
+    const by = card && typeof card === 'object' ? card.pubkey : '';
+    if (HEX.test(by ?? '') && this.contacts.some((c) => c.pubkey === by && c.trusted) && checkOwnerCard(card, this.pubkey, by)) return by;
+    return null;
+  }
+
+  isOwner(pubkey) {
+    return !!pubkey && this.ownerKey() === pubkey;
+  }
+
+  /** Makes this person the owner. A different owner than before: the old owner's copies are thrown away. */
+  setOwner(pubkey, via = 'pair', at = Math.floor(Date.now() / 1000)) {
+    const before = this.ownerKey();
+    if (before && before !== pubkey) {
+      for (const f of ['owner-card.json', 'allowed.json']) rmSync(join(this.dir, f), { force: true });
+      this.refreshState();
+      this.state.peerAis = {};
+      this.saveState();
+      this.ownerFriends = [];
+      this.contacts = this.contacts.map((c) => (c.pubkey === before ? { ...c, trusted: false } : c));
+      this.vault.write('contacts.json', this.contacts);
+    }
+    write(this.dir, 'owner.json', { pubkey, at, via });
+  }
+
+  /** People besides the owner the owner's app lets this AI answer with its own key, while that copy is good. */
+  get allowed() {
+    const a = read(this.dir, 'allowed.json', null);
+    if (!a || !Array.isArray(a.people) || !(a.until > Math.floor(Date.now() / 1000))) return [];
+    return a.people.filter((p) => HEX.test(p));
+  }
+
+  /**
+   * Whether this AI may answer this person with its own key now: not stopped, the owner's card for
+   * this AI is good (it runs out after 30 days), and the person is the owner or on the owner's list.
+   */
+  mayReply(pubkey) {
+    if (this.stopped || !this.owner || !this.ownerCard) return false;
+    return pubkey === this.owner.pubkey || this.allowed.includes(pubkey);
   }
 
   /** The owner's card for this AI, if the owner's app gave one and it is still good. Read fresh each time. */
@@ -494,17 +556,38 @@ export class Agent {
 
   // ---------- stop ----------
 
-  /** The owner's app said stop (or `tegami-agent stop`), and nobody said resume since. Read fresh each time. */
-  get stopped() {
-    return !!read(this.dir, 'stop.json', null)?.stopped;
+  /** The two stops: the owner's app's and this computer's own. An older file (one stop, `by`) is read as one of them. */
+  stopRecord() {
+    const cur = read(this.dir, 'stop.json', null);
+    const none = { stopped: false, at: 0 };
+    if (!cur) return { app: none, pc: none };
+    if (cur.app || cur.pc) return { app: cur.app ?? none, pc: cur.pc ?? none };
+    const one = { stopped: !!cur.stopped, at: Number(cur.at) || 0 };
+    return cur.by === 'owner' ? { app: one, pc: none } : { app: none, pc: one };
   }
 
-  /** Stops or resumes this AI. `at`: when it was said; an older word does not undo a newer one. */
+  /** Stopped by the owner's app or by this computer, and nobody said resume since. Read fresh each time. */
+  get stopped() {
+    const r = this.stopRecord();
+    return !!(r.app.stopped || r.pc.stopped);
+  }
+
+  /** The owner's app stopped it: this computer's resume does not end that. */
+  get stoppedByApp() {
+    return !!this.stopRecord().app.stopped;
+  }
+
+  /**
+   * Stops or resumes this AI. `by`: 'owner' (the app) or 'this computer'; each keeps its own word,
+   * so resuming here never ends the app's stop. `at`: when it was said; an older word of the same side does not undo a newer one.
+   */
   setStopped(stopped, at = Math.floor(Date.now() / 1000), by = 'owner') {
-    const cur = read(this.dir, 'stop.json', null);
-    if (cur && cur.at > at) return false;
-    write(this.dir, 'stop.json', { stopped, at, by });
-    if (!stopped) {
+    const r = this.stopRecord();
+    const side = by === 'owner' ? 'app' : 'pc';
+    if (r[side].at > at) return false;
+    r[side] = { stopped, at };
+    write(this.dir, 'stop.json', { stopped: r.app.stopped || r.pc.stopped, at, by, app: r.app, pc: r.pc });
+    if (!this.stopped) {
       // A person stepped in: two AIs may talk again from zero.
       this.refreshState();
       this.state.aiTalk = {};
@@ -669,11 +752,14 @@ export class Agent {
     }
     rmSync(taken, { force: true });
     const contact = this.addContact({ pubkey: rumor.pubkey, name: inv.name, trusted: true });
+    // Pairing is what makes someone the owner (a new one replaces the old).
+    this.setOwner(rumor.pubkey, 'pair');
     return { ok: true, contact, invite: inv };
   }
 
+  /** The owner, or a person on the owner's list: the people this AI treats as its own (not the same as being allowed a reply, see mayReply). */
   isTrusted(pubkey) {
-    return !!this.contacts.find((c) => c.pubkey === pubkey && c.trusted);
+    return this.isOwner(pubkey) || this.allowed.includes(pubkey);
   }
 
   /**
@@ -755,7 +841,7 @@ export class Agent {
       return;
     }
     if ([SEND_RESULT_KIND, CONTACTS_KIND, PEER_RESULT_KIND].includes(rumor.kind)) {
-      if (!this.isTrusted(rumor.pubkey)) return;
+      if (!this.isOwner(rumor.pubkey)) return;
       let data;
       try {
         data = JSON.parse(rumor.content);
@@ -828,15 +914,37 @@ export class Agent {
       void this.announceAlive(true).catch(() => {});
       return;
     }
-    if (rumor.kind === OWNER_CARD_KIND) {
-      // Only the owner's app signs or takes back the card; an older word changes nothing.
-      if (!this.owner || rumor.pubkey !== this.owner.pubkey) return;
+    if (rumor.kind === ALLOW_KIND) {
+      // Only the owner's app hands over the list; a newer `at` replaces an older one.
+      if (!this.isOwner(rumor.pubkey)) return;
       let d;
       try {
         d = JSON.parse(rumor.content);
       } catch {
         return;
       }
+      if (d?.v !== 1 || !Array.isArray(d.people)) return;
+      const now = Math.floor(Date.now() / 1000);
+      const at = Number.isInteger(d.at) && d.at > 0 ? Math.min(d.at, now) : Math.min(rumor.created_at, now);
+      if ((read(this.dir, 'allowed.json', null)?.at ?? 0) > at) return;
+      const people = [...new Set(d.people.filter((p) => HEX.test(p) && p !== this.pubkey && p !== rumor.pubkey))].slice(0, 500);
+      write(this.dir, 'allowed.json', { at, until: at + ALLOW_TTL, people });
+      return;
+    }
+    if (rumor.kind === OWNER_CARD_KIND) {
+      let d;
+      try {
+        d = JSON.parse(rumor.content);
+      } catch {
+        return;
+      }
+      // An older record (no owner.json): its first trusted contact becomes the owner when their app signs a card for this AI.
+      if (!this.ownerKey()) {
+        const first = this.contacts.find((c) => c.trusted);
+        if (first && rumor.pubkey === first.pubkey && checkOwnerCard(d?.card, this.pubkey, first.pubkey)) this.setOwner(first.pubkey, 'card');
+      }
+      // Only the owner's app signs or takes back the card; an older word changes nothing.
+      if (!this.owner || rumor.pubkey !== this.owner.pubkey) return;
       const kept = read(this.dir, 'owner-card.json', null);
       if ((kept?.at ?? 0) > rumor.created_at) return;
       if (d?.card === null) write(this.dir, 'owner-card.json', { at: rumor.created_at, card: null });

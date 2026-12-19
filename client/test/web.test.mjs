@@ -4267,15 +4267,18 @@ async function main() {
       for (const u of [a, b]) await u.context.close();
     });
 
-    await test('すべてオフにする: my AIs are told to stop, permissions to talk to other AIs are taken back; a switch on again tells them to go on', async () => {
+    await test('すべての友だちAIを止める: my AIs are told to stop, permissions to talk to other AIs are taken back; a switch on again does not resume, the same button pressed again does', async () => {
       const a = await person(browser, 'あおい');
       const ai = await fakeAi(a);
       const p = a.page;
       const other = getPublicKey(generateSecretKey());
       await setPerms(p, { all: { read: true, otherAi: true }, peerAis: { [`${ai.hex}>${other}`]: { until: Math.floor(Date.now() / 1000) + 86400 } } });
       await p.goto(ORIGIN + '/ai');
-      await button(p, 'すべての友だちAIを止める').click();
       const content = (r) => JSON.parse(r.content);
+      // The list of people my AI may answer besides me goes to it (nobody yet: no friend is picked).
+      const listed = await inboxOf(ai.sk, (rs) => rs.some((r) => r.kind === 25075));
+      assert(Array.isArray(content(listed.find((r) => r.kind === 25075)).people), 'the list of people for the AI');
+      await button(p, 'すべての友だちAIを止める').click();
       const got = await inboxOf(ai.sk, (rs) => rs.some((r) => r.kind === 25069) && rs.some((r) => r.kind === 25067 && content(r).peer === other && content(r).until === 0));
       const stop = got.filter((r) => r.kind === 25069).pop();
       assert(content(stop).v === 1 && content(stop).stop === true && typeof content(stop).at === 'number', `the stop signal: ${stop.content}`);
@@ -4286,7 +4289,12 @@ async function main() {
 
       await p.goto(ORIGIN + '/ai/level?layer=all');
       await p.getByRole('radio', { name: 'トークを読むだけ', exact: true }).click();
+      await p.waitForTimeout(2500);
+      assert(!(await inboxOf(ai.sk)).some((r) => r.kind === 25069 && content(r).stop === false), 'a switch turned on again resumed the AI');
+      await p.goto(ORIGIN + '/ai');
+      await button(p, 'すべての友だちAIを再開する').click();
       await inboxOf(ai.sk, (rs) => rs.some((r) => r.kind === 25069 && content(r).stop === false));
+      assert((await button(p, 'すべての友だちAIを止める').count()) === 1, 'the stop button did not come back after resuming');
       await a.context.close();
     });
 

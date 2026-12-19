@@ -127,7 +127,7 @@ const commands = {
     console.log(`AI friend: ${agent.profile.name}${agent.profile.model ? ` (${agent.profile.model})` : ''}`);
     console.log(`Folder:    ${agent.dir}`);
     console.log(`\nOpen this link in Tegami to add the AI as a friend:\n${agent.invite}`);
-    console.log(`\nThen give the AI your own invite link:\n  tegami-agent add "<your invite link>" --trust`);
+    console.log(`\nThen pair it with your app (the owner is the one person it is paired with):\n  tegami-agent pair`);
     console.log(`\n${WAYS}`);
   },
   invite() {
@@ -136,12 +136,22 @@ const commands = {
   },
   async add() {
     needsInit(agent);
-    const trusted = on('trust');
+    let trusted = on('trust');
     const name = flag('name');
     const p = parseInvite(argv[0] ?? '');
     if (!p) throw new Error('Give an invite link or an npub.');
+    // An AI has one owner. --trust makes this person the owner only when there is none yet;
+    // everyone else the AI answers comes from the owner's app (its list), never from here.
+    let kept = false;
+    if (trusted) {
+      if (agent.owner && agent.owner.pubkey !== p.pubkey) {
+        trusted = false;
+        kept = true;
+      } else if (!agent.owner) agent.setOwner(p.pubkey, 'add');
+    }
     const c = agent.addContact({ pubkey: p.pubkey, name: typeof name === 'string' ? name : p.name, trusted });
-    console.log(`Added ${c.name}${c.trusted ? ' (the AI replies to this person)' : ''}`);
+    console.log(`Added ${c.name}${c.trusted ? ' (the owner of this AI)' : ''}`);
+    if (kept) console.log('Not made the owner: this AI already has one. Other people it may answer come from the owner\'s app. To change the owner, pair again (tegami-agent pair).');
     // The relay only takes messages from registered keys. An invite link carries its
     // owner's invite code (&c=); the AI registers with it, as invited by that person.
     if (p.code) {
@@ -152,7 +162,7 @@ const commands = {
   },
   contacts() {
     needsInit(agent);
-    for (const c of agent.contacts) console.log(`${c.trusted ? '*' : ' '} ${c.name}  ${c.pubkey}`);
+    for (const c of agent.contacts) console.log(`${agent.isOwner(c.pubkey) ? '*' : ' '} ${c.name}  ${c.pubkey}`);
   },
   async send() {
     needsInit(agent);
@@ -281,6 +291,11 @@ const commands = {
   },
   async resume() {
     agent.setStopped(false, Math.floor(Date.now() / 1000), 'this computer');
+    // The owner's app stop is the owner's: this computer cannot end it.
+    if (agent.stoppedByApp) {
+      console.log(`${agent.profile.name} is still stopped by your app. Resume it there (AI tab).`);
+      return;
+    }
     console.log(`${agent.profile.name} may reply and send again.`);
     // Only a running watcher is online again.
     if (runningPid()) await tellAlive(true);

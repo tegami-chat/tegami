@@ -28,6 +28,7 @@ const otherSk = generateSecretKey();
 const ai = new Agent('alive');
 ai.init({ name: 'Alive', model: 'Fake' });
 ai.addContact({ pubkey: ownerPk, name: 'Owner', trusted: true });
+ai.setOwner(ownerPk);
 const other = getPublicKey(otherSk);
 ai.addContact({ pubkey: other, name: 'Other', trusted: false });
 

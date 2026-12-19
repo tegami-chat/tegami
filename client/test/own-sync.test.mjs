@@ -290,6 +290,22 @@ test('my「AIに読ませない」goes to my other device, and turning it off go
   assert.equal(S.cleanEntries(S.ledgerForBundle(on))['p:noai'].v, 1);
 });
 
+test('stopping my AIs is one entry: the other device follows, and resuming is a removal that wins when later', () => {
+  const a = all(null, lists(), 1000);
+  const stopped = S.stamp(a, 'p', lists({ stopped: true }), 2000).ledger;
+  assert.equal(stopped['p:stopped'].v, 1);
+  const b = deliver(stopped, all(null, lists(), 1000), lists(), 2500);
+  assert.equal(b.lists.stopped, true);
+  assert.ok(b.changed.has('p'));
+  // Resumed on the other device later: the removal wins, and a device that still says stopped is overruled.
+  const resumed = S.stamp(b.ledger, 'p', lists({ stopped: false }), 3000).ledger;
+  const c = deliver(resumed, stopped, lists({ stopped: true }), 3500);
+  assert.equal(c.lists.stopped, false);
+  // Bad values are dropped, and it rides in the bundle.
+  assert.equal(S.cleanEntries({ 'p:stopped': [5, 'yes'] })['p:stopped'], undefined);
+  assert.equal(S.cleanEntries(S.ledgerForBundle(stopped))['p:stopped'].v, 1);
+});
+
 test("a friend's「AIに読ませない」(from their profile card) stays when the ledger is applied", () => {
   const here = lists({ contacts: [{ pubkey: X, name: 'えっくす', noai: true }] });
   const l = all(null, here, 1000);

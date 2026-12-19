@@ -38,7 +38,7 @@ const AiRow = cardRow(function AiRow({ pubkey, name }: { pubkey: string; name: s
 export function AiHome({ othersAi = false }: { othersAi?: boolean }) {
   const p = useAiPermissions();
   const m = useAiMark();
-  const { contacts, stopAi, seenAiWidened, myNoAi, setMyNoAi } = useTegami();
+  const { contacts, stopAi, aiStopped, resumeAi, seenAiWidened, myNoAi, setMyNoAi } = useTegami();
   const phoneKey = usePhoneKeySaved();
   const phoneName = usePhoneAiName();
   const [adding, setAdding] = useState(false);
@@ -92,9 +92,13 @@ export function AiHome({ othersAi = false }: { othersAi?: boolean }) {
       )}
 
       {/* Hidden only when there is no AI of mine (not even the phone AI's key) and nothing is allowed: then there is nothing to stop. */}
-      {(mine.length > 0 || phoneKey || level !== 'none') && (
+      {(mine.length > 0 || phoneKey || level !== 'none' || aiStopped) && (
         <SettingsSection>
-          <ActionRow label="すべての友だちAIを止める" danger onPress={() => void stopAi()} />
+          {aiStopped ? (
+            <ActionRow label="すべての友だちAIを再開する" onPress={() => void resumeAi()} />
+          ) : (
+            <ActionRow label="すべての友だちAIを止める" danger onPress={() => void stopAi()} />
+          )}
         </SettingsSection>
       )}
     </SettingsPage>

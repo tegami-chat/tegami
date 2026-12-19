@@ -1,5 +1,6 @@
 // Pairing by QR code (`tegami-agent pair`), end to end through the development relay, and a
 // watcher that answers with an API backend (a stand-in OpenAI server on this computer).
+import { allow, giveCard } from './give-card.mjs';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -145,6 +146,9 @@ try {
   check('contacts.json on disk does not show the name', !readFileSync(join(HOME, 'contacts.json'), 'utf8').includes('テストA'));
   check('the owner is a trusted contact, named from their link', contacts.length === 1 && contacts[0].pubkey === owner.pk && contacts[0].trusted && contacts[0].name === 'テストA');
   check('the code is used up', !existsSync(join(HOME, 'pair.json')));
+  check('pairing makes the owner (owner.json)', JSON.parse(readFileSync(join(HOME, 'owner.json'), 'utf8')).pubkey === owner.pk);
+  // The owner's app hands over a card for this AI right after pairing.
+  giveCard(HOME, owner.sk, ai);
 
   // A watcher answering with a model on this computer (the OpenAI chat API).
   const set = start(['backend', 'local', '--model', 'tiny', '--url', `http://127.0.0.1:${api.address().port}/v1`]);
@@ -175,6 +179,9 @@ try {
   await fetch(`${HTTP}/_trust`, { method: 'POST', body: JSON.stringify({ pubkey: friend.pk }) });
   await friend.pair(ai, second.code, friend.link(await inviteCode(friend.sk)));
   check('a running watcher accepts a pairing too', await watch.waitOut(`Paired with ${shortId(friend.pk)}`));
+  check('a new pairing makes the new person the owner, and the old owner is no longer trusted', local.isOwner(friend.pk) && !local.isOwner(owner.pk) && !records(HOME)('contacts.json', []).find((c) => c.pubkey === owner.pk).trusted);
+  check('the old owner\'s card is thrown away', !existsSync(join(HOME, 'owner-card.json')));
+  giveCard(HOME, friend.sk, ai);
   // A first reply to a person goes to the owner's app first (the reasons are tested in check.test.mjs); here it is told this AI already replied to them.
   local.markSentTo(friend.pk);
   await sleep(700);
@@ -186,15 +193,18 @@ try {
   await sleep(2500);
   check('the code the watcher used works only once', !trustedNow().includes(stranger.pk));
 
-  // Someone trusted by another command (add) while the watcher runs is answered without a restart.
+  // Someone added with --trust is not a second owner; the owner's list is what lets the AI answer them, without a restart.
   const later = user('あとから');
   await fetch(`${HTTP}/_trust`, { method: 'POST', body: JSON.stringify({ pubkey: later.pk }) });
-  await start(['add', later.link(), '--trust']).done;
+  const addLater = start(['add', later.link(), '--trust']);
+  await addLater.done;
+  check('add --trust does not make a second owner', addLater.out.includes('Not made the owner') && !records(HOME)('contacts.json', []).find((c) => c.pubkey === later.pk).trusted);
+  allow(HOME, [later.pk]);
   await sleep(500);
   local.markSentTo(later.pk);
   await sleep(700);
   await later.send(ai, 'よろしく');
-  check('a running watcher sees contacts trusted by another command', !!(await later.waitFor((t) => t === 'local: あとから: よろしく')));
+  check('a running watcher answers a person on the owner\'s list', !!(await later.waitFor((t) => t === 'local: あとから: よろしく')));
 
   // Expiry, without waiting minutes: the time is passed in.
   const third = local.startPairing(60, 1000);

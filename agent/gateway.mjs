@@ -179,7 +179,8 @@ export function createGateway(agent) {
     const consider = (m) => {
       // `pair` or `add` may have trusted someone since this watcher started.
       agent.reloadContacts();
-      if (m.from === agent.pubkey || m.at < started || !agent.isTrusted(m.from)) return;
+      // Only the owner, and the people on the owner's list while that copy and the owner's card are good.
+      if (m.from === agent.pubkey || m.at < started || !agent.mayReply(m.from)) return;
       // Groups: an AI joins a group only when every member agrees (not built yet), so no replies there.
       if (m.peer.includes(',')) return;
       // Kept from AIs by its writer, or a stranger's: never handed to the AI.
@@ -211,8 +212,8 @@ export function createGateway(agent) {
     let drafting = Promise.resolve();
     const onAsk = (a) => {
       agent.reloadContacts();
-      if (!agent.isTrusted(a.from)) {
-        log('ignored a draft request from someone who is not trusted');
+      if (!agent.isOwner(a.from)) {
+        log('ignored a draft request from someone who is not the owner');
         return;
       }
       if (a.at < Math.floor(Date.now() / 1000) - DRAFT_TTL) return;
@@ -283,6 +284,8 @@ export function createGateway(agent) {
         const prompt = batch.map((m) => `${name}: ${m.text}`).join('\n');
         try {
           if (agent.stopped) throw new Error('stopped by the owner');
+          // The owner's card ran out, or the owner's list did: nothing goes out with this AI's own key.
+          if (!agent.mayReply(peer)) throw new Error("the owner's card for this AI ran out, or this person is not on the owner's list");
           // The relay's AI limit holds this AI back: do not ask the AI for a reply that cannot go.
           if (agent.aiPaused()) throw new Error("held back by the relay's AI limit");
           // The daily limit is reached: do not even ask the AI (an API key costs money).
@@ -347,7 +350,9 @@ export function createGateway(agent) {
     }
     log(agent.recordsLine());
     if (agent.stopped) log('stopped by the owner: no replies until resumed (tegami-agent resume, or the app)');
-    log(`${agent.profile.name} is listening. Trusted: ${agent.contacts.filter((c) => c.trusted).map((c) => shortId(c.pubkey)).join(', ') || 'nobody yet'}`);
+    if (!agent.owner) log('no owner yet: pair with the app (tegami-agent pair), and this AI answers no one until then');
+    else if (!agent.ownerCard) log("no good card from the owner's app for this AI (it runs out after 30 days): no replies until the app is opened and sends one");
+    log(`${agent.profile.name} is listening. Owner: ${agent.owner ? shortId(agent.owner.pubkey) : 'nobody yet'}. Also answered: ${agent.allowed.length}`);
     return { ok: true };
   }
 

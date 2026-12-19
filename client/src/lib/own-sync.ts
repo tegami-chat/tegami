@@ -25,6 +25,9 @@
 //
 // My own「自分のメッセージを相手のAIに読ませない」is one entry, "p:noai" (value 1 while on), so all my
 // devices tell my friends the same (lib/ai-optout.ts).
+//
+// Whether I stopped my AIs (すべての友だちAIを止める) is one entry, "p:stopped" (value 1 while stopped), so
+// every device of mine agrees, and only the stop button ends it (not turning a switch on again).
 
 import { AI_ACTIONS, AI_LIMIT_KEYS, clampLimit, cleanAiPermissions, type AiLimits, type AiPermissions } from './ai-permissions';
 import type { Contact, Group } from './tegami';
@@ -49,11 +52,12 @@ export type Ledger = Record<string, Entry>;
 export type Section = 'c' | 'g' | 'b' | 'a' | 'p' | 'r';
 /**
  * noai: my「自分のメッセージを相手のAIに読ませない」(lib/ai-optout.ts).
+ * stopped: I pressed すべての友だちAIを止める and have not resumed (lib/tegami.tsx, one entry "p:stopped").
  * code: my current recovery code (28 symbols), the one entry "r:code", so that every device of mine can
  * delete the backup when the account is deleted. It is only ever in the ledger that goes to my own
  * key and into the link to another device, both encrypted to me.
  */
-export type AccountLists = { contacts: Contact[]; groups: Group[]; blocked: string[]; ai: AiPermissions; noai?: boolean; code?: string };
+export type AccountLists = { contacts: Contact[]; groups: Group[]; blocked: string[]; ai: AiPermissions; noai?: boolean; stopped?: boolean; code?: string };
 const CODE = /^[2-9A-HJ-NP-Z]{28}$/;
 
 const HEX = /^[0-9a-f]{64}$/;
@@ -71,6 +75,7 @@ export function flatten(section: Section, lists: AccountLists): Record<string, u
   if (section === 'g') for (const g of lists.groups) if (!isTegamiGroup(g)) out[`g:${g.id}`] = { n: g.name };
   if (section === 'b') for (const p of lists.blocked) out[`b:${p}`] = 1;
   if (section === 'p' && lists.noai) out['p:noai'] = 1;
+  if (section === 'p' && lists.stopped) out['p:stopped'] = 1;
   if (section === 'r' && lists.code) out['r:code'] = lists.code;
   if (section === 'a') {
     const ai = lists.ai;
@@ -212,7 +217,7 @@ export function materialize(ledger: Ledger, current: AccountLists): AccountLists
       (table[path[1]] ??= {})[path[2]] = e.v;
     }
   }
-  return { contacts, groups, blocked, ai: cleanAiPermissions(raw), noai: ledger['p:noai']?.v === 1 };
+  return { contacts, groups, blocked, ai: cleanAiPermissions(raw), noai: ledger['p:noai']?.v === 1, stopped: ledger['p:stopped']?.v === 1 };
 }
 
 /** Checks entries that came from another device (or a bundle). Unknown or broken entries are dropped. */
@@ -247,7 +252,7 @@ function cleanValue(key: string, v: unknown): unknown {
     return { n: g.n.slice(0, 60) };
   }
   if (key.startsWith('b:')) return HEX.test(id) && v === 1 ? 1 : undefined;
-  if (key === 'p:noai') return v === 1 ? 1 : undefined;
+  if (key === 'p:noai' || key === 'p:stopped') return v === 1 ? 1 : undefined;
   if (key === 'r:code') return typeof v === 'string' && CODE.test(v) ? v : undefined;
   if (key.startsWith('a:') && key.length <= 400) {
     let path: unknown;
