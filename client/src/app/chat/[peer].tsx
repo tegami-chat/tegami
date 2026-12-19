@@ -10,6 +10,7 @@ import { AiOnline, useAiAliveWatch } from '@/components/ai-online';
 import { Avatar } from '@/components/avatar';
 import { BackButton } from '@/components/back-button';
 import { ChatInfo } from '@/components/chat-info';
+import { PageStack } from '@/components/page-stack';
 import { Dialog } from '@/components/dialog';
 import { FileAttachment, Photo, PhotoViewer, Stamp, Video, VideoViewer, Voice } from '@/components/photo';
 import { ReportSheet } from '@/components/report-sheet';
@@ -30,7 +31,8 @@ import { isFeedback } from '@/lib/feedback';
 import { MAX_FILE_BYTES } from '@/lib/files';
 import { tapLight } from '@/lib/haptics';
 import { useInsets } from '@/lib/insets';
-import { INFO_BESIDE_MIN, useWide, type PressState } from '@/lib/layout';
+import { INFO_BESIDE_MIN, takeInfoWanted, useWide, type PressState } from '@/lib/layout';
+import { useSettingsWindow } from '@/lib/settings-window';
 import { AiConfirmNeededError, AiNotAllowedError, AiNothingToReadError, chatName, clock, isGroup, isMyAi, displayName, isPerson, personName, useTegami, type Message, type Stamp as StampItem } from '@/lib/tegami';
 
 const SEND_ERROR = '送れませんでした。もう一度送ってください';
@@ -197,6 +199,7 @@ export default function Chat() {
   const headerHeight = useContext(HeaderHeightContext) ?? 0;
   const { width: windowWidth } = useWindowDimensions();
   const [infoOpen, setInfoOpen] = useState(false);
+  const settingsOpen = useSettingsWindow().open;
   const [dragging, setDragging] = useState(false);
   const [dropped, setDropped] = useState<File[] | null>(null);
   const dropArea = useRef<View>(null);
@@ -570,6 +573,10 @@ ${text}` : text));
 
   // What is on the screen is read. Only on this device; nobody is told (no read receipts).
   const focused = useIsFocused();
+  // Opened from the settings window (the list of what each chat decided): the details open beside the chat.
+  useEffect(() => {
+    if (wide && peer && focused && takeInfoWanted(peer)) setInfoOpen(true);
+  }, [wide, peer, focused]);
   const [visible, setVisible] = useState(() => globalThis.document?.visibilityState !== 'hidden');
   useEffect(() => {
     const doc = globalThis.document;
@@ -888,7 +895,8 @@ ${text}` : text));
     // Only the chat on screen (a chat under a settings page stays mounted, out of sight).
     if (!wide || !focused || typeof document === 'undefined') return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented || viewing || viewingVideo) return;
+      // The settings window over the chat takes Esc itself.
+      if (e.key !== 'Escape' || e.defaultPrevented || viewing || viewingVideo || settingsOpen) return;
       if (pressed) setPressed(null);
       else if (replying) setReplying(null);
       else if (infoOpen) setInfoOpen(false);
@@ -898,7 +906,7 @@ ${text}` : text));
     // Capture: a text field stops its keys from bubbling up (react-native-web).
     document.addEventListener('keydown', onKey, true);
     return () => document.removeEventListener('keydown', onKey, true);
-  }, [wide, focused, pressed, replying, infoOpen, viewing, viewingVideo]);
+  }, [wide, focused, pressed, replying, infoOpen, viewing, viewingVideo, settingsOpen]);
 
   async function createStamp() {
     if (!peer || sending || isBlocked) return;
@@ -2101,7 +2109,7 @@ ${text}` : text));
     </KeyboardAvoidingView>
     {wide && infoOpen && peer && (
       <View style={[s.infoPanel, windowWidth < INFO_BESIDE_MIN && s.infoOver]} role="complementary">
-        <ChatInfo peer={peer} panel onClose={() => setInfoOpen(false)} />
+        <PageStack key={peer} root={<ChatInfo peer={peer} panel onClose={() => setInfoOpen(false)} />} />
       </View>
     )}
     </View>

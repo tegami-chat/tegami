@@ -20,6 +20,7 @@ import { canManage } from '@/lib/groups';
 import { chatReadChoice, setChatReadChoice } from '@/lib/ai-optout';
 import { AI_LEVEL_SHORT, effectiveLevel, setLevel, useAiPermissions } from '@/lib/ai-permissions';
 import { useRefreshOnFocus } from '@/lib/focus-refresh';
+import { useGo } from '@/lib/page-nav';
 import { chatName, displayName as contactName, isGroup, isMyAi, isPerson, personName, shortId, useTegami } from '@/lib/tegami';
 
 /**
@@ -72,8 +73,10 @@ export function ChatInfo({ peer, onClose, panel = false }: { peer: string | unde
   const isBlocked = !!peer && !group && blocked.includes(peer);
   const contact = contacts.find((x) => x.pubkey === peer);
   const canCall = supported && !group && !!contact && !contact.model && !isBlocked;
+  // In the chat's side column these open inside it (the arrow at the top left comes back to the details).
+  const go = useGo();
   const openAbout = () => {
-    if (peer) router.push({ pathname: '/ai-about/[id]', params: { id: peer } } as unknown as Href);
+    if (peer) go({ pathname: '/ai-about/[id]', params: { id: peer } });
   };
   const displayName = peer
     ? group
@@ -388,7 +391,7 @@ export function ChatInfo({ peer, onClose, panel = false }: { peer: string | unde
 
           {aiFeaturesShown && peer && !group && contact && isMyAi(contact) && (
             <View style={s.card}>
-              <Pressable role="button" style={s.linkRow} onPress={() => router.push({ pathname: '/ai/mine/[id]', params: { id: peer } } as unknown as Href)}>
+              <Pressable role="button" style={s.linkRow} onPress={() => go({ pathname: '/ai/mine/[id]', params: { id: peer } })}>
                 <Text style={s.linkText}>この友だちAIの設定</Text>
                 <MaterialIcons name="chevron-right" size={22} color={c.muted} />
               </Pressable>
@@ -412,7 +415,7 @@ export function ChatInfo({ peer, onClose, panel = false }: { peer: string | unde
                           : AI_LEVEL_SHORT[effectiveLevel(aiPerm, { layer: 'friend', id: peer })];
                     return group ? (keep ? '読ませない' : '') : step;
                   })()}
-                  onPress={() => router.push({ pathname: '/ai/chat', params: { id: peer } } as unknown as Href)}
+                  onPress={() => go({ pathname: '/ai/chat', params: { id: peer } })}
                   styles={s}
                   iconColor={c.muted}
                 />

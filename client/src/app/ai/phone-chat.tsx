@@ -2,9 +2,12 @@ import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { Stack, router, type Href } from 'expo-router';
 import { HeaderHeightContext } from 'expo-router/react-navigation';
-import { Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 
 import { MenuSheet } from '@/components/menu-sheet';
+import { PageStack } from '@/components/page-stack';
+import { PhoneInfo } from '@/app/ai/phone-info';
+import { INFO_BESIDE_MIN, useWide } from '@/lib/layout';
 import { Palette, usePalette } from '@/constants/theme';
 import { useInsets } from '@/lib/insets';
 import { PHONE_AI_NAME, askPhoneAi, loadPhoneChat, phoneChoice, savePhoneChat, savePhoneChoice, type PhoneLine } from '@/lib/phone-ai/ask';
@@ -17,6 +20,10 @@ export default function PhoneChatScreen() {
   const c = usePalette();
   const s = styles(c);
   const insets = useInsets();
+  // The desktop layout opens the details in a column beside the chat (as a person's chat does), not as a screen over it.
+  const wide = useWide();
+  const { width: windowWidth } = useWindowDimensions();
+  const [infoOpen, setInfoOpen] = useState(false);
   // While the keyboard is up it covers the home indicator, so the bar needs no room for it.
   const [keyboardUp, setKeyboardUp] = useState(false);
   useEffect(() => {
@@ -89,17 +96,19 @@ export default function PhoneChatScreen() {
   const modelName = provider.models.find((m) => m.id === choice.model)?.name ?? choice.model;
 
   return (
+    <View style={s.withInfo}>
     <KeyboardAvoidingView style={s.fill} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={Platform.OS === 'web' ? 0 : headerHeight}>
       <Stack.Screen
         options={{
           title: PHONE_AI_NAME[choice.provider],
+          ...(wide ? { headerLeft: () => null } : {}),
           headerRight: () => (
             <View style={s.headerRight}>
               <Pressable role="button" aria-label="モデルを選ぶ" testID="phone-model" style={s.model} onPress={() => setPicking(true)}>
                 <Text style={s.modelText}>{modelName}</Text>
                 <MaterialIcons name="arrow-drop-down" size={22} color={c.text} />
               </Pressable>
-              <Pressable role="button" aria-label="メニュー" style={s.menu} onPress={() => router.push('/ai/phone-info' as Href)}>
+              <Pressable role="button" aria-label="メニュー" style={s.menu} onPress={() => (wide ? setInfoOpen((v) => !v) : router.push('/ai/phone-info' as Href))}>
                 <MaterialIcons name="menu" size={24} color={c.text} />
               </Pressable>
             </View>
@@ -157,11 +166,20 @@ export default function PhoneChatScreen() {
         />
       ) : null}
     </KeyboardAvoidingView>
+    {wide && infoOpen && (
+      <View style={[s.infoPanel, windowWidth < INFO_BESIDE_MIN && s.infoOver]} role="complementary">
+        <PageStack root={<PhoneInfo />} />
+      </View>
+    )}
+    </View>
   );
 }
 
 const styles = (c: Palette) =>
   StyleSheet.create({
+    withInfo: { flex: 1, flexDirection: 'row', backgroundColor: c.background },
+    infoPanel: { width: 320, borderLeftWidth: StyleSheet.hairlineWidth, borderLeftColor: c.line, backgroundColor: c.background },
+    infoOver: { position: 'absolute', top: 0, right: 0, bottom: 0, zIndex: 60, boxShadow: '0 0 24px rgba(0,0,0,0.18)' },
     headerRight: { flexDirection: 'row', alignItems: 'center' },
     menu: { minHeight: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center' },
     model: { flexDirection: 'row', alignItems: 'center', minHeight: 44, paddingLeft: 8 },
