@@ -1112,8 +1112,8 @@
   "ja": "relay.tegami.chat（リレー）"
  },
  "pv.scope.4": {
-  "en": "The iPhone and Android apps, once released",
-  "ja": "今後公開するiPhone版とAndroid版のアプリ"
+  "en": "Apps the operator distributes now or in the future (the iPhone and Android apps, and the desktop apps for Windows and Mac)",
+  "ja": "運営者が配布中または今後配布するアプリ（iPhone版、Android版、WindowsとMacのデスクトップ版）"
  },
  "pv.scope.p": {
   "en": "Relays and apps that other people run with Tegami's open-source code are not covered. AI you add and use yourself (\"AI friends\") comes in two kinds: one added with the desktop app, which runs on your computer (\"desktop AI friends\"), and one added with \"Add with API key\", which connects directly from your device to the AI company you chose (\"API key AI friends\"). How the external AI services that AI friends use, and the AI models and tools you run on your computer, handle information is not covered either. What the official app passes to your desktop AI friend, and to the AI company you chose for an API key AI friend, is described in section 7.",
@@ -1888,8 +1888,8 @@
   "ja": "利用者は、本規約に同意したうえで本サービスを利用するものとします。"
  },
  "tm.1.3": {
-  "en": "These terms apply to tegami.chat, app.tegami.chat and relay.tegami.chat provided by the operator, and to the iPhone and Android apps. Relays and apps run by third parties using the published code of the service are outside the scope of these terms.",
-  "ja": "本規約は、運営者が提供するtegami.chat、app.tegami.chat、relay.tegami.chatと、iPhone版とAndroid版のアプリに適用されます。本サービスの公開されたコードを使って第三者が運営するリレーやアプリは、本規約の対象外です。"
+  "en": "These terms apply to tegami.chat (website), app.tegami.chat (web app) and relay.tegami.chat (relay) provided by the operator. They also apply to the apps the operator distributes now or in the future (the iPhone and Android apps, and the desktop apps for Windows and Mac). Relays and apps run by third parties using the published code of the service are outside the scope of these terms.",
+  "ja": "本規約は、運営者が提供するtegami.chat（サイト）、app.tegami.chat（ブラウザ版のアプリ）、relay.tegami.chat（リレー）に適用されます。運営者が配布中または今後配布するアプリ（iPhone版、Android版、WindowsとMacのデスクトップ版）にも適用されます。本サービスの公開されたコードを使って第三者が運営するリレーやアプリは、本規約の対象外です。"
  },
  "tm.1.4": {
   "en": "Minors should use the service with the consent of a legal representative such as a parent or guardian. Children under 13 should use the service together with a parent or guardian.",
