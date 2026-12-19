@@ -32,6 +32,7 @@ import { MAX_FILE_BYTES } from '@/lib/files';
 import { tapLight } from '@/lib/haptics';
 import { useInsets } from '@/lib/insets';
 import { INFO_BESIDE_MIN, takeInfoWanted, useWide, type PressState } from '@/lib/layout';
+import type { To } from '@/lib/page-nav';
 import { useSettingsWindow } from '@/lib/settings-window';
 import { AiConfirmNeededError, AiNotAllowedError, AiNothingToReadError, chatName, clock, isGroup, isMyAi, displayName, isPerson, personName, useTegami, type Message, type Stamp as StampItem } from '@/lib/tegami';
 
@@ -199,6 +200,7 @@ export default function Chat() {
   const headerHeight = useContext(HeaderHeightContext) ?? 0;
   const { width: windowWidth } = useWindowDimensions();
   const [infoOpen, setInfoOpen] = useState(false);
+  const [infoFirst, setInfoFirst] = useState<To | undefined>(undefined);
   const settingsOpen = useSettingsWindow().open;
   const [dragging, setDragging] = useState(false);
   const [dropped, setDropped] = useState<File[] | null>(null);
@@ -575,8 +577,14 @@ ${text}` : text));
   const focused = useIsFocused();
   // Opened from the settings window (the list of what each chat decided): the details open beside the chat.
   useEffect(() => {
-    if (wide && peer && focused && takeInfoWanted(peer)) setInfoOpen(true);
+    const wanted = wide && peer && focused ? takeInfoWanted(peer) : null;
+    if (!wanted) return;
+    setInfoFirst(wanted.to);
+    setInfoOpen(true);
   }, [wide, peer, focused]);
+  useEffect(() => {
+    if (!infoOpen) setInfoFirst(undefined);
+  }, [infoOpen]);
   const [visible, setVisible] = useState(() => globalThis.document?.visibilityState !== 'hidden');
   useEffect(() => {
     const doc = globalThis.document;
@@ -2109,7 +2117,7 @@ ${text}` : text));
     </KeyboardAvoidingView>
     {wide && infoOpen && peer && (
       <View style={[s.infoPanel, windowWidth < INFO_BESIDE_MIN && s.infoOver]} role="complementary">
-        <PageStack key={peer} root={<ChatInfo peer={peer} panel onClose={() => setInfoOpen(false)} />} />
+        <PageStack key={peer} first={infoFirst} root={<ChatInfo peer={peer} panel onClose={() => setInfoOpen(false)} />} />
       </View>
     )}
     </View>

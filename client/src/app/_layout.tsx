@@ -77,7 +77,14 @@ function Shell() {
     if (path === '/ai/chat') {
       const id = new URLSearchParams(search).get('id');
       router.replace('/' as Href);
-      if (id) openChatInfo(id);
+      if (id) openChatInfo(id, { pathname: '/ai/chat', params: { id } });
+      return;
+    }
+    // A chat's details address opens the chat with the details column.
+    const info = /^\/chat\/([^/]+)\/info$/.exec(path);
+    if (info) {
+      router.replace('/' as Href);
+      openChatInfo(decodeURIComponent(info[1]));
       return;
     }
     const target = settingsTarget(path, search);

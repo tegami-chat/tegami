@@ -7,7 +7,7 @@ import { Avatar } from '@/components/avatar';
 import { ChatList } from '@/components/chat-list';
 import { Palette, usePalette } from '@/constants/theme';
 import { accounts, cancelAdd, readyAccounts, removeAccountHere, useAccounts, useNewMarks, type AccountEntry } from '@/lib/accounts';
-import { desktopBridge, useDesktopAiShown, useDesktopLocked, useDesktopUnread } from '@/lib/desktop-bridge';
+import { desktopBridge, useDesktopAiShown, useDesktopAiWarning, useDesktopLocked, useDesktopUnread } from '@/lib/desktop-bridge';
 import type { PressState } from '@/lib/layout';
 import { takeRestoredKeys } from '@/lib/recovery';
 import { openSettingsWindow, useSettingsWindow } from '@/lib/settings-window';
@@ -85,6 +85,8 @@ function Rail({ adding: addingMode, locked }: { adding?: 'starting' | 'registeri
   const desktopUnread = useDesktopUnread();
   const desktopLocked = useDesktopLocked();
   const aiShown = useDesktopAiShown();
+  // A friend AI on this computer is in trouble: the gear says so (the way to it is the settings window's 友だちAI item).
+  const aiTrouble = useDesktopAiWarning();
   const settingsOpen = useSettingsWindow().open;
   const unreadAll = Object.values(unread).reduce((n, x) => n + x, 0);
   // An account is being added: its first screen shows beside the rail.
@@ -171,6 +173,7 @@ function Rail({ adding: addingMode, locked }: { adding?: 'starting' | 'registeri
         icon="settings"
         label="設定"
         on={settingsOpen}
+        warning={aiTrouble}
         onPress={() => {
           showHere();
           openSettingsWindow('account');

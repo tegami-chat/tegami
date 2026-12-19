@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { router } from 'expo-router';
 import { Platform, useWindowDimensions } from 'react-native';
 
+import type { To } from '@/lib/page-nav';
 import { closeSettingsWindow } from '@/lib/settings-window';
 
 /**
@@ -67,19 +68,20 @@ export function openChat(peer: string, m?: string) {
 }
 
 // The chat whose details should open beside it once it is on screen (set by openChatInfo, read by the chat screen).
-let infoWanted: string | null = null;
-export function takeInfoWanted(peer: string): boolean {
-  if (infoWanted !== peer) return false;
+let infoWanted: { peer: string; to?: To } | null = null;
+export function takeInfoWanted(peer: string): { to?: To } | null {
+  if (infoWanted?.peer !== peer) return null;
+  const wanted = infoWanted;
   infoWanted = null;
-  return true;
+  return { to: wanted.to };
 }
 
-/** Opens a chat with its details open beside it (the details screen over the chat on a narrow screen). */
-export function openChatInfo(peer: string) {
+/** Opens a chat with its details open beside it, on a screen of the column when `to` is given (the details screen over the chat on a narrow screen). */
+export function openChatInfo(peer: string, to?: To) {
   closeSettingsWindow();
   const g = globalThis as { innerWidth?: number };
   if (Platform.OS === 'web' && (g.innerWidth ?? 0) >= WIDE_MIN) {
-    infoWanted = peer;
+    infoWanted = { peer, to };
     openChat(peer);
   } else {
     router.push(`/chat/${encodeURIComponent(peer)}/info` as unknown as Parameters<typeof router.push>[0]);

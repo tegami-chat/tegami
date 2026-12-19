@@ -125,7 +125,7 @@ export function SettingsWindow({ locked = false }: { locked?: boolean }) {
                 <Text style={[s.title, depth === 0 && s.titleRoot]} numberOfLines={1} role="heading">
                   {depth > 0 ? title : shown.label}
                 </Text>
-                <Pressable role="button" aria-label="閉じる" style={s.headButton} onPress={closeSettingsWindow}>
+                <Pressable role="button" aria-label="設定を閉じる" style={s.headButton} onPress={closeSettingsWindow}>
                   <MaterialIcons name="close" size={24} color={c.text} />
                 </Pressable>
               </View>
