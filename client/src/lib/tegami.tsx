@@ -45,7 +45,9 @@ import {
   AI_SEND_ASK_KIND,
   AI_SEND_RESULT_KIND,
   PEER_AI_DAILY_LIMIT,
+  AI_ALLOW_KIND,
   AI_STOP_KIND,
+  ALLOW_RENEW,
   aiOf,
   aiTag,
   applyAiGroup,
@@ -61,6 +63,7 @@ import {
   parseAiGroup,
   parsePeerAsk,
   parseSendAsk,
+  peopleAiMayAnswer,
   rememberPeerAi,
   saveProposals,
   type AiGroups,
@@ -454,8 +457,12 @@ type TegamiState = {
   revokePeerAi: (ai: string, peer: string) => Promise<void>;
   /** Marks a friend as my own AI (only my AIs may ask this app for anything), or takes the mark away. */
   setMyAi: (pubkey: string, on: boolean) => void;
-  /** すべてオフにする: every AI switch off, other AIs' permissions taken back, and my AIs told to stop. */
+  /** すべての友だちAIを止める: every AI switch off, other AIs' permissions taken back, and my AIs told to stop. */
   stopAi: () => Promise<void>;
+  /** Whether I stopped my AIs (the same on every device of mine; only resumeAi ends it). */
+  aiStopped: boolean;
+  /** The stop button pressed again: my AIs may go on (what I allowed before stays as it is). */
+  resumeAi: () => Promise<void>;
   /** Asks each of my AIs whether it is running now (lib/ai-alive.ts); an AI asked within a minute is left alone. */
   askAlive: () => boolean;
   /** When my other device last let AIs do more; 0 once I have seen it. */
@@ -697,6 +704,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   myAvatarRef.current = myAvatar;
   // My「自分のメッセージを相手のAIに読ませない」(lib/ai-optout.ts): in my profile card and my ledger.
   const [myNoAiState, setMyNoAiState] = useState(false);
+  // I stopped my AIs (`ai.stopped`, kept in the ledger as "p:stopped" so every device of mine agrees).
+  const [aiStoppedState, setAiStoppedState] = useState(false);
   const myNoAiRef = useRef(false);
   myNoAiRef.current = myNoAiState;
   const [stamps, setStamps] = useState<Stamp[]>([]);
@@ -832,6 +841,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       if (sk) setSecret(sk);
       myNoAiRef.current = myNoAi();
       setMyNoAiState(myNoAiRef.current);
+      setAiStoppedState(load<boolean>(k('ai.stopped'), false) === true);
       setShowUnreadState(load<boolean>(k('showUnread'), true));
       // Accounts made before unread counts existed: what is already here counts as read.
       let setup = load<number>(k('setupAt'), 0);
@@ -1480,6 +1490,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     saveMyNoAi(movedNoAi);
     myNoAiRef.current = movedNoAi;
     setMyNoAiState(movedNoAi);
+    const movedStopped = ledgerRef.current?.['p:stopped']?.v === 1;
+    save(k('ai.stopped'), movedStopped);
+    setAiStoppedState(movedStopped);
     if (ledgerRef.current) save(k('sync'), ledgerRef.current);
     else remove(k('sync'));
     remove(k('syncSent'));
@@ -2908,6 +2921,17 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     [tellAi],
   );
 
+  /** One AI told to stop or go on; the time of the stop is written down once the relay took it. */
+  const tellStop = useCallback(
+    async (ai: string, stop: boolean, at: number) => {
+      if (!secret || !pool.current) return;
+      const rumor = nip59.createRumor({ kind: AI_STOP_KIND, content: JSON.stringify({ v: 1, stop, at }), tags: [['p', ai]], created_at: at }, secret);
+      const ok = await publishOne(pool.current, RELAYS, wrapQuiet(rumor, secret, ai), authRef.current ?? undefined).catch(() => false);
+      if (ok && stop) save(k('ai.stopTold'), { ...load<Record<string, number>>(k('ai.stopTold'), {}), [ai]: at });
+    },
+    [secret],
+  );
+
   /**
    * Tells every one of my AIs to stop (true) or that it may go on (false): AI_STOP_KIND, for
    * that AI only, kept by the relay like messages (not expiring) so an AI whose computer was
@@ -2915,22 +2939,18 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
    */
   const tellMyAis = useCallback(
     async (stop: boolean) => {
-      if (!secret || !pool.current) return;
       const at = Math.floor(Date.now() / 1000);
+      // Written down first, so it holds even when no relay is connected; each AI is told below (and again by the effect after this).
       save(k('ai.stopped'), stop);
+      save(k('ai.stoppedAt'), at);
+      save(k('ai.stopTold'), {});
+      setAiStoppedState(stop);
+      if (!secret || !pool.current) return;
       const mine = contactsRef.current.filter(isMyAi);
       if (stop) for (const c of mine) takeStop(c.pubkey);
-      await Promise.all(
-        mine.map((c) => {
-          const rumor = nip59.createRumor(
-            { kind: AI_STOP_KIND, content: JSON.stringify({ v: 1, stop, at }), tags: [['p', c.pubkey]], created_at: at },
-            secret,
-          );
-          return publishOne(pool.current!, RELAYS, wrapQuiet(rumor, secret, c.pubkey), authRef.current ?? undefined).catch(() => false);
-        }),
-      );
+      await Promise.all(mine.map((c) => tellStop(c.pubkey, stop, at)));
     },
-    [secret],
+    [secret, tellStop],
   );
 
   /**
@@ -2972,11 +2992,40 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     setAiWidenedAt(0);
   }, []);
 
-  // After すべてオフにする, the first "AI の使用" switch turned on again tells my AIs they may go on.
+  /** The stop button pressed again: only this ends the stop (turning a switch on does not). */
+  const resumeAi = useCallback(async () => {
+    await tellMyAis(false);
+  }, [tellMyAis]);
+
+  // While stopped, every AI of mine is told once (an AI added after the stop, a stop made with no relay
+  // connected, or a stop another device of mine made): the stop of this device's time, so it never overrules a newer word.
   useEffect(() => {
-    if (!secret || !load<boolean>(k('ai.stopped'), false)) return;
-    if (Object.values(aiPermissions.all).some((v) => v !== false && v !== undefined)) void tellMyAis(false);
-  }, [aiPermissions, secret, tellMyAis]);
+    if (!secret || !aiStoppedState) return;
+    const at = load<number>(k('ai.stoppedAt'), 0) || Math.floor(Date.now() / 1000);
+    const told = load<Record<string, number>>(k('ai.stopTold'), {});
+    for (const c of contacts) if (isMyAi(c) && told[c.pubkey] !== at) void tellStop(c.pubkey, true, at);
+  }, [secret, aiStoppedState, contacts, tellStop]);
+
+  // Who each of my AIs may answer besides me (AI_ALLOW_KIND): sent when the list changes and every 10 days.
+  useEffect(() => {
+    if (!secret || !me) return;
+    const sent = load<Record<string, { sig: string; at: number }>>(k('ai.allowSent'), {});
+    const now = Math.floor(Date.now() / 1000);
+    const people = contacts.filter((c) => isPerson(c) && !blocked.includes(c.pubkey)).map((c) => c.pubkey);
+    for (const c of contacts) {
+      if (!isMyAi(c) || blocked.includes(c.pubkey)) continue;
+      const list = aiStoppedState ? [] : peopleAiMayAnswer(aiPermissions, c.pubkey, people);
+      const sig = list.join(',');
+      const was = sent[c.pubkey];
+      if (was && was.sig === sig && now - was.at < ALLOW_RENEW) continue;
+      void (async () => {
+        if (!pool.current) return;
+        const rumor = nip59.createRumor({ kind: AI_ALLOW_KIND, content: JSON.stringify({ v: 1, people: list, at: now }), tags: [['p', c.pubkey]], created_at: now }, secret);
+        const ok = await publishOne(pool.current, RELAYS, wrapQuiet(rumor, secret, c.pubkey), authRef.current ?? undefined).catch(() => false);
+        if (ok) save(k('ai.allowSent'), { ...load<Record<string, { sig: string; at: number }>>(k('ai.allowSent'), {}), [c.pubkey]: { sig, at: now } });
+      })();
+    }
+  }, [secret, me, contacts, blocked, aiPermissions, aiStoppedState]);
 
   const putAiGroups = useCallback((update: (prev: AiGroups) => AiGroups) => {
     setAiGroups((prev) => {
@@ -3092,6 +3141,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       blocked: blockedRef.current,
       ai: aiPermissionsRef.current,
       noai: myNoAiRef.current,
+      stopped: load<boolean>(k('ai.stopped'), false) === true,
     }),
     [],
   );
@@ -3139,7 +3189,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => stampSection('g', { ...listsNow(), groups }), [groups, stampSection, listsNow]);
   useEffect(() => stampSection('b', { ...listsNow(), blocked }), [blocked, stampSection, listsNow]);
   useEffect(() => stampSection('a', { ...listsNow(), ai: aiPermissions }), [aiPermissions, stampSection, listsNow]);
-  useEffect(() => stampSection('p', { ...listsNow(), noai: myNoAiState }), [myNoAiState, stampSection, listsNow]);
+  useEffect(() => stampSection('p', { ...listsNow(), noai: myNoAiState, stopped: aiStoppedState }), [myNoAiState, aiStoppedState, stampSection, listsNow]);
 
   /**
    * Writes my current recovery code (or its removal) into the ledger, so my other devices keep the same code and
@@ -3213,7 +3263,16 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         save(k('ai.widened'), Math.floor(Date.now() / 1000));
         setAiWidenedAt(Math.floor(Date.now() / 1000));
       }
-      if (changed.has('p')) takeMyNoAiRef.current(next.noai === true);
+      if (changed.has('p')) {
+        takeMyNoAiRef.current(next.noai === true);
+        // My other device stopped (or resumed) my AIs: this device follows; that device told the AIs itself.
+        const stoppedNow = next.stopped === true;
+        if (stoppedNow !== (load<boolean>(k('ai.stopped'), false) === true)) {
+          save(k('ai.stopped'), stoppedNow);
+          save(k('ai.stoppedAt'), Math.floor((ledger['p:stopped']?.at ?? Date.now()) / 1000));
+          setAiStoppedState(stoppedNow);
+        }
+      }
       if (changed.has('r')) {
         const code = ledger['r:code']?.v;
         adoptCodeRef.current(typeof code === 'string' ? code : undefined);
@@ -3778,6 +3837,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     revokePeerAi,
     setMyAi,
     stopAi,
+    aiStopped: aiStoppedState,
+    resumeAi,
     askAlive,
     aiWidenedAt,
     seenAiWidened,

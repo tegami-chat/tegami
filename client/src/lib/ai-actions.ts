@@ -45,12 +45,21 @@ export const AI_HOLD_RESULT_KIND = 25072;
 /** An invitation of an AI into a group, and the members' answers. Kept by the relay like messages. */
 export const AI_GROUP_KIND = 10104;
 /**
- * From my app to each of my AIs (すべてオフにする, and the first switch turned on again after it):
+ * From my app to each of my AIs (すべての友だちAIを止める, and the same button pressed again to resume):
  * content {"v":1,"stop":true,"at":<unix seconds>} or {"v":1,"stop":false,"at":...}, a p tag for
  * the AI, sealed for the AI only, not expiring. The newest `at` wins. With stop true the AI stops
  * replying and sending (its own replies, its MCP tools, its talks with other AIs) until stop false.
  */
 export const AI_STOP_KIND = 25069;
+/**
+ * From my app to each of my AIs: the people it may answer with its own key besides me. Content
+ * {"v":1,"people":[pubkey,...],"at":<unix seconds>}, a p tag for the AI, sealed for the AI only, not
+ * expiring. The AI keeps it as a copy that is good for ALLOW_TTL seconds from `at`; the app sends it
+ * again when it changes and every ALLOW_RENEW seconds. Never a blocked person, never one whose step is 何もさせない.
+ */
+export const AI_ALLOW_KIND = 25075;
+export const ALLOW_TTL = 30 * 24 * 3600;
+export const ALLOW_RENEW = 10 * 24 * 3600;
 export const AI_ACTION_KINDS = [AI_SEND_ASK_KIND, AI_SEND_RESULT_KIND, AI_CONTACTS_ASK_KIND, AI_CONTACTS_KIND, AI_PEER_ASK_KIND, AI_PEER_RESULT_KIND, AI_HOLD_ASK_KIND, AI_GROUP_KIND];
 
 /** Seconds an ask lives; older asks are not handled. */
@@ -234,4 +243,14 @@ export function myAiMayRead(p: AiPermissions, ai: { pubkey: string; model?: stri
   return (
     switchValue(p, { layer: 'all' }, 'read') && switchValue(p, { layer: 'ai', id: ai.pubkey }, 'read')
   );
+}
+
+/**
+ * The people one of my AIs may answer with its own key besides me (AI_ALLOW_KIND): friends who are people
+ * and not blocked, when the account's step, this AI's step and the friend's own step each let it read.
+ * A friend left at 何もさせない (the chat's このトークでは使わない) is not on the list.
+ */
+export function peopleAiMayAnswer(p: AiPermissions, ai: string, friends: string[]): string[] {
+  if (!switchValue(p, { layer: 'all' }, 'read') || !switchValue(p, { layer: 'ai', id: ai }, 'read')) return [];
+  return friends.filter((f) => HEX.test(f) && f !== ai && switchValue(p, { layer: 'friend', id: f }, 'read')).sort();
 }

@@ -113,4 +113,21 @@ test('an ask is handled once', () => {
   assert.equal(A.handledAsk('x'), true);
 });
 
+test('the people my AI may answer: friends who are people, when the account, the AI and the friend each let it read', () => {
+  const on = { all: { read: true }, ais: {}, friends: { [B]: { read: true }, [C]: { read: false } }, peerAis: {} };
+  assert.deepEqual(A.peopleAiMayAnswer(on, AI, [B, C, ME]), [B]);
+  // The chat set to 何もさせない (the friend's switches off) is not on it; so is a friend never picked.
+  assert.deepEqual(A.peopleAiMayAnswer(on, AI, [C, ME]), []);
+  // The account off, or this AI off: nobody.
+  assert.deepEqual(A.peopleAiMayAnswer({ ...on, all: { read: false } }, AI, [B]), []);
+  assert.deepEqual(A.peopleAiMayAnswer({ ...on, ais: { [AI]: { read: false } } }, AI, [B]), []);
+  // Another AI's own setting does not matter, a time limit that ran out is off, and broken keys are left out.
+  assert.deepEqual(A.peopleAiMayAnswer({ ...on, ais: { [B]: { read: false } } }, AI, [B]), [B]);
+  assert.deepEqual(A.peopleAiMayAnswer({ ...on, friends: { [B]: { read: { until: 1 } } } }, AI, [B]), []);
+  assert.deepEqual(A.peopleAiMayAnswer(on, AI, [B, 'zz', AI]), [B]);
+  assert.equal(A.AI_ALLOW_KIND, 25075);
+  assert.equal(A.ALLOW_TTL, 30 * 24 * 3600);
+  assert.ok(A.ALLOW_RENEW < A.ALLOW_TTL);
+});
+
 console.log(`${n} passed`);

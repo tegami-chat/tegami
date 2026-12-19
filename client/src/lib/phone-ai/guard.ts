@@ -3,8 +3,9 @@
 //
 //   - at most PHONE_DAILY_MAX asks a day for each person (the owner's own chat counts as 'self'),
 //     counted by the date on this device;
-//   - stop: when the owner pressed すべてオフにする (lib/ai-permissions.ts stopAllAi, which sets
-//     'ai.stopped'), nothing is sent until an AI switch is turned on again;
+//   - stop: when the owner pressed すべての友だちAIを止める ('ai.stopped', the same on every device of the
+//     owner through the ledger entry "p:stopped", lib/own-sync.ts), nothing is sent until the same button
+//     is pressed again (turning a switch on does not end it);
 //   - words written by others are marked as theirs, cleaned of invisible characters, and left out
 //     when the person said no to AIs reading them (lib/ai-optout.ts);
 //   - a text that looks like a secret is not sent, and an answer that looks like one is not shown.
@@ -60,7 +61,7 @@ export function refusalText(r: Refusal): string {
 
 // ---------- stop ----------
 
-/** Whether the owner stopped every AI (stopAllAi; it stays until an AI switch is turned on again). */
+/** Whether the owner stopped every AI (it stays until the stop button is pressed again). */
 export function phoneAiStopped(): boolean {
   return load<boolean>(k('ai.stopped'), false) === true;
 }

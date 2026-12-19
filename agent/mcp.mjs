@@ -83,7 +83,7 @@ export async function startMcp(agent, { check = async () => ({ verdict: 'ASK_OWN
   server.registerTool(
     'tegami_contacts',
     { description: 'List the people this AI can message on Tegami.', inputSchema: {} },
-    async () => text(agent.contacts.map((c) => ({ name: c.name, trusted: c.trusted }))),
+    async () => text(agent.contacts.map((c) => ({ name: c.name, trusted: agent.isTrusted(c.pubkey) }))),
   );
 
   server.registerTool(

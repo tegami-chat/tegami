@@ -3,6 +3,7 @@
 // the backend's closed form, and holds replies in the watcher and sends in the MCP server.
 // Claude Code is replaced by test/fake-claude.mjs (FAKE_CHECK picks its verdict), so nothing
 // reaches an AI. Run: node test/check.test.mjs (starts the dev relay on RELAY_PORT, default 7471).
+import { allow, giveCard } from './give-card.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -187,7 +188,9 @@ try {
   const friend = user();
   for (const u of [owner, friend, { pk: ai }]) await fetch(`${HTTP}/_trust`, { method: 'POST', body: JSON.stringify({ pubkey: u.pk }) });
   cli('add', owner.npub, '--name', 'テストA', '--trust');
-  cli('add', friend.npub, '--name', 'ともだち', '--trust');
+  cli('add', friend.npub, '--name', 'ともだち');
+  giveCard(HOME, owner.sk, ai);
+  allow(HOME, [friend.pk]);
 
   const startWatch = async (extra = {}, args = []) => {
     let out = '';

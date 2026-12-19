@@ -2,6 +2,7 @@
 // Claude Code without tools, what is kept and for how long, keys in the system's store,
 // the daily limit, limits between two AIs, "do not let an AI read this", and stop / resume.
 // Claude Code is replaced by test/fake-claude.mjs (put first on PATH), so nothing reaches an AI.
+import { giveCard } from './give-card.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -258,6 +259,7 @@ try {
   })()).code;
   cli('add', `https://app.tegami.chat/i#${owner.npub}&n=${encodeURIComponent('テストA')}&c=${code}`, '--trust');
   cli('add', friend.npub, '--name', 'ともだち');
+  giveCard(HOME, owner.sk, ai);
   cli('setting', 'dailyReplies', '3');
 
   resetCalls();
