@@ -27,7 +27,7 @@ export const OTHERS_START = '〔他人の文ここから〕';
 export const OTHERS_END = '〔他人の文ここまで〕';
 
 /** Why a call to the phone's AI was not made. */
-export type Refusal = 'stopped' | 'noKey' | 'daily' | 'secret' | 'secretReply' | NothingToRead;
+export type Refusal = 'stopped' | 'noKey' | 'daily' | 'secret' | 'secretReply' | 'levelNone' | 'levelRead' | NothingToRead;
 
 export class PhoneAiRefused extends Error {
   reason: Refusal;
@@ -50,6 +50,10 @@ export function refusalText(r: Refusal): string {
       return '秘密鍵や大事な番号に見える文字はAIに送れません。その部分を消してください。';
     case 'secretReply':
       return 'AIの返事に秘密鍵や大事な番号に見える文字があったため、表示しませんでした。もう一度頼むか、自分で返事を書いてください。';
+    case 'levelNone':
+      return 'このトークでは、AIに何もさせない設定になっています。「トークの情報」の「AI」で変えられます。';
+    case 'levelRead':
+      return 'このトークでは、AIがトークを読むだけの設定です。返事の下書きを作るには、「トークの情報」の「AI」で変えてください。';
     case 'optout':
       return '相手がAIに読ませない設定にしているため、返事の案を作れません。';
     case 'marked':

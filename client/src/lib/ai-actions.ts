@@ -26,7 +26,7 @@
 
 import * as nip59 from 'nostr-tools/nip59';
 
-import { switchValue, type AiPermissions } from './ai-permissions';
+import { decideAi, switchValue, type AiPermissions } from './ai-permissions';
 import { k, load, save } from './storage';
 
 /** Rumor kinds (Tegami's own, beside the reply drafts 25060/25061). Never shown as messages. */
@@ -247,10 +247,13 @@ export function myAiMayRead(p: AiPermissions, ai: { pubkey: string; model?: stri
 
 /**
  * The people one of my AIs may answer with its own key besides me (AI_ALLOW_KIND): friends who are people
- * and not blocked, when the account's step, this AI's step and the friend's own step each let it read.
+ * and not blocked, for whom the permission check (decideAi) does not refuse reading: the account's step, this
+ * AI's step and the friend's own step, where a friend nobody picked for follows the account.
  * A friend left at 何もさせない (the chat's このトークでは使わない) is not on the list.
+ * The check is the one the AI's own requests go through, so the two never disagree.
  */
 export function peopleAiMayAnswer(p: AiPermissions, ai: string, friends: string[]): string[] {
-  if (!switchValue(p, { layer: 'all' }, 'read') || !switchValue(p, { layer: 'ai', id: ai }, 'read')) return [];
-  return friends.filter((f) => HEX.test(f) && f !== ai && switchValue(p, { layer: 'friend', id: f }, 'read')).sort();
+  return friends
+    .filter((f) => HEX.test(f) && f !== ai && decideAi(p, { ai, action: 'read', friend: f }, () => true).verdict !== 'deny')
+    .sort();
 }

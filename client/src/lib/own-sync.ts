@@ -23,6 +23,9 @@
 // - the AI log: it records what happened on one device.
 // - a friend's「AIに読ませない」: like the picture, it comes from the friend's profile card.
 //
+// Each chat's own answer to the same question is one entry, "p:nc:<chat id>" (1 keep away, 0 let read), and a chat that follows the
+// account has none; the later change wins like every other entry.
+//
 // My own「自分のメッセージを相手のAIに読ませない」is one entry, "p:noai" (value 1 while on), so all my
 // devices tell my friends the same (lib/ai-optout.ts).
 //
@@ -53,16 +56,20 @@ export type Section = 'c' | 'g' | 'b' | 'a' | 'p' | 'r';
 /**
  * noai: my「自分のメッセージを相手のAIに読ませない」(lib/ai-optout.ts).
  * stopped: I pressed すべての友だちAIを止める and have not resumed (lib/tegami.tsx, one entry "p:stopped").
+ * noaiChats: the chats that chose for themselves (lib/ai-optout.ts): "p:nc:<chat id>" is 1 for "keep my words away" and 0 for "let read";
+ * a chat that follows the account's setting has no entry (a tombstone once it had one).
  * code: my current recovery code (28 symbols), the one entry "r:code", so that every device of mine can
  * delete the backup when the account is deleted. It is only ever in the ledger that goes to my own
  * key and into the link to another device, both encrypted to me.
  */
-export type AccountLists = { contacts: Contact[]; groups: Group[]; blocked: string[]; ai: AiPermissions; noai?: boolean; stopped?: boolean; code?: string };
+export type AccountLists = { contacts: Contact[]; groups: Group[]; blocked: string[]; ai: AiPermissions; noai?: boolean; stopped?: boolean; noaiChats?: Record<string, boolean>; code?: string };
 const CODE = /^[2-9A-HJ-NP-Z]{28}$/;
 
 const HEX = /^[0-9a-f]{64}$/;
 /** A Tegami group (`g-<gid>`, groups.ts), whose state comes from signed group changes, not from the ledger. */
 export const isTegamiGroup = (g: { id: string; gid?: string }) => !!g.gid || g.id.startsWith('g-');
+/** A chat id: a person's key, a Tegami group (`g-<gid>`) or an old group (member keys joined by commas). */
+const validChatId = (id: string) => id.length <= 400 && /^[0-9A-Za-z,_-]+$/.test(id);
 const validGroupId = (id: string) => id.split(',').length >= 2 && id.split(',').every((p) => HEX.test(p));
 
 /** The current values of one section, as ledger keys and plain values. */
@@ -76,6 +83,7 @@ export function flatten(section: Section, lists: AccountLists): Record<string, u
   if (section === 'b') for (const p of lists.blocked) out[`b:${p}`] = 1;
   if (section === 'p' && lists.noai) out['p:noai'] = 1;
   if (section === 'p' && lists.stopped) out['p:stopped'] = 1;
+  if (section === 'p') for (const [id, v] of Object.entries(lists.noaiChats ?? {})) if (validChatId(id)) out[`p:nc:${id}`] = v ? 1 : 0;
   if (section === 'r' && lists.code) out['r:code'] = lists.code;
   if (section === 'a') {
     const ai = lists.ai;
@@ -217,7 +225,9 @@ export function materialize(ledger: Ledger, current: AccountLists): AccountLists
       (table[path[1]] ??= {})[path[2]] = e.v;
     }
   }
-  return { contacts, groups, blocked, ai: cleanAiPermissions(raw), noai: ledger['p:noai']?.v === 1, stopped: ledger['p:stopped']?.v === 1 };
+  const noaiChats: Record<string, boolean> = {};
+  for (const [key, e] of live('p:nc:')) noaiChats[key.slice(5)] = e.v === 1;
+  return { contacts, groups, blocked, ai: cleanAiPermissions(raw), noai: ledger['p:noai']?.v === 1, stopped: ledger['p:stopped']?.v === 1, noaiChats };
 }
 
 /** Checks entries that came from another device (or a bundle). Unknown or broken entries are dropped. */
@@ -253,6 +263,7 @@ function cleanValue(key: string, v: unknown): unknown {
   }
   if (key.startsWith('b:')) return HEX.test(id) && v === 1 ? 1 : undefined;
   if (key === 'p:noai' || key === 'p:stopped') return v === 1 ? 1 : undefined;
+  if (key.startsWith('p:nc:')) return validChatId(key.slice(5)) && (v === 1 || v === 0) ? v : undefined;
   if (key === 'r:code') return typeof v === 'string' && CODE.test(v) ? v : undefined;
   if (key.startsWith('a:') && key.length <= 400) {
     let path: unknown;
@@ -332,4 +343,11 @@ export function readSyncPart(content: string): Ledger | null {
 /** Ledger entries for a bundle (the link to another device, the recovery backup). */
 export function ledgerForBundle(ledger: Ledger | null): Record<string, [number] | [number, unknown]> | undefined {
   return ledger ? shareable(ledger) : undefined;
+}
+
+/** The chats' answers that a ledger carries, as the table the app keeps (lib/ai-optout.ts chatReadTable). */
+export function chatReadFromLedger(ledger: Ledger | null): Record<string, boolean> {
+  const out: Record<string, boolean> = {};
+  for (const [key, e] of Object.entries(ledger ?? {})) if (key.startsWith('p:nc:') && e.v !== undefined) out[key.slice(5)] = e.v === 1;
+  return out;
 }

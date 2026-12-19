@@ -117,6 +117,48 @@ export function saveChatNoAi(peer: string, on: boolean) {
   if (on) all[peer] = true;
   else delete all[peer];
   save(k('noaiChats'), all);
+  notifyChatReadChanged();
+}
+
+// ---------- the chats' choices as a table (what my other devices carry in the ledger) ----------
+
+const readListeners = new Set<() => void>();
+/** Calls `fn` when a chat's choice changes on this device (not when another device's choice arrives). */
+export function onChatReadChanged(fn: () => void): () => void {
+  readListeners.add(fn);
+  return () => void readListeners.delete(fn);
+}
+function notifyChatReadChanged() {
+  for (const fn of [...readListeners]) fn();
+}
+/** Every chat that chose: true keeps my words away from AIs, false lets them read. A chat that never chose has no entry. */
+export function chatReadTable(): Record<string, boolean> {
+  const t = load<Record<string, boolean>>(k('noaiChats'), {});
+  const out: Record<string, boolean> = {};
+  if (t && typeof t === 'object') for (const [id, v] of Object.entries(t)) if (typeof v === 'boolean') out[id] = v;
+  return out;
+}
+/** Takes the table that came from my other device. It does not tell the listeners: nothing here changed by my own hand. */
+export function replaceChatReadTable(table: Record<string, boolean>) {
+  save(k('noaiChats'), table);
+}
+/**
+ * Writes the account's current answer into every chat that has not chosen, so the account's
+ * setting only decides for chats made later. Returns whether anything was written.
+ */
+export function freezeChatReadChoices(peers: string[], accountNoAi: boolean): boolean {
+  const all = chatReadTable();
+  let changed = false;
+  for (const peer of peers) {
+    if (peer in all) continue;
+    all[peer] = accountNoAi;
+    changed = true;
+  }
+  if (changed) {
+    save(k('noaiChats'), all);
+    notifyChatReadChanged();
+  }
+  return changed;
 }
 
 /**
@@ -134,6 +176,7 @@ export function setChatReadChoice(peer: string, choice: ReadChoice) {
   if (choice === 'follow') delete all[peer];
   else all[peer] = choice === 'deny';
   save(k('noaiChats'), all);
+  notifyChatReadChanged();
 }
 /** The chats that chose for themselves, either way (the row 「個別の設定」). */
 export function chatsWithReadChoice(_tick = 0): string[] {

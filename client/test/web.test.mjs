@@ -640,14 +640,24 @@ async function main() {
           const t = await text(p);
           if (isPerson) assert(t.includes('通報'), `the chat info did not open: ${t.replace(/\s+/g, ' ').slice(0, 200)}`);
           assert(!/AIの設定|AIに任せること|AIの詳しい情報|自分の友だちAI|友だちAI/.test(t), `AI rows in the chat info: ${t.replace(/\s+/g, ' ').slice(0, 300)}`);
+          // The one AI setting left is whether the other person's AI may read my messages: a row with a switch in the chat info.
+          if (isPerson) {
+            assert(t.includes('相手のAIに読ませない'), 'the chat info has no 「相手のAIに読ませない」');
+            const keep = p.getByRole('switch', { name: '相手のAIに読ませない', exact: true });
+            assert((await keep.isChecked()) === false, 'the switch is on before anyone chose');
+            await keep.click();
+            assert((await keep.isChecked()) === true, 'the chat switch did not turn on');
+            await keep.click();
+            assert((await keep.isChecked()) === false, 'the chat switch did not turn off');
+          }
         }
-        // Settings: no AI rows. The 「送ったメッセージを相手のAIに読ませる」 setting is in プライバシー instead.
+        // Settings: no AI rows. The 「新しいトークで相手のAIに読ませない」 setting is in プライバシー instead.
         await p.goto(NOAI_ORIGIN + '/settings');
         await waitText(p, 'プライバシー');
         assert((await p.getByRole('button', { name: 'AI', exact: true }).count()) === 0 && (await p.getByRole('tab', { name: /^AI/ }).count()) === 0, 'the AI row or tab is shown');
         assert(!(await text(p)).includes('AIのAPIキー'), 'the API key row is shown');
         await p.goto(NOAI_ORIGIN + '/settings/privacy');
-        await waitText(p, '送ったメッセージを相手のAIに読ませる');
+        await waitText(p, '新しいトークで相手のAIに読ませない');
         // The addresses of AI screens lead back to the chat list.
         for (const path of ['/ai', '/ai/phone', '/ai/log', '/ai/phone-chat', `/ai/mine/${aiHex}`, '/ai/level?layer=all', `/ai-about/${aiHex}`]) {
           await p.goto(NOAI_ORIGIN + path);
@@ -3480,18 +3490,24 @@ async function main() {
       await p.goto(ORIGIN + '/');
       await p.getByText('テストB').first().click();
       await button(p, 'メニュー').click();
-      await waitText(p, '送ったメッセージを相手のAIに読ませる');
-      await shot(p, 'chat-info-ai', 'トークの情報。AIの見出しと3行');
-      assert(/AIに任せること\s*させない/.test(await text(p)), 'a chat does not start at させない');
+      await waitText(p, '全体と同じ（返事の下書きを作る）');
+      assert((await p.getByRole('button', { name: 'AI', exact: true }).count()) === 1, 'the chat info has more than one AI row');
+      await shot(p, 'chat-info-ai', 'トークの情報。AIの1行');
+      await p.getByRole('button', { name: 'AI', exact: true }).click();
+      for (const word of ['AIに任せること', '相手のAIに読ませない', 'AIが書いたと表示する']) await waitText(p, word);
+      await shot(p, 'chat-ai', 'トークのAI。AIに任せること、相手のAIに読ませない、AIが書いたと表示する');
       await mainButton(p, 'AIに任せること').click();
-      assert((await radio('させない（はじめの値）').getAttribute('aria-checked')) === 'true', 'a chat does not start at させない');
-      assert((await radio('すべての友だちAIと同じ（返事の下書きを作る）').count()) === 0, 'a chat offers 「同じ」 for what AI may do');
+      assert((await radio('全体と同じ（返事の下書きを作る）').getAttribute('aria-checked')) === 'true', 'a chat does not follow the account at first');
+      assert((await radio('このトークでは使わない').count()) === 1, 'a chat cannot be set to not use AI');
       assert((await radio('何もさせない').count()) === 0 && (await radio('確認してから送る').count()) === 0, 'a chat offers a step the account does not allow');
-      await radio('返事の下書きを作る').click();
+      await radio('トークを読むだけ').click();
       now = await perms();
-      assert(isOn(now.friends[b.hex].read) && isOn(now.friends[b.hex].draft) && now.friends[b.hex].send === false, 'the chat step was not saved');
-      await radio('させない（はじめの値）').click();
-      assert(!(await perms()).friends[b.hex], 'going back to させない left the chat switches');
+      assert(isOn(now.friends[b.hex].read) && now.friends[b.hex].draft === false, 'the chat step was not saved');
+      await radio('このトークでは使わない').click();
+      now = await perms();
+      assert(['contacts', 'read', 'draft', 'send'].every((k) => now.friends[b.hex][k] === false), 'このトークでは使わない left a switch on');
+      await radio('全体と同じ（返事の下書きを作る）').click();
+      assert(!(await perms()).friends[b.hex], 'going back to 「全体と同じ」 left the chat switches');
 
       // Nothing about models is kept any more.
       assert(!('models' in (await perms())), 'the saved settings have a model layer');
@@ -3763,16 +3779,20 @@ async function main() {
         assert((await button(p, ASK).count()) === 0, 'the ask button shows while the switches are off');
         await plusShut();
 
-        // "All AI" on for drafting, but this friend is not picked (させない, the first value): still nothing.
+        // "All AI" on for drafting and this chat picked nothing: it follows the account, so the ask shows.
+        // 「このトークでは使わない」 turns it off for this chat again.
         const radio = (name) => p.getByRole('radio', { name, exact: true });
         await p.goto(ORIGIN + '/ai/level?layer=all');
         await radio('返事の下書きを作る').click();
+        await p.goto(ORIGIN + `/ai/level?layer=friend&id=${b.hex}`);
+        await radio('このトークでは使わない').click();
         await p.goto(ORIGIN + `/chat/${b.hex}`);
         await openPlus();
-        assert((await button(p, ASK).count()) === 0, 'the ask button shows while the friend is not picked');
+        assert((await button(p, ASK).count()) === 0, 'the ask button shows while this chat is set to not use AI');
         await plusShut();
         await p.goto(ORIGIN + `/ai/level?layer=friend&id=${b.hex}`);
         await radio('返事の下書きを作る').click();
+        await p.waitForTimeout(500);
 
         // Allowed: the first ask tells once that the chat leaves Tegami's encryption.
         await p.goto(ORIGIN + `/chat/${b.hex}`);
@@ -3946,9 +3966,9 @@ async function main() {
         await bp.getByText('ふつうの文').first().waitFor();
         // This chat's answer is picked in the chat's details: 読ませない.
         await button(bp, 'メニュー').click();
-        await shot(bp, 'noai-info', 'トークの情報。AIの見出しの下の「送ったメッセージを相手のAIに読ませる」');
-        await button(bp, '送ったメッセージを相手のAIに読ませる').click();
-        await bp.getByRole('radio', { name: '読ませない', exact: true }).click();
+        await shot(bp, 'noai-info', 'トークの情報。AIの1行');
+        await bp.getByRole('button', { name: 'AI', exact: true }).click();
+        await bp.getByRole('switch', { name: '相手のAIに読ませない', exact: true }).click();
         await bp.goto(ORIGIN + `/chat/${a.hex}`);
         await bp.getByTestId('noai-here').waitFor();
         await bp.getByPlaceholder('メッセージ').fill('ひみつの文');
@@ -3956,14 +3976,11 @@ async function main() {
         await button(bp, '送る').click();
         await bp.getByTestId('noai-mark').waitFor();
         assert((await bp.getByTestId('noai-mark').getByRole('img', { name: 'AIに読ませない' }).count()) === 1, 'the bubble mark has no 「AIに読ませない」 label');
-        // Settings lists the chat under「個別の設定」, and 同じ there gives it back to the account's setting.
-        await bp.goto(ORIGIN + '/settings/read-chats');
-        await waitText(bp, '読ませない');
-        await shot(bp, 'noai-chats', '設定のプライバシー。個別の設定の一覧');
-        await bp.getByRole('button', { name: 'あおい', exact: true }).click();
-        await bp.getByTestId('read-follow').click();
-        await bp.goBack();
-        await waitText(bp, '個別の設定はありません');
+        // The chat's details give it back to the account's setting (off here): turning the switch off.
+        await bp.goto(ORIGIN + `/chat/${a.hex}/info`);
+        await bp.getByRole('button', { name: 'AI', exact: true }).click();
+        await shot(bp, 'noai-chat-ai', 'トークのAI。相手のAIに読ませない');
+        await bp.getByRole('switch', { name: '相手のAIに読ませない', exact: true }).click();
         await bp.goto(ORIGIN + `/chat/${a.hex}`);
         await waitText(bp, 'ひみつの文');
         assert((await bp.getByTestId('noai-here').count()) === 0, 'the chat is still marked after 解除 in settings');
@@ -4005,14 +4022,14 @@ async function main() {
         await button(b2.page, 'パスキーを使わずに始める').click();
         await waitOpen(b2.page);
         await bp.goto(ORIGIN + '/ai');
-        const mySwitch = (page) => page.getByRole('switch', { name: '送ったメッセージを相手のAIに読ませる', exact: true });
-        assert((await mySwitch(bp).isChecked()) === true, 'my messages are not readable at first');
+        const mySwitch = (page) => page.getByRole('switch', { name: '新しいトークで相手のAIに読ませない', exact: true });
+        assert((await mySwitch(bp).isChecked()) === false, 'my messages are not readable at first');
         await mySwitch(bp).click();
-        await shot(bp, 'noai-setting', 'AIの画面。送ったメッセージを相手のAIに読ませる（はじめはオン）');
+        await shot(bp, 'noai-setting', 'AIの画面。新しいトークで相手のAIに読ませない（はじめはオフ）');
         await b2.page.waitForFunction(() => localStorage.getItem('tegami.noai') === 'true', null, { timeout: 15000 });
         await b2.page.goto(ORIGIN + '/ai');
         await mySwitch(b2.page).waitFor();
-        assert((await mySwitch(b2.page).isChecked()) === false, 'the setting did not reach my other device');
+        assert((await mySwitch(b2.page).isChecked()) === true, 'the setting did not reach my other device');
         await p.waitForFunction(
           (hex) => JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').some((c) => c.pubkey === hex && c.noai === true),
           b.hex,
@@ -4043,6 +4060,44 @@ async function main() {
       } finally {
         watch?.kill();
       }
+    });
+
+    await test('Chat AI answer: the 「相手のAIに読ませない」 of one chat reaches my other device, and following the account again removes it there', async () => {
+      const a = await person(browser, 'あおい');
+      const b = await person(browser, 'テストB');
+      await befriend(a, b);
+      const p = a.page;
+      await p.goto(ORIGIN + '/settings/devices');
+      await p.getByText('ほかの端末でも使う').click();
+      await waitText(p, 'まで有効です');
+      const moveLink = (await text(p)).match(/http:\/\/localhost:\d+\/link#k=[A-Za-z0-9_-]+/)?.[0];
+      assert(moveLink, 'no moving link');
+      const a2 = await newUser(browser, { prf: false });
+      await a2.page.goto(moveLink);
+      await button(a2.page, 'この端末で使う').click();
+      await button(a2.page, 'パスキーを使わずに始める').click();
+      await waitOpen(a2.page);
+      const keepOn = async (page) => {
+        await page.goto(ORIGIN + `/chat/${b.hex}/info`);
+        await page.getByRole('button', { name: 'AI', exact: true }).click();
+        return page.getByRole('switch', { name: '相手のAIに読ませない', exact: true });
+      };
+      const sw = await keepOn(p);
+      assert((await sw.isChecked()) === false, 'the chat starts on keep-away');
+      await sw.click();
+      const seen = async (page, want) => {
+        for (let i = 0; i < 30; i++) {
+          const s2 = await keepOn(page);
+          if ((await s2.isChecked()) === want) return true;
+          await page.waitForTimeout(1000);
+        }
+        return false;
+      };
+      assert(await seen(a2.page, true), 'the chat answer did not reach my other device');
+      // Following the account again (off) reaches it too.
+      await (await keepOn(p)).click();
+      assert(await seen(a2.page, false), 'turning the chat answer off did not reach my other device');
+      for (const u of [a, b, a2]) await u.context.close();
     });
 
     await test("AI owner: marking my AI signs its key; a friend of the AI sees whose AI it is, and not after the mark is taken away", async () => {
@@ -6649,6 +6704,10 @@ async function main() {
       await p.goto(ORIGIN + '/ai/phone-chat');
       await p.waitForFunction(() => document.querySelector('[data-testid="phone-model"]')?.textContent?.includes('Sonnet 5.5'), null, { timeout: 5000 });
 
+      // The whole account lets AI draft replies: a chat that picked nothing follows it.
+      await p.goto(ORIGIN + '/ai/level?layer=all');
+      await p.getByRole('radio', { name: '返事の下書きを作る', exact: true }).click();
+
       // In a chat: the ask button, the first-time notice, the draft in the composer and not sent.
       await p.goto(ORIGIN + `/chat/${b.hex}`);
       await waitText(p, '来週どこかで会える？');
@@ -6669,6 +6728,21 @@ async function main() {
       assert(asked[2].body.messages[0].content.includes('来週どこかで会える？'), 'the chat was not in the ask');
       await b.page.waitForTimeout(1500);
       assert(!(await text(b.page)).includes('水曜なら空いています。'), 'the draft was sent without pressing send');
+
+      // The chat is set to 「このトークでは使わない」: the ask is refused before anything leaves the phone.
+      await p.getByPlaceholder('メッセージ').fill('');
+      await p.goto(ORIGIN + `/ai/level?layer=friend&id=${b.hex}`);
+      await p.getByRole('radio', { name: 'このトークでは使わない', exact: true }).click();
+      await p.goto(ORIGIN + `/chat/${b.hex}`);
+      await waitText(p, '来週どこかで会える？');
+      await button(p, 'その他').click();
+      await button(p, 'AIで返事の下書きを作る').click();
+      await waitText(p, 'このトークでは、AIに何もさせない設定になっています');
+      assert(asked.length === 3, 'an ask left the phone although the chat is set to not use AI');
+      await p.goto(ORIGIN + `/ai/level?layer=friend&id=${b.hex}`);
+      await p.getByRole('radio', { name: /^全体と同じ/ }).click();
+      await p.goto(ORIGIN + `/chat/${b.hex}`);
+      await waitText(p, '来週どこかで会える？');
       await p.getByPlaceholder('メッセージ').fill('');
 
       // The stop button is there only while a reply is being written, and stops only that reply.

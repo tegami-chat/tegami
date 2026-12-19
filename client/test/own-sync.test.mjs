@@ -314,4 +314,30 @@ test("a friend's「AIに読ませない」(from their profile card) stays when t
   assert.deepEqual(b.lists.contacts, [{ pubkey: X, name: 'X さん', noai: true }]);
 });
 
+test('each chat\'s own answer to 「相手のAIに読ませない」 goes to my other device; the later change wins; following the account removes it', () => {
+  const G2 = `g-${'d'.repeat(16)}`;
+  const a = all(null, lists(), 1000);
+  const set = S.stamp(a, 'p', lists({ noaiChats: { [X]: true, [Y]: false, [G2]: true } }), 2000).ledger;
+  const b = deliver(set, null, lists(), 2500);
+  assert.deepEqual(b.lists.noaiChats, { [X]: true, [Y]: false, [G2]: true });
+  assert(b.changed.has('p'));
+  assert.deepEqual(S.chatReadFromLedger(set), { [X]: true, [Y]: false, [G2]: true });
+  // B changes X on its own later, A has not heard: B's later change wins on A.
+  const bSet = S.stamp(b.ledger, 'p', lists({ noaiChats: { [X]: false, [Y]: false, [G2]: true } }), 4000).ledger;
+  const back = deliver(bSet, set, lists({ noaiChats: { [X]: true, [Y]: false, [G2]: true } }), 4500);
+  assert.equal(back.lists.noaiChats[X], false);
+  // An older change from a device that was away does not undo it.
+  const old = S.stamp(a, 'p', lists({ noaiChats: { [X]: true } }), 3000).ledger;
+  const again = deliver(old, bSet, lists({ noaiChats: { [X]: false, [Y]: false, [G2]: true } }), 5000);
+  assert.equal(again.lists.noaiChats[X], false);
+  // A chat that follows the account again leaves a tombstone, and the other device drops it.
+  const follow = S.stamp(bSet, 'p', lists({ noaiChats: { [Y]: false, [G2]: true } }), 6000).ledger;
+  const gone = deliver(follow, bSet, lists({ noaiChats: { [X]: false, [Y]: false, [G2]: true } }), 6500);
+  assert.deepEqual(gone.lists.noaiChats, { [Y]: false, [G2]: true });
+  // It rides in the bundle, and odd entries are dropped.
+  assert.equal(S.cleanEntries(S.ledgerForBundle(set))[`p:nc:${X}`].v, 1);
+  assert.equal(S.cleanEntries({ [`p:nc:${X}`]: [5, 2] })[`p:nc:${X}`], undefined);
+  assert.equal(S.cleanEntries({ 'p:nc:a b': [5, 1] })['p:nc:a b'], undefined);
+});
+
 console.log(`${n} passed`);

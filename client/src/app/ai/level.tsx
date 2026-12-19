@@ -40,8 +40,7 @@ export default function AiLevelScreen() {
   const all = effectiveLevel(p, { layer: 'all' });
   const top = scope.layer === 'all' ? maxAiLevel() : all;
   const upTo = aiLevelsUpTo(top);
-  // A chat is off until picked (its first row is 「させない」), so its list has no 「何もさせない」 of its own.
-  const levels = scope.layer === 'friend' ? upTo.filter((lv) => lv !== 'none') : upTo;
+  const levels = upTo;
   const own = setLevel(p, scope);
   const term = levelTerm(p, scope);
   const above = scope.layer === 'all' ? null : AI_LEVEL_SHORT[all];
@@ -65,13 +64,19 @@ export default function AiLevelScreen() {
             : undefined
         }>
         {scope.layer === 'friend' && (
-          <ChoiceRow label="させない（はじめの値）" selected={own === undefined} onPress={() => followAbove(scope as { layer: 'ai' | 'friend'; id: string })} testID="level-follow" />
+          <ChoiceRow label={`全体と同じ（${above}）`} selected={own === undefined} onPress={() => followAbove(scope as { layer: 'ai' | 'friend'; id: string })} testID="level-follow" />
         )}
         {scope.layer === 'ai' && (
           <ChoiceRow label={`すべての友だちAIと同じ（${above}）`} selected={own === undefined} onPress={() => followAbove(scope as { layer: 'ai' | 'friend'; id: string })} testID="level-follow" />
         )}
         {levels.map((lv) => (
-          <ChoiceRow key={lv} label={AI_LEVEL_NAME[lv]} selected={own === lv} onPress={() => pick(lv)} testID={`level-${lv}`} />
+          <ChoiceRow
+            key={lv}
+            label={scope.layer === 'friend' && lv === 'none' ? 'このトークでは使わない' : AI_LEVEL_NAME[lv]}
+            selected={own === lv}
+            onPress={() => pick(lv)}
+            testID={`level-${lv}`}
+          />
         ))}
       </SettingsSection>
       {own && own !== 'none' && (

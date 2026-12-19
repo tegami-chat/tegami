@@ -405,7 +405,7 @@ export function effectiveLevel(p: AiPermissions, scope: Scope, at = now()): AiLe
   const all = setLevel(p, { layer: 'all' }, at) as AiLevel;
   if (scope.layer === 'all') return all;
   const own = setLevel(p, scope, at);
-  if (own === undefined) return scope.layer === 'friend' ? 'none' : all;
+  if (own === undefined) return all;
   return AI_LEVELS[Math.min(AI_LEVELS.indexOf(all), AI_LEVELS.indexOf(own))];
 }
 
@@ -508,10 +508,14 @@ export function decideAi(p: AiPermissions, r: AiRequest, isFriend: (pubkey: stri
   if (byAi) return byAi;
   if (FRIEND_ACTIONS.includes(a)) {
     if (!r.friend || !isFriend(r.friend)) return { verdict: 'deny', by: 'stranger' };
-    // A friend is off until the user picks it: it never follows the layers above.
+    // A chat that picked nothing follows the whole account (reading, drafting, sending). Sending
+    // without asking has no such default: it needs the chat's own switch. Chats from before this
+    // were set to off once, by migrateChatDefaults (lib/ai-chat-defaults.ts), so nothing widened.
     const f = p.friends[r.friend]?.[a];
-    if (level(f, at) === 0) return { verdict: 'deny', by: ranOut(f, at) ? 'expired' : 'friend' };
-    lv = Math.min(lv, level(f, at)) as 0 | 1 | 2;
+    if (f !== undefined || a === 'autosend') {
+      if (level(f, at) === 0) return { verdict: 'deny', by: ranOut(f, at) ? 'expired' : 'friend' };
+      lv = Math.min(lv, level(f, at)) as 0 | 1 | 2;
+    }
   }
   if (a === 'otherAi') {
     if (!r.peer?.pubkey || !/^[0-9a-f]{64}$/.test(r.peer.pubkey)) return { verdict: 'deny', by: 'stranger' };
