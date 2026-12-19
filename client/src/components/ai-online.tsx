@@ -39,6 +39,17 @@ export function DesktopAiTag({ pubkey, testID = 'desktop-ai-tag' }: { pubkey: st
   );
 }
 
+/** The small 「AI」 tag next to the name of a friend AI in the desktop layout (the same frame as the 「AI」 mark on a message). */
+export function AiTag({ testID = 'ai-tag' }: { testID?: string }) {
+  const c = usePalette();
+  if (!aiFeaturesShown) return null;
+  return (
+    <View style={{ borderWidth: 1, borderColor: c.line, borderRadius: 6, paddingHorizontal: 4 }} aria-label="AI" testID={testID}>
+      <Text style={[s.text, { color: c.muted, fontSize: 11 }]}>AI</Text>
+    </View>
+  );
+}
+
 /** The same small line for the phone's AI: it has no connection to be online or offline, so it says what it runs on. */
 export function PhoneAiTag({ testID = 'phone-ai-tag' }: { testID?: string }) {
   const c = usePalette();

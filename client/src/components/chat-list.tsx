@@ -3,10 +3,9 @@ import { Link, router, usePathname, type Href } from 'expo-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { FlatList, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
-import { AiHome } from '@/components/ai-home';
 import { Avatar } from '@/components/avatar';
 import { ListSwitch } from '@/components/list-switch';
-import { PhoneAiTag, useAiAliveWatch } from '@/components/ai-online';
+import { AiTag, PhoneAiTag, useAiAliveWatch } from '@/components/ai-online';
 import { Badge, ChatRow } from '@/components/chat-row';
 import { Dialog } from '@/components/dialog';
 import { MenuSheet } from '@/components/menu-sheet';
@@ -16,8 +15,9 @@ import { FEEDBACK_NAME, FEEDBACK_PUBKEY, closeFeedback, isFeedback, useFeedbackO
 import { aiFeaturesShown } from '@/lib/features';
 import { usePhoneAiRow } from '@/lib/phone-ai/ask';
 import { focusSearch, onFocusSearch, openChat, setListTab, useListTab, type ListTab, type PressState } from '@/lib/layout';
+import { openSettingsWindow } from '@/lib/settings-window';
 import { excerpt, matchesName, searchMessages } from '@/lib/search';
-import { chatName, displayName, isGroup, strangers, useTegami, type Contact, type Message } from '@/lib/tegami';
+import { chatName, displayName, isGroup, isMyAi, strangers, useTegami, type Contact, type Message } from '@/lib/tegami';
 
 function when(at: number) {
   const d = new Date(at * 1000);
@@ -60,20 +60,13 @@ export function ChatList({
   useAiAliveWatch();
   const { startCall } = useCall();
   const columnTab = useListTab();
-  // The friend AIs tab exists only while the AI screens are shown.
-  const tab: ListTab = wide ? (columnTab === 'ai' && !aiFeaturesShown ? 'chats' : columnTab) : phoneTab;
+  const tab: ListTab = wide ? columnTab : phoneTab;
   const pathname = usePathname();
   // The phone's own AI, once the chosen company has a key: a row among the friends, and among the chats once there is a conversation.
   const phoneAiRow = usePhoneAiRow();
   const phoneAi = aiFeaturesShown ? phoneAiRow : null;
   const selected = openPeer(pathname) ?? (pathname.startsWith('/ai/phone-chat') || pathname.startsWith('/ai/phone-info') ? PHONE_ROOM : undefined);
   const searchField = useRef<TextInput>(null);
-  // An address under /ai (the AI's own screen, the AI settings) shows the friend AIs in the column. The API-key AI's chat is a chat, so it stays with the chats.
-  useEffect(() => {
-    if (wide && aiFeaturesShown && (pathname === '/ai' || pathname.startsWith('/ai/')) && !pathname.startsWith('/ai/phone-chat') && !pathname.startsWith('/ai/phone-info')) {
-      setListTab('ai');
-    }
-  }, [wide, pathname]);
   const [friendMenu, setFriendMenu] = useState<Contact | null>(null);
   const [confirmFriend, setConfirmFriend] = useState<{ kind: 'delete' | 'block'; contact: Contact } | null>(null);
   const [chatMenu, setChatMenu] = useState<string | null>(null);
@@ -154,12 +147,7 @@ export function ChatList({
         <View style={s.columnHead}>
           <ListSwitch
             value={tab}
-            onChange={(t) => {
-              setListTab(t);
-              // Leaves the settings pages (they have no list of their own): the column's tab is the way back.
-              if (pathname.startsWith('/settings') || pathname.startsWith('/app-settings') || pathname === '/call-network') router.navigate('/' as Href);
-            }}
-            ai={aiFeaturesShown}
+            onChange={setListTab}
           />
           <View style={s.columnButtons}>
             {tab === 'chats' && (
@@ -169,22 +157,18 @@ export function ChatList({
                 </Pressable>
               </Link>
             )}
-            {tab !== 'ai' && (
-              <Link href="/add" asChild>
-                <Pressable role="button" aria-label="友だち追加" style={s.headerButton}>
-                  <MaterialIcons name="person-add" size={24} color={c.text} />
-                </Pressable>
-              </Link>
-            )}
+            <Link href="/add" asChild>
+              <Pressable role="button" aria-label="友だち追加" style={s.headerButton}>
+                <MaterialIcons name="person-add" size={24} color={c.text} />
+              </Pressable>
+            </Link>
           </View>
         </View>
       ) : null}
 
-      {tab === 'ai' ? (
-        <AiHome othersAi />
-      ) : tab === 'friends' ? (
+      {tab === 'friends' ? (
         <ScrollView style={s.fill} contentContainerStyle={s.friendsList} keyboardShouldPersistTaps="handled" {...scrollInset}>
-          <Pressable style={({ hovered }: PressState) => [s.friendRow, hovered && s.hovered]} role="button" onPress={() => router.navigate('/settings' as Href)}>
+          <Pressable style={({ hovered }: PressState) => [s.friendRow, hovered && s.hovered]} role="button" onPress={() => (wide ? openSettingsWindow('account') : router.navigate('/settings' as Href))}>
             <Avatar name={myName || '自分'} file={myAvatar} size={40} />
             <View style={s.friendBody}>
               <Text style={s.friendName} numberOfLines={1}>
@@ -216,8 +200,9 @@ export function ChatList({
                 <View style={s.friendBody}>
                   <Text style={s.friendName} numberOfLines={1}>
                     {displayName(contact)}
-                    {contact.model ? <Text style={s.friendModel}>  {contact.model}</Text> : null}
+                    {contact.model && !(wide && isMyAi(contact)) ? <Text style={s.friendModel}>  {contact.model}</Text> : null}
                   </Text>
+                  {wide && aiFeaturesShown && isMyAi(contact) ? <AiTag testID="ai-tag-friend" /> : null}
                 </View>
               </Pressable>
             );
@@ -234,7 +219,7 @@ export function ChatList({
                 <Text style={s.friendName} numberOfLines={1}>
                   {phoneAi.name}
                 </Text>
-                <PhoneAiTag />
+                {wide ? <AiTag testID="ai-tag-friend" /> : <PhoneAiTag />}
               </View>
             </Pressable>
           )}
@@ -302,7 +287,7 @@ export function ChatList({
                       avatar={r.avatar}
                       last={r.last}
                       mark={r.group ? '◎' : undefined}
-                      tag={r.room === PHONE_ROOM ? <PhoneAiTag testID="phone-ai-tag-row" /> : undefined}
+                      tag={r.room === PHONE_ROOM ? wide ? <AiTag testID="ai-tag-row" /> : <PhoneAiTag testID="phone-ai-tag-row" /> : undefined}
                       onPress={() => openRoom(r.room)}
                       onLongPress={r.room === PHONE_ROOM ? undefined : () => setChatMenu(r.room)}
                     />
@@ -338,8 +323,8 @@ export function ChatList({
               ListHeaderComponent={
                 <>
                   {aiFeaturesShown && aiWidenedAt > 0 && (
-                    <Pressable style={s.strangers} onPress={() => router.push('/ai' as Href)} role="button" testID="ai-widened">
-                      <Text style={s.strangersText}>ほかの端末でAIの権限が増えました。心当たりがなければ「AI」のタブで確認してください。</Text>
+                    <Pressable style={s.strangers} onPress={() => (wide ? openSettingsWindow('ai') : router.push('/ai' as Href))} role="button" testID="ai-widened">
+                      <Text style={s.strangersText}>{wide ? 'ほかの端末でAIの権限が増えました。心当たりがなければ設定の「友だちAI」で確認してください。' : 'ほかの端末でAIの権限が増えました。心当たりがなければ「AI」のタブで確認してください。'}</Text>
                       <MaterialIcons name="chevron-right" size={22} color={c.muted} />
                     </Pressable>
                   )}
@@ -359,7 +344,7 @@ export function ChatList({
                   avatar={item.avatar}
                   last={item.last}
                   mark={item.group ? '◎' : undefined}
-                  tag={item.room === PHONE_ROOM ? <PhoneAiTag testID="phone-ai-tag-row" /> : undefined}
+                  tag={item.room === PHONE_ROOM ? wide ? <AiTag testID="ai-tag-row" /> : <PhoneAiTag testID="phone-ai-tag-row" /> : undefined}
                   onPress={() => openRoom(item.room)}
                   unread={unread[item.room]}
                   selected={wide && selected === item.room}

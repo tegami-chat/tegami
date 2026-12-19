@@ -3,7 +3,7 @@ import { openChat, type PressState } from '@/lib/layout';
 import type { ReactNode } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { AiOnline, DesktopAiTag } from '@/components/ai-online';
+import { AiOnline, AiTag, DesktopAiTag } from '@/components/ai-online';
 import { Avatar } from '@/components/avatar';
 import { Palette, usePalette } from '@/constants/theme';
 import type { FileRef } from '@/lib/files';
@@ -78,7 +78,7 @@ export function ChatRow({
             </Text>
             {tag ?? (
               <>
-                <DesktopAiTag pubkey={peer} testID="desktop-ai-tag-row" />
+                {inset ? ownAi && <AiTag testID="ai-tag-row" /> : <DesktopAiTag pubkey={peer} testID="desktop-ai-tag-row" />}
                 <AiOnline pubkey={peer} testID="ai-online-row" />
               </>
             )}

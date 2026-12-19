@@ -6,6 +6,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { SystemSwitch } from '@/components/system-switch';
+import { PageStack } from '@/components/page-stack';
+import { LinkRow, SettingsPage, SettingsSection } from '@/components/settings-ui';
+import { desktopBridge } from '@/lib/desktop-bridge';
+import { useWide } from '@/lib/layout';
+import { useGo } from '@/lib/page-nav';
 
 import { ModelTag } from '@/components/ai-info';
 import { Avatar } from '@/components/avatar';
@@ -98,7 +103,9 @@ export default function Add() {
   const s = styles(c);
   const { npub, me, contacts, addContact, myName, setMyName, myAvatar, inviteCode, trusted, registration, registerWith, pairAi } = useTegami();
   const [opened] = useState(takePendingInvite);
-  const [tab, setTab] = useState<'qr' | 'scan'>('qr');
+  const [tab, setTab] = useState<'qr' | 'scan' | 'ai'>('qr');
+  // The desktop layout adds a friend AI here too (the third choice), so the settings need no way in for it.
+  const aiChoice = useWide() && aiFeaturesShown;
   const [invite, setInvite] = useState(opened);
   const [cameraError, setCameraError] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
@@ -328,8 +335,7 @@ export default function Add() {
     };
   }, [tab]);
 
-  return (
-    <ScrollView style={s.fill} contentContainerStyle={s.body} keyboardShouldPersistTaps="handled">
+  const tabBar = (
       <View style={s.tabs}>
         <Pressable
           role="button"
@@ -347,7 +353,31 @@ export default function Add() {
           <MaterialIcons name="qr-code-scanner" size={24} color={tab === 'scan' ? c.onAccent : c.muted} />
           <Text style={[s.tabText, tab === 'scan' && s.tabTextActive]}>QRコードスキャン</Text>
         </Pressable>
+        {aiChoice && (
+          <Pressable
+            role="button"
+            aria-label="友だちAI"
+            style={[s.tab, tab === 'ai' && s.tabActive]}
+            onPress={() => setTab('ai')}>
+            <MaterialIcons name="smart-toy" size={24} color={tab === 'ai' ? c.onAccent : c.muted} />
+            <Text style={[s.tabText, tab === 'ai' && s.tabTextActive]}>友だちAI</Text>
+          </Pressable>
+        )}
       </View>
+  );
+
+  if (tab === 'ai' && aiChoice) {
+    return (
+      <View style={s.fill}>
+        <View style={s.aiTabs}>{tabBar}</View>
+        <PageStack root={<AddAiChoices />} />
+      </View>
+    );
+  }
+
+  return (
+    <ScrollView style={s.fill} contentContainerStyle={s.body} keyboardShouldPersistTaps="handled">
+      {tabBar}
 
       {tab === 'qr' ? (
         <>
@@ -451,10 +481,33 @@ export default function Add() {
   );
 }
 
+/** The friend AIs that can be added: one that runs on an API key, one that runs on this computer (the desktop app). */
+function AddAiChoices() {
+  const go = useGo();
+  return (
+    <SettingsPage>
+      <SettingsSection>
+        <LinkRow icon="vpn-key" label="APIキーで追加" testID="add-ai-key" onPress={() => go('/ai/phone')} />
+        <LinkRow
+          icon="computer"
+          label="デスクトップ版で追加"
+          testID="add-ai-desktop"
+          onPress={() => {
+            const open = desktopBridge()?.openAi;
+            if (typeof open === 'function') open('add');
+            else go('/ai/desktop-needed');
+          }}
+        />
+      </SettingsSection>
+    </SettingsPage>
+  );
+}
+
 const styles = (c: Palette) =>
   StyleSheet.create({
     fill: { flex: 1, backgroundColor: c.background },
     body: { padding: 16, gap: 12, maxWidth: 560, width: '100%', alignSelf: 'center' },
+    aiTabs: { padding: 16, paddingBottom: 0, maxWidth: 560, width: '100%', alignSelf: 'center' },
     tabs: {
       flexDirection: 'row',
       backgroundColor: c.surface,
