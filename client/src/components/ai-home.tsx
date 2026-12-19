@@ -5,7 +5,6 @@ import { MenuSheet } from '@/components/menu-sheet';
 import { ActionRow, LinkRow, SettingsPage, SettingsSection, SwitchRow, cardRow } from '@/components/settings-ui';
 import { customTotal } from '@/lib/ai-custom';
 import { setAiMarkAll, useAiMark } from '@/lib/ai-mark';
-import { chatsWithReadChoice } from '@/lib/ai-optout';
 import { AI_LEVEL_SHORT, effectiveLevel, useAiPermissions } from '@/lib/ai-permissions';
 import { useAiAlive } from '@/lib/ai-alive';
 import { useRefreshOnFocus } from '@/lib/focus-refresh';
@@ -46,7 +45,6 @@ export function AiHome({ othersAi = false }: { othersAi?: boolean }) {
   const level = effectiveLevel(p, { layer: 'all' });
   const { tick } = useRefreshOnFocus();
   const custom = customTotal(p, m, tick);
-  const readChats = chatsWithReadChoice(tick).length;
   useEffect(() => seenAiWidened(), [seenAiWidened]);
 
   return (
@@ -85,9 +83,8 @@ export function AiHome({ othersAi = false }: { othersAi?: boolean }) {
       {othersAi && (
         <SettingsSection
           title="相手のAI"
-          footer="オフにすると、相手が使っている公式のTegamiは、あなたのメッセージを下書きなどでAIに渡しません。改造したアプリには効きません。">
-          <SwitchRow label="送ったメッセージを相手のAIに読ませる" value={!myNoAi} onChange={(on) => void setMyNoAi(!on).catch(() => {})} />
-          <LinkRow label="個別の設定" value={`${readChats}件`} onPress={() => go('/settings/read-chats')} />
+          footer="オンにすると、新しいトークでは、相手が使っている公式のTegamiは、あなたのメッセージを下書きなどでAIに渡しません。今あるトークは、トークの情報で決めます。改造したアプリには効きません。">
+          <SwitchRow label="新しいトークで相手のAIに読ませない" value={myNoAi} onChange={(on) => void setMyNoAi(on).catch(() => {})} />
         </SettingsSection>
       )}
 

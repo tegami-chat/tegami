@@ -88,10 +88,13 @@ import { backoff, loadOutbox, publishOne, saveOutbox, type Outgoing } from './ou
 import { k, keyFor, load, remove, save, storageAccount } from './storage';
 import { openAtRest } from './at-rest';
 import { replaceAiPermissions, useAiPermissions } from './ai-permissions';
+import { freezeBeforeAccountChange, migrateChatDefaults } from './ai-chat-defaults';
+import { chatReadTable, onChatReadChanged, replaceChatReadTable } from './ai-optout';
 import { downloadHistory, uploadHistory } from './history';
 import {
   ACCOUNT_SYNC_KIND,
   SYNC_RESEND_SECONDS,
+  chatReadFromLedger,
   cleanEntries,
   ledgerForBundle,
   materialize,
@@ -1477,6 +1480,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     // Without it (an older version), what came along counts as the oldest state.
     ledgerRef.current = moved.sync ? cleanEntries(moved.sync) : null;
     // My「自分のメッセージを相手のAIに読ませない」comes along in the ledger (lib/ai-optout.ts).
+    replaceChatReadTable(chatReadFromLedger(ledgerRef.current));
     const movedNoAi = ledgerRef.current?.['p:noai']?.v === 1;
     saveMyNoAi(movedNoAi);
     myNoAiRef.current = movedNoAi;
@@ -1745,6 +1749,11 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
    */
   const setMyNoAi = useCallback(
     async (on: boolean) => {
+      // The account's answer is the first value of a chat made later: chats that are here keep what they have.
+      freezeBeforeAccountChange(
+        [...contactsRef.current.filter((c) => !c.model).map((c) => c.pubkey), ...groupsRef.current.map((g) => g.id)],
+        myNoAiRef.current,
+      );
       saveMyNoAi(on);
       myNoAiRef.current = on;
       setMyNoAiState(on);
@@ -3093,6 +3102,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       blocked: blockedRef.current,
       ai: aiPermissionsRef.current,
       noai: myNoAiRef.current,
+      noaiChats: chatReadTable(),
     }),
     [],
   );
@@ -3141,6 +3151,16 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => stampSection('b', { ...listsNow(), blocked }), [blocked, stampSection, listsNow]);
   useEffect(() => stampSection('a', { ...listsNow(), ai: aiPermissions }), [aiPermissions, stampSection, listsNow]);
   useEffect(() => stampSection('p', { ...listsNow(), noai: myNoAiState }), [myNoAiState, stampSection, listsNow]);
+  // A chat's own answer to 「相手のAIに読ませない」 changed on this device (a screen wrote it).
+  useEffect(() => onChatReadChanged(() => stampSection('p', listsNow())), [stampSection, listsNow]);
+  // Once per device: chats that exist now keep what they had (lib/ai-chat-defaults.ts).
+  useEffect(() => {
+    if (!loaded || !secret) return;
+    migrateChatDefaults(
+      [...contactsRef.current.filter((c) => !c.model).map((c) => c.pubkey), ...groupsRef.current.map((g) => g.id)],
+      myNoAiRef.current,
+    );
+  }, [loaded, secret]);
 
   /**
    * Writes my current recovery code (or its removal) into the ledger, so my other devices keep the same code and
@@ -3214,7 +3234,10 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         save(k('ai.widened'), Math.floor(Date.now() / 1000));
         setAiWidenedAt(Math.floor(Date.now() / 1000));
       }
-      if (changed.has('p')) takeMyNoAiRef.current(next.noai === true);
+      if (changed.has('p')) {
+        takeMyNoAiRef.current(next.noai === true);
+        replaceChatReadTable(next.noaiChats ?? {});
+      }
       if (changed.has('r')) {
         const code = ledger['r:code']?.v;
         adoptCodeRef.current(typeof code === 'string' ? code : undefined);

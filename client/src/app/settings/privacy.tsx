@@ -2,17 +2,13 @@ import { router, type Href } from 'expo-router';
 import { Platform } from 'react-native';
 
 import { LinkRow, SettingsPage, SettingsSection, SwitchRow } from '@/components/settings-ui';
-import { chatsWithReadChoice } from '@/lib/ai-optout';
 import { aiFeaturesShown } from '@/lib/features';
-import { useRefreshOnFocus } from '@/lib/focus-refresh';
 import { useTegami } from '@/lib/tegami';
 
 const go = (path: string) => router.push(path as Href);
 
 export default function PrivacySettings() {
   const { blocked, crashReports, setCrashReportsOn, myNoAi, setMyNoAi } = useTegami();
-  const { tick } = useRefreshOnFocus();
-  const chats = chatsWithReadChoice(tick).length;
   return (
     <SettingsPage>
       <SettingsSection>
@@ -23,9 +19,8 @@ export default function PrivacySettings() {
       {Platform.OS === 'web' && !aiFeaturesShown && (
         <SettingsSection
           title="相手のAI"
-          footer="オフにすると、相手が使っている公式のTegamiは、あなたのメッセージを下書きなどでAIに渡しません。改造したアプリには効きません。">
-          <SwitchRow label="送ったメッセージを相手のAIに読ませる" value={!myNoAi} onChange={(on) => void setMyNoAi(!on).catch(() => {})} />
-          <LinkRow label="個別の設定" value={`${chats}件`} onPress={() => go('/settings/read-chats')} />
+          footer="オンにすると、新しいトークでは、相手が使っている公式のTegamiは、あなたのメッセージを下書きなどでAIに渡しません。今あるトークは、トークの情報で決めます。改造したアプリには効きません。">
+          <SwitchRow label="新しいトークで相手のAIに読ませない" value={myNoAi} onChange={(on) => void setMyNoAi(on).catch(() => {})} />
         </SettingsSection>
       )}
 

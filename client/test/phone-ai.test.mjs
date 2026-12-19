@@ -166,6 +166,30 @@ test('会社の選択：表に無い会社は Anthropic、モデルは会社の�
 });
 
 const draftArgs = (text = 'こんにちは') => ({ peer: F, system: 'S', messages: [{ role: 'user', content: text }] });
+const PERM = await import('../src/lib/ai-permissions.ts');
+// The whole account allows reply drafts: a chat that picked nothing follows it.
+PERM.setAiLevel({ layer: 'all' }, 'draft');
+
+test('AIに任せることの段階に従う：全体か、このトークが「何もさせない」「読むだけ」なら呼ばない', async () => {
+  const f = fakeFetch(200, okBody('はい'));
+  PERM.setAiLevel({ layer: 'all' }, 'none');
+  await assert.rejects(Q.askPhoneAi({ ...draftArgs(), fetchImpl: f }), (e) => e.reason === 'levelNone');
+  PERM.setAiLevel({ layer: 'all' }, 'read');
+  await assert.rejects(Q.askPhoneAi({ ...draftArgs(), fetchImpl: f }), (e) => e.reason === 'levelRead');
+  PERM.setAiLevel({ layer: 'all' }, 'draft');
+  PERM.setAiLevel({ layer: 'friend', id: F }, 'none');
+  await assert.rejects(Q.askPhoneAi({ ...draftArgs(), fetchImpl: f }), (e) => e.reason === 'levelNone');
+  PERM.setAiLevel({ layer: 'friend', id: F }, 'read');
+  await assert.rejects(Q.askPhoneAi({ ...draftArgs(), fetchImpl: f }), (e) => e.reason === 'levelRead');
+  assert.equal(f.calls.length, 0, 'nothing left the device');
+  // The owner's own chat with the AI is not a friend's chat.
+  PERM.setAiLevel({ layer: 'all' }, 'none');
+  assert.equal(await Q.askPhoneAi({ ...draftArgs(), peer: 'self', fetchImpl: f }), 'はい');
+  PERM.followAbove({ layer: 'friend', id: F });
+  PERM.setAiLevel({ layer: 'all' }, 'draft');
+  assert.equal(await Q.askPhoneAi({ ...draftArgs(), fetchImpl: f }), 'はい', 'a chat that picked nothing follows the account');
+  save(k('ai.phoneSent'), { day: '2000-01-01', counts: {} });
+});
 
 test('51通目を断り、日付が変わると戻る、相手ごとに数える', async () => {
   const f = fakeFetch(200, okBody('はい'));
@@ -193,6 +217,7 @@ test('止めると呼ばない、スイッチを入れ直すと戻る', async ()
   await assert.rejects(Q.askPhoneAi({ ...draftArgs(), fetchImpl: f }), (e) => e.reason === 'stopped');
   assert.equal(f.calls.length, 0);
   save(k('ai.stopped'), false);
+  PERM.setAiLevel({ layer: 'all' }, 'draft');
   assert.equal(await Q.askPhoneAi({ ...draftArgs(), fetchImpl: f }), 'はい');
 });
 

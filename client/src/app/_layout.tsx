@@ -121,7 +121,6 @@ function Shell() {
         <Stack.Screen name="settings/devices" options={{ title: 'ほかの端末で使う' }} />
         <Stack.Screen name="settings/privacy" options={{ title: 'プライバシー' }} />
         <Stack.Screen name="settings/blocked" options={{ title: 'ブロックした人' }} />
-        <Stack.Screen name="settings/read-chats" options={{ title: '個別の設定' }} />
         <Stack.Screen name="settings/talk" options={{ title: 'トーク' }} />
         <Stack.Screen name="settings/terms" options={{ title: '利用規約' }} />
         <Stack.Screen name="settings/policy" options={{ title: 'プライバシーポリシー' }} />
@@ -133,7 +132,7 @@ function Shell() {
         <Stack.Screen name="ai/mine/[id]" options={{ title: '' }} />
         <Stack.Screen name="ai/level" options={{ title: 'AIに任せること' }} />
         <Stack.Screen name="ai/mark" options={{ title: 'AIが書いたと表示する' }} />
-        <Stack.Screen name="ai/read" options={{ title: '送ったメッセージを相手のAIに読ませる' }} />
+        <Stack.Screen name="ai/chat" options={{ title: 'AI' }} />
         <Stack.Screen name="ai/custom" options={{ title: '個別の設定' }} />
         <Stack.Screen name="ai/log" options={{ title: 'AIがしたことの記録' }} />
         <Stack.Screen name="ai/phone" options={{ title: 'APIキーで追加' }} />

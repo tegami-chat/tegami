@@ -3,6 +3,7 @@
 
 import { useSyncExternalStore } from 'react';
 
+import { effectiveLevel, getAiPermissions } from '../ai-permissions';
 import { findSecret } from '../ai-screen';
 import { k, load, save } from '../storage';
 import { PhoneAiRefused, phoneAiStopped, phoneMayAsk, plainReply, recordPhoneAsk } from './guard';
@@ -66,6 +67,13 @@ export type AskArgs = {
  */
 export async function askPhoneAi({ peer, system, messages, signal, fetchImpl }: AskArgs): Promise<string> {
   if (phoneAiStopped()) throw new PhoneAiRefused('stopped');
+  // The owner's own chat with the AI is not a friend's chat. A friend's chat is read and drafted for only
+  // as far as the step of the whole account and of this chat allow (「AIに任せること」).
+  if (peer !== 'self') {
+    const step = effectiveLevel(getAiPermissions(), { layer: 'friend', id: peer });
+    if (step === 'none') throw new PhoneAiRefused('levelNone');
+    if (step === 'read') throw new PhoneAiRefused('levelRead');
+  }
   const { provider, model } = phoneChoice();
   const key = getKeyStore().get(provider);
   if (!key) throw new PhoneAiRefused('noKey');

@@ -62,19 +62,22 @@ test('"all AI" on lets a non-friend action through', () => {
   assert.equal(check({ action: 'contacts' }), null);
 });
 
-test('friend actions also need the friend picked: a friend that sets nothing stays off, whatever the layers above say', () => {
+test('a chat that sets nothing follows the account; its own off wins; sending without asking needs the chat itself', () => {
   setAiSwitch({ layer: 'all' }, 'read', true);
-  assert.equal(check({ action: 'read', friend: TEST_B }), 'friend');
-  setAiSwitch({ layer: 'friend', id: TEST_B }, 'read', true);
   assert.equal(check({ action: 'read', friend: TEST_B }), null);
   setAiSwitch({ layer: 'friend', id: TEST_B }, 'read', false);
   assert.equal(check({ action: 'read', friend: TEST_B }), 'friend');
   setAiSwitch({ layer: 'friend', id: TEST_B }, 'read', true);
+  assert.equal(check({ action: 'read', friend: TEST_B }), null);
+  setAiSwitch({ layer: 'all' }, 'send', true);
+  setAiSwitch({ layer: 'all' }, 'autosend', true);
+  assert.equal(check({ action: 'autosend', friend: TEST_B }), 'friend', 'autosend never follows the account');
+  setAiSwitch({ layer: 'all' }, 'autosend', false);
 });
 
-test('the steps: a friend with no switch shows as nothing, even when the account allows more', () => {
+test('the steps: a chat with no switch follows the account, and never goes past it', () => {
   const p = (all, friends = {}) => P.cleanAiPermissions({ all, friends });
-  assert.equal(P.effectiveLevel(p({ read: true, contacts: true, draft: true }), { layer: 'friend', id: TEST_B }), 'none');
+  assert.equal(P.effectiveLevel(p({ read: true, contacts: true, draft: true }), { layer: 'friend', id: TEST_B }), 'draft');
   assert.equal(P.setLevel(p({ read: true }), { layer: 'friend', id: TEST_B }), undefined);
   const picked = p({ read: true, contacts: true, draft: true }, { [TEST_B]: { contacts: true, read: true, draft: true, send: false } });
   assert.equal(P.effectiveLevel(picked, { layer: 'friend', id: TEST_B }), 'draft');
@@ -108,7 +111,9 @@ test('a draft needs both "read" and "draft" allowed, and never for a stranger', 
   setAiSwitch({ layer: 'all' }, 'draft', false);
   assert.equal(D.mayDraft(getAiPermissions(), ai, TEST_B, isFriend), false);
   setAiSwitch({ layer: 'all' }, 'draft', true);
-  assert.equal(D.mayDraft(getAiPermissions(), ai, TEST_B, isFriend), false); // friend layer still off
+  assert.equal(D.mayDraft(getAiPermissions(), ai, TEST_B, isFriend), true); // the chat picked nothing: follows the account
+  setAiSwitch({ layer: 'friend', id: TEST_B }, 'draft', false);
+  assert.equal(D.mayDraft(getAiPermissions(), ai, TEST_B, isFriend), false);
   setAiSwitch({ layer: 'friend', id: TEST_B }, 'draft', true);
   assert.equal(D.mayDraft(getAiPermissions(), ai, TEST_B, isFriend), true);
   setAiSwitch({ layer: 'friend', id: STRANGER }, 'draft', true);

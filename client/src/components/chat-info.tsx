@@ -17,8 +17,7 @@ import { pickedBlob } from '@/lib/picked';
 import { useCall } from '@/lib/calls';
 import { useInsets } from '@/lib/insets';
 import { canManage } from '@/lib/groups';
-import { aiMarkWanted, choiceOf, useAiMark } from '@/lib/ai-mark';
-import { chatReadChoice } from '@/lib/ai-optout';
+import { chatReadChoice, setChatReadChoice } from '@/lib/ai-optout';
 import { AI_LEVEL_SHORT, effectiveLevel, setLevel, useAiPermissions } from '@/lib/ai-permissions';
 import { useRefreshOnFocus } from '@/lib/focus-refresh';
 import { chatName, displayName as contactName, isGroup, isMyAi, isPerson, personName, shortId, useTegami } from '@/lib/tegami';
@@ -56,8 +55,8 @@ export function ChatInfo({ peer, onClose, panel = false }: { peer: string | unde
     myNoAi,
   } = useTegami();
   const aiPerm = useAiPermissions();
-  const aiMark = useAiMark();
-  const { tick } = useRefreshOnFocus();
+  const refresh = useRefreshOnFocus();
+  const { tick } = refresh;
   const { supported, startCall } = useCall();
 
   const [dialog, setDialog] = useState<null | 'block' | 'unblock' | 'delete' | 'leave' | 'myAi'>(null);
@@ -398,44 +397,41 @@ export function ChatInfo({ peer, onClose, panel = false }: { peer: string | unde
 
           {peer && (group || (contact && !contact.model)) && (
             <View style={s.card}>
-              <Text style={s.sectionHeading}>AI</Text>
-              {aiFeaturesShown && !group && (
-                <>
-                  <AiLinkRow
-                    label="AIに任せること"
+              {aiFeaturesShown ? (
+                <AiLinkRow
+                  label="AI"
+                  value={(() => {
+                    const own = group ? undefined : setLevel(aiPerm, { layer: 'friend', id: peer });
+                    const v = chatReadChoice(peer, tick);
+                    const keep = v === 'deny' || (v === 'follow' && myNoAi);
+                    const step =
+                      own === undefined
+                        ? `全体と同じ（${AI_LEVEL_SHORT[effectiveLevel(aiPerm, { layer: 'all' })]}）`
+                        : own === 'none'
+                          ? 'このトークでは使わない'
+                          : AI_LEVEL_SHORT[effectiveLevel(aiPerm, { layer: 'friend', id: peer })];
+                    return group ? (keep ? '読ませない' : '') : step;
+                  })()}
+                  onPress={() => router.push({ pathname: '/ai/chat', params: { id: peer } } as unknown as Href)}
+                  styles={s}
+                  iconColor={c.muted}
+                />
+              ) : (
+                <View style={s.aiRow}>
+                  <Text style={s.linkText}>相手のAIに読ませない</Text>
+                  <SystemSwitch
                     value={(() => {
-                      const own = setLevel(aiPerm, { layer: 'friend', id: peer });
-                      return own === undefined ? 'させない' : AI_LEVEL_SHORT[effectiveLevel(aiPerm, { layer: 'friend', id: peer })];
+                      const v = chatReadChoice(peer, tick);
+                      return v === 'deny' || (v === 'follow' && myNoAi);
                     })()}
-                    onPress={() => router.push({ pathname: '/ai/level', params: { layer: 'friend', id: peer } } as unknown as Href)}
-                    styles={s}
-                    iconColor={c.muted}
+                    onValueChange={(on) => {
+                      setChatReadChoice(peer, on ? 'deny' : myNoAi ? 'allow' : 'follow');
+                      refresh();
+                    }}
+                    aria-label="相手のAIに読ませない"
                   />
-                  <AiLinkRow
-                    label="AIが書いたと表示する"
-                    value={(() => {
-                      const word = (on: boolean) => (on ? '表示する' : '表示しない');
-                      if (choiceOf(aiMark.friends[peer]) !== 'follow') return word(aiMark.friends[peer]);
-                      const mine = contacts.filter(isMyAi);
-                      const values = [...new Set((mine.length ? mine : [{ pubkey: '' }]).map((x) => aiMarkWanted(aiMark, x.pubkey, '')))];
-                      return `この友だちAIと同じ（${values.length === 1 ? word(values[0]) : 'AIによって違う'}）`;
-                    })()}
-                    onPress={() => router.push({ pathname: '/ai/mark', params: { layer: 'friend', id: peer } } as unknown as Href)}
-                    styles={s}
-                    iconColor={c.muted}
-                  />
-                </>
+                </View>
               )}
-              <AiLinkRow
-                label="送ったメッセージを相手のAIに読ませる"
-                value={(() => {
-                  const v = chatReadChoice(peer, tick);
-                  return v === 'follow' ? `プライバシーの設定と同じ（${myNoAi ? '読ませない' : '読ませる'}）` : v === 'allow' ? '読ませる' : '読ませない';
-                })()}
-                onPress={() => router.push({ pathname: '/ai/read', params: { id: peer } } as unknown as Href)}
-                styles={s}
-                iconColor={c.muted}
-              />
             </View>
           )}
 
