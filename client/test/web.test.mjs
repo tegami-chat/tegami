@@ -237,6 +237,8 @@ const leaks = (page, needle) =>
 const calls = (page) => page.evaluate(() => window.__calls);
 const button = (page, name) => page.getByRole('button', { name, exact: true });
 /** After a page load of a passkey account: unlocks when the lock screen shows, then waits for the text. */
+/** The first heading of the account page: a desktop's settings screen keeps the list of accounts in the app's settings. */
+const ACCOUNT_PAGE = NARROW ? 'この端末のアカウント' : 'この端末の鍵';
 const gotoOpen = async (page, path, expect) => {
   await page.goto(ORIGIN + path);
   await page.waitForFunction((e) => document.body.innerText.includes('ロックを解除') || document.body.innerText.includes(e), expect, { timeout: 15000 });
@@ -259,9 +261,9 @@ const goList = async (page, name) => {
 };
 /** Desktop: shuts the settings window when it is open (the list behind it cannot be reached through it). */
 const closeSettingsWindowIfOpen = async (page) => {
-  if (!NARROW && (await page.getByRole('dialog', { name: '設定' }).count())) {
+  if (!NARROW && (await page.getByRole('region', { name: '設定' }).count())) {
     await page.getByRole('button', { name: '設定を閉じる', exact: true }).click();
-    await page.getByRole('dialog', { name: '設定' }).waitFor({ state: 'detached' });
+    await page.getByRole('region', { name: '設定' }).waitFor({ state: 'detached' });
   }
 };
 /** Waits until the open account has this name (the account button says only that it switches). */
@@ -269,45 +271,80 @@ const waitAccount = (page, name) =>
   page.waitForFunction((n) => { const i = JSON.parse(localStorage.getItem('tegami.accounts') || '{}'); return (i.list || []).some((a) => a.id === i.current && a.name === n); }, name, { timeout: 15000 });
 /** Opens the list of accounts: the account button in a phone's header; on a desktop the account page (the rail has the accounts themselves). */
 /** A button of the open screen: on a desktop the list column (the 友だちAI tab) may have a button of the same name. */
-const mainButton = (page, name) => (NARROW ? button(page, name) : page.getByRole('main').or(page.getByRole('dialog', { name: '設定' })).getByRole('button', { name, exact: true }));
+const mainButton = (page, name) => (NARROW ? button(page, name) : page.getByRole('main').or(page.getByRole('region', { name: '設定' })).getByRole('button', { name, exact: true }));
 /** Back one screen: the browser's back on a phone, the arrow at the top left of the settings window or of the details column on a desktop. */
 const back = (page) => (NARROW ? page.goBack() : button(page, '戻る').click());
 const openAccountList = (page) => (NARROW ? button(page, 'アカウントを切り替える').click() : page.goto(ORIGIN + '/accounts'));
-/** Opens the AI screen: the bottom bar's AI tab on a phone, the 友だちAI item of the settings window on a desktop. */
+/** Desktop: the account row at the top of the list column (it opens that account's settings). */
+const accountHead = (page) => page.getByRole('button', { name: /^(?!アプリ).+の設定$/ });
+/** Opens the AI screen: the bottom bar's AI tab on a phone, the 友だちAI item of the account's settings on a desktop. */
 const openAi = async (page) => {
   if (NARROW) return tabBtn(page, 'AI').click();
   await openSettingsWindow(page);
-  await page.getByRole('dialog', { name: '設定' }).getByRole('button', { name: '友だちAI', exact: true }).click();
+  await page.getByRole('region', { name: '設定' }).getByRole('button', { name: '友だちAI', exact: true }).click();
 };
-/** Desktop: opens the settings window (the gear at the bottom of the rail). */
+/** Desktop: opens the open account's settings (the account row at the top of the list column) on its first item. */
 const openSettingsWindow = async (page) => {
-  if (!(await page.getByRole('dialog', { name: '設定' }).count())) await page.getByRole('button', { name: '設定', exact: true }).first().click();
-  await page.getByRole('dialog', { name: '設定' }).waitFor();
+  const region = page.getByRole('region', { name: '設定' });
+  if (await region.count()) {
+    // The app's settings cover the account row: shut them first.
+    if ((await region.getByRole('banner').getByRole('heading').innerText()).trim() !== '設定') return;
+    await button(page, '設定を閉じる').click();
+    await region.waitFor({ state: 'detached' });
+  }
+  await accountHead(page).click();
+  await region.waitFor();
+};
+/** Desktop: opens the app's settings (the gear at the bottom of the rail) on its first item (the accounts). */
+const openAppSettings = async (page) => {
+  const gear = page.getByRole('button', { name: 'アプリの設定', exact: true });
+  if ((await page.getByRole('region', { name: '設定' }).count()) && (await gear.getAttribute('aria-current')) === 'page') return;
+  await gear.click();
+  await page.getByRole('region', { name: '設定' }).waitFor();
 };
 /** Desktop: the トーク tab of the list column goes back to the chat list (without a reload, so a locked passkey account stays open). */
 const openChats = async (page) => {
   await closeSettingsWindowIfOpen(page);
   await listBtn(page, 'トーク').click();
 };
-/** The account page with the list of accounts: the settings list's アカウント row (on a desktop inside the window's account item). */
+/** The page with the list of accounts: the settings tab's アカウント row on a phone, the app settings' アカウント item on a desktop. */
 const openAccountPage = async (page) => {
   if (NARROW) return page.getByRole('button', { name: 'アカウント', exact: true }).last().click();
-  await openSettingsWindow(page);
-  const w = page.getByRole('dialog', { name: '設定' });
-  await w.getByRole('button', { name: 'アカウント', exact: true }).first().click();
-  await w.getByRole('button', { name: 'アカウント', exact: true }).last().click();
+  await openAppSettings(page);
+  await page.getByRole('region', { name: '設定' }).getByRole('button', { name: 'アカウント', exact: true }).first().click();
 };
-/** Opens one item of the settings window (a desktop); a phone's one list has them all, so it opens the settings tab. */
+/** Opens the account's devices, key and call relay page: the settings tab on a phone, the ほかの端末と鍵 item on a desktop. */
+const openKeys = (page) => (NARROW ? openSettings(page) : openSettings(page, 'ほかの端末と鍵'));
+/** Opens the log out confirmation of the open account: the account page's button on a phone, the account's row in the app settings on a desktop (or the one named). */
+const startLogout = async (page, name) => {
+  if (NARROW) {
+    await gotoOpen(page, '/settings/account', ACCOUNT_PAGE);
+    return button(page, 'ログアウト').click();
+  }
+  await openAccountPage(page);
+  await page.getByRole('region', { name: '設定' }).getByRole('button', { name: name ? `ログアウト（${name}）` : /^ログアウト（/ }).first().click();
+};
+/** Up to the top list of the settings: back on a phone; on a desktop the items are always there, so nothing to do. */
+const toSettingsList = (page) => (NARROW ? button(page, '戻る').click() : Promise.resolve());
+/** Opens one item of the settings (a desktop); a phone's one list has them all, so it opens the settings tab. The app's items are on the rail's gear, the account's on the account row. */
+const APP_ITEMS = ['アカウント', 'このパソコンの友だちAI', '画面の色', '利用規約とポリシー'];
 const openItem = async (page, name) => {
   if (NARROW) return openSettings(page);
-  await openSettingsWindow(page);
-  await page.getByRole('dialog', { name: '設定' }).getByRole('button', { name, exact: true }).first().click();
+  if (APP_ITEMS.includes(name)) await openAppSettings(page);
+  else await openSettingsWindow(page);
+  await page.getByRole('region', { name: '設定' }).getByRole('button', { name, exact: true }).first().click();
 };
-/** Opens the account's settings: the bottom bar's tab on a phone, the gear of the rail (the settings window) on a desktop. */
+/** Opens the account's settings: the bottom bar's tab on a phone; on a desktop the account row (an item of it when named), and the accounts list for 「アカウント」. */
 const openSettings = async (page, part) => {
-  await (NARROW ? tabBtn(page, '設定').click() : openSettingsWindow(page));
-  // A row of the top list (the rail on a wide screen has buttons of its own: the page's is last).
-  if (part) await page.getByRole('button', { name: part, exact: true }).last().click();
+  if (NARROW) {
+    await tabBtn(page, '設定').click();
+    if (part) await page.getByRole('button', { name: part, exact: true }).last().click();
+    return;
+  }
+  if (part === 'アカウント') return openAccountPage(page);
+  await openSettingsWindow(page);
+  const item = { プライバシー: 'プライバシーとブロック' }[part] ?? part;
+  if (item) await page.getByRole('region', { name: '設定' }).getByRole('button', { name: item, exact: true }).first().click();
 };
 /** Where the person's details are: a screen of their own on a phone, a column beside the chat on a desktop. */
 const infoArea = (page) => (NARROW ? page : page.getByRole('complementary'));
@@ -709,18 +746,16 @@ async function main() {
         // The desktop app's window (marked by its preload) shows the same build with the AI screens.
         const d = await newUser(browser, { prf: false, origin: NOAI_ORIGIN, desktop: true });
         // As desktop/preload.js: the window can open the friend AIs screen (the account rail shows its button then).
-        await d.context.addInitScript(() => { window.tegamiDesktop = { desktop: true, openAi: (w) => { window.__openAi = w; } }; });
+        await d.context.addInitScript(() => { window.tegamiDesktop = { desktop: true, openAi: (w) => { window.__openAi = w; }, placeAi: (r) => { window.__placed = r; } }; });
         await d.page.reload();
         await (NARROW ? d.page : d.page.getByRole('main')).getByRole('button', { name: 'アカウントを作成', exact: true }).click();
         await button(d.page, 'パスキーを使わずに始める').click();
         await waitOpen(d.page);
-        // A wide window keeps the way in in the settings window's 友だちAI item (このパソコンの友だちAI), a narrow one in the AI tab.
+        // A wide window keeps the way in in the app settings' このパソコンの友だちAI item, a narrow one in the AI tab.
         if (NARROW) await tabBtn(d.page, 'AI').waitFor({ timeout: 10000 });
         else {
-          await openAi(d.page);
-          await button(d.page, 'このパソコンの友だちAI').waitFor({ timeout: 10000 }).catch(async (e) => {
-            throw new Error(`${e.message.split('\n')[0]} (page: ${(await text(d.page)).replace(/\s+/g, ' ').slice(0, 900)} | html: ${await d.page.evaluate(() => JSON.stringify(!!window.tegamiDesktop) + typeof window.tegamiDesktop?.openAi + [...document.querySelectorAll('[data-testid=desktop-ai-row]')].length)})`);
-          });
+          await openAppSettings(d.page);
+          await d.page.getByRole('region', { name: '設定' }).getByRole('button', { name: 'このパソコンの友だちAI', exact: true }).waitFor({ timeout: 10000 });
         }
         await d.page.goto(NOAI_ORIGIN + '/ai');
         await waitText(d.page, '友だちAI');
@@ -825,7 +860,7 @@ async function main() {
       await waitOpen(u.page);
       const vault = JSON.parse((await storage(u.page))['tegami.vault']);
       assert(vault.credentialId, 'setup: the vault keeps no credential id');
-      await gotoOpen(u.page, '/settings/account', 'この端末のアカウント');
+      await gotoOpen(u.page, '/settings/account', ACCOUNT_PAGE);
       await button(u.page, 'アカウントを削除').click();
       await u.page.getByTestId('dialog').getByRole('button', { name: '削除', exact: true }).click();
       await button(u.page, 'アカウントを作成').waitFor({ timeout: 15000 });
@@ -855,9 +890,11 @@ async function main() {
       };
       const known = await make('08987058-cadc-4b81-b6e1-30de50dcbe96');
       assert((await storage(known.page))['tegami.vault'].includes('08987058-cadc-4b81-b6e1-30de50dcbe96'), 'the vault did not keep the AAGUID');
-      await openSettings(known.page);
-      await waitText(known.page, 'Windows Hello');
-      await gotoOpen(known.page, '/settings/account', 'この端末のアカウント');
+      if (NARROW) {
+        await openSettings(known.page);
+        await waitText(known.page, 'Windows Hello');
+      }
+      await gotoOpen(known.page, '/settings/account', ACCOUNT_PAGE);
       await waitText(known.page, 'パスキーの保存先');
       assert((await text(known.page)).includes('Windows Hello'), 'the account page does not name the store');
       await shot(known.page, 'passkey-store', '設定のアカウント。パスキーの保存先の名前が出る');
@@ -875,9 +912,11 @@ async function main() {
       await known.context.close();
       const zero = await make('00000000-0000-0000-0000-000000000000');
       assert((await storage(zero.page))['tegami.vault'].includes('"aaguid":"unknown"'), 'zeros were not kept as unknown');
-      await openSettings(zero.page);
-      await waitText(zero.page, 'パスキー');
-      await gotoOpen(zero.page, '/settings/account', 'この端末のアカウント');
+      if (NARROW) {
+        await openSettings(zero.page);
+        await waitText(zero.page, 'パスキー');
+      }
+      await gotoOpen(zero.page, '/settings/account', ACCOUNT_PAGE);
       assert(!(await text(zero.page)).includes('パスキーの保存先'), 'a store is shown for an unknown one');
       await zero.page.goto(ORIGIN + '/');
       await button(zero.page, 'ロックを解除').waitFor();
@@ -1326,8 +1365,10 @@ async function main() {
       const u = await newUser(browser);
       await button(u.page, 'アカウントを作成').click();
       await waitOpen(u.page);
-      await openSettings(u.page);
-      await waitText(u.page, 'パスキー');
+      if (NARROW) {
+        await openSettings(u.page);
+        await waitText(u.page, 'パスキー');
+      }
       await u.page.goto(ORIGIN + '/settings/account');
       await button(u.page, 'ロックを解除').click();
       await waitText(u.page, 'パスキーで守っています');
@@ -1381,11 +1422,10 @@ async function main() {
         await u.page.getByRole('button', { name: 'プライバシー', exact: true }).last().waitFor();
         await button(u.page, '戻る').click();
       } else {
-        // The settings window: the arrow goes back to the account item's list, and the close mark leaves it.
-        await button(u.page, '戻る').click();
-        await u.page.getByRole('button', { name: 'プライバシー', exact: true }).last().waitFor();
+        // The settings screen: the talk page is the item's own page (no arrow), and the close mark leaves it.
+        await u.page.getByRole('button', { name: 'プライバシーとブロック', exact: true }).last().waitFor();
         await button(u.page, '設定を閉じる').click();
-        await u.page.getByRole('dialog', { name: '設定' }).waitFor({ state: 'detached' });
+        await u.page.getByRole('region', { name: '設定' }).waitFor({ state: 'detached' });
       }
       await waitOpen(u.page);
       await u.context.close();
@@ -2068,7 +2108,7 @@ async function main() {
       const urls = (cfg) => cfg.iceServers.flatMap((s) => [s.urls].flat());
       const openCallNetwork = async (page) => {
         await page.goto(ORIGIN + '/');
-        await openSettings(page);
+        await openKeys(page);
         await button(page, '通話の中継').click();
         await waitText(page, '通話を常に中継する');
       };
@@ -2078,7 +2118,7 @@ async function main() {
       await befriend(b, a);
       await befriend(a, b);
       await a.page.goto(ORIGIN + '/');
-      await openSettings(a.page);
+      await openKeys(a.page);
       await waitText(a.page, 'Tegamiのサーバー');
       await button(a.page, '通話の中継').click();
       await waitText(a.page, '直接つながる通話では、相手にIPアドレス（ネット上の住所）が見えます。');
@@ -2147,7 +2187,7 @@ async function main() {
       // The setting is written encrypted in the background: wait for it before leaving the page.
       await a.page.evaluate(() => __tegamiStore.flush());
       await a.page.goto(ORIGIN + '/');
-      await openSettings(a.page);
+      await openKeys(a.page);
       await waitText(a.page, 'Tegamiのサーバー');
       for (const u of [a, b]) await u.context.close();
     });
@@ -2278,16 +2318,16 @@ async function main() {
         return route.abort();
       });
       // The warning shows on the top list; the name is one page below it (no reload in between).
-      await button(a.page, '戻る').click();
+      await toSettingsList(a.page);
       await a.page.getByRole('button', { name: 'プロフィール', exact: true }).last().click();
       const nameBox = a.page.getByPlaceholder('名前', { exact: true });
       const setName = async (n) => {
         await nameBox.fill(n);
-        await button(a.page, '戻る').click();
-        await a.page.getByRole('button', { name: 'プライバシー', exact: true }).last().waitFor();
+        await toSettingsList(a.page);
+        await a.page.getByRole('button', { name: NARROW ? 'プライバシー' : 'プライバシーとブロック', exact: true }).last().waitFor();
       };
       const toName = () => a.page.getByRole('button', { name: 'プロフィール', exact: true }).last().click();
-      await button(a.page, '戻る').click();
+      await toSettingsList(a.page);
       for (const n of ['え1', 'え2']) {
         const before = attempts;
         await toName();
@@ -2423,8 +2463,7 @@ async function main() {
       const passkeys = async () => (await u.cdp.send('WebAuthn.getCredentials', { authenticatorId: u.authenticatorId })).credentials.length;
       assert((await passkeys()) === 1, 'setup: one passkey');
 
-      await gotoOpen(u.page, '/settings/account', 'この端末のアカウント');
-      await button(u.page, 'ログアウト').click();
+      await startLogout(u.page);
       await waitText(u.page, 'この端末から、このアカウントとトーク履歴が消えます。復旧コードかパスキーが無いと、このアカウントに戻れません。');
       assert((await text(u.page)).includes('ログアウトしますか？'), 'the title');
       assert((await u.page.getByTestId('dialog').getByRole('button', { name: '復旧コードを表示', exact: true }).count()) === 1, 'no way to show the code');
@@ -2474,14 +2513,13 @@ async function main() {
       await waitOpen(u.page);
       for (let i = 0; i < 100 && !(await (await fetch(`http://localhost:${RELAY_PORT}/_backups`)).json()).length; i++) await new Promise((r) => setTimeout(r, 100));
       await fetch(`http://localhost:${RELAY_PORT}/_wraps`, { method: 'DELETE' });
-      await gotoOpen(u.page, '/settings/account', 'この端末のアカウント');
-      await button(u.page, 'ログアウト').click();
+      await startLogout(u.page);
       await waitText(u.page, 'この端末から、このアカウントとトーク履歴が消えます。復旧コードかパスキーが無いと、このアカウントに戻れません。');
       assert(!(await text(u.page)).includes('このパスキーでは、またログインできません'), 'the old passkey warning');
       // Cancel: nothing changes.
       await u.page.getByTestId('dialog').getByRole('button', { name: 'キャンセル', exact: true }).click();
       assert((await sealedNames(u.page)).length > 0, 'cancel logged out');
-      await button(u.page, 'ログアウト').click();
+      await startLogout(u.page);
       await waitText(u.page, 'この端末から、このアカウントとトーク履歴が消えます。復旧コードかパスキーが無いと、このアカウントに戻れません。');
       await button(u.page, '復旧コードを表示').click();
       await waitText(u.page, 'パスワード管理アプリか紙に保管してください');
@@ -3270,7 +3308,7 @@ async function main() {
       assert((await u.page.evaluate(() => window.__unsubscribed)) === 0, 'the shared subscription was stopped while the first account uses it');
       // The first account (no name: shown by its short id) still has notifications on.
       await openAccountPage(u.page);
-      await (NARROW ? u.page : u.page.getByRole('dialog', { name: '設定' })).getByRole('button', { name: /^npub1[^（]*$/ }).click();
+      await (NARROW ? u.page : u.page.getByRole('region', { name: '設定' })).getByRole('button', { name: /^npub1[^（]*$/ }).click();
       await waitOpen(u.page);
       await openItem(u.page, '通知');
       assert(await sw().isChecked(), 'the first account lost its notifications');
@@ -3315,9 +3353,11 @@ async function main() {
         await u.page.goto(ORIGIN + '/settings/profile');
         await u.page.getByPlaceholder('名前', { exact: true }).fill(name);
         await u.page.waitForTimeout(300);
-        // Up to the settings list, then the account page with the list of accounts.
-        await button(u.page, '戻る').click();
-        await u.page.getByRole('button', { name: 'アカウント', exact: true }).last().click();
+        // Up to the settings list, then the page with the list of accounts (on a desktop the app settings').
+        if (NARROW) {
+          await button(u.page, '戻る').click();
+          await u.page.getByRole('button', { name: 'アカウント', exact: true }).last().click();
+        } else await openAccountPage(u.page);
         await waitText(u.page, '使用中');
       };
       await begin('えー');
@@ -4714,8 +4754,10 @@ async function main() {
       await shot(a.page, 'settings-blocklist', '設定の「ブロックした人」の画面');
 
       // Moving the account to another device brings the block list along.
-      await button(a.page, '戻る').click();
-      await button(a.page, '戻る').click();
+      if (NARROW) {
+        await button(a.page, '戻る').click();
+        await button(a.page, '戻る').click();
+      } else await openSettings(a.page, 'ほかの端末と鍵');
       await a.page.getByRole('button', { name: 'ほかの端末で使う', exact: true }).last().click();
       await a.page.getByText('ほかの端末でも使う').click();
       await waitText(a.page, 'まで有効です');
@@ -4740,8 +4782,8 @@ async function main() {
       await a2.context.close();
       await a.page.getByText('閉じる').click().catch(() => {});
 
-      await button(a.page, '戻る').click();
-      await a.page.getByRole('button', { name: 'プライバシー', exact: true }).last().click();
+      if (NARROW) await button(a.page, '戻る').click();
+      await a.page.getByRole('button', { name: 'プライバシー' + (NARROW ? '' : 'とブロック'), exact: true }).last().click();
       await a.page.getByRole('button', { name: 'ブロックした人', exact: true }).click();
       await button(a.page, 'ブロック解除').click();
       await waitText(a.page, 'ブロックしている人はいません');
@@ -5100,7 +5142,7 @@ async function main() {
 
       // Tapping my own row opens settings.
       await a.page.getByText('あゆみ', { exact: true }).first().click();
-      await waitText(a.page, '名前とアイコン');
+      await waitText(a.page, NARROW ? '名前とアイコン' : 'アイコンを変更');
       if (NARROW) await a.page.goBack();
       else await closeSettingsWindowIfOpen(a.page);
       await waitText(a.page, '友だち（2）');
@@ -5800,7 +5842,7 @@ async function main() {
       // The list stays beside the open chat, with the open chat marked.
       await a.page.goto(ORIGIN + '/');
       await waitOpen(a.page);
-      for (const name of ['あゆみ', 'アカウントを追加', '設定']) assert(await button(a.page, name).first().isVisible(), `no ${name} on the rail`);
+      for (const name of ['あゆみ', 'アカウントを追加', 'アプリの設定']) assert(await button(a.page, name).first().isVisible(), `no ${name} on the rail`);
       assert((await button(a.page, 'このパソコンの友だちAI').count()) === 0, 'the friend AI button is still on the rail');
       for (const name of ['トーク', 'AI']) assert((await button(a.page, name).count()) === 0, `a ${name} button is still on the rail`);
       assert((await button(a.page, '友だち').count()) === 0, 'the rail has a 友だち button');
@@ -5867,39 +5909,75 @@ async function main() {
       for (const u of [a, b, c]) await u.context.close();
     });
 
-    if (!NARROW) await test('Settings window: the gear opens one window over the list and the chat, a screen inside has an arrow back, the close mark and Esc shut it, an address opens it on its page', async () => {
+    if (!NARROW) await test('Settings screen: the gear opens the app settings and the account row opens the account settings, each covers everything right of the rail with its own bar on top, a screen inside has an arrow back, the close mark and Esc shut it, an address opens it on its page', async () => {
       const a = await person(browser, 'あゆみ');
       const b = await person(browser, 'ばんり');
       await befriend(b, a);
       await befriend(a, b);
       const p = a.page;
+      const railShot = async (name) => {
+        if (!process.env.RAIL_SHOTS) return;
+        mkdirSync(process.env.RAIL_SHOTS, { recursive: true });
+        await p.waitForTimeout(400);
+        await p.screenshot({ path: join(process.env.RAIL_SHOTS, name) });
+      };
       await p.goto(ORIGIN + '/');
       await waitOpen(p);
       await p.getByText('ばんり', { exact: true }).first().click();
       await p.getByPlaceholder('メッセージ').waitFor();
+      await railShot('20-設定を開く前.png');
       const chatUrl = p.url();
-      const win = p.getByRole('dialog', { name: '設定' });
-      await button(p, '設定').click();
+      const win = p.getByRole('region', { name: '設定' });
+      const bar = win.getByRole('banner');
+      // The account's settings: from the account row at the top of the list column. The bar says whose they are.
+      await accountHead(p).click();
       await win.waitFor();
-      assert(p.url() === chatUrl, 'opening the window changed the address');
-      // Everything of the old two lists is in the items; the account item is the first.
-      await win.getByRole('button', { name: 'プライバシー', exact: true }).click();
-      await win.getByText('ブロックした人').waitFor();
+      await bar.getByRole('heading', { name: 'あゆみの設定', exact: true }).waitFor();
+      assert(p.url() === chatUrl, 'opening the settings changed the address');
+      for (const item of ['プロフィール', '通知', 'プライバシーとブロック', 'トーク', 'ほかの端末と鍵', '意見を送る']) await win.getByRole('button', { name: item, exact: true }).waitFor();
+      // The app's items are not here, and the account's deep screens (the key, the devices) are not in the app's settings.
+      for (const gone of ['画面の色', '利用規約とポリシー', 'アカウント']) assert((await win.getByRole('button', { name: gone, exact: true }).count()) === 0, `${gone} is in the account's settings`);
+      // Everything right of the rail is the settings: the list and the chat are not on screen.
+      assert(await p.evaluate(() => ['[data-testid="list-switch"]', '[placeholder="メッセージ"]'].every((q) => { const r = document.querySelector(q)?.getBoundingClientRect(); return !!r && !!document.elementFromPoint(r.x + 4, r.y + 4)?.closest('[aria-label="設定"]'); })), 'the list or the chat shows beside the settings');
+      const box = await win.boundingBox();
+      assert(box.x === 72 && box.x + box.width === (await p.evaluate(() => innerWidth)), `the settings do not fill the right of the rail: ${JSON.stringify(box)}`);
+      // A screen inside opens on the right (the items stay), and the arrow goes back.
+      await railShot('21-アカウントの設定.png');
+      await win.getByRole('button', { name: 'プライバシーとブロック', exact: true }).click();
+      await win.getByRole('button', { name: 'ブロックした人', exact: true }).click();
+      await railShot('22-アカウントの設定の深い画面.png');
+      await bar.getByRole('heading', { name: 'あゆみの設定', exact: true }).waitFor();
       await win.getByRole('button', { name: '戻る', exact: true }).click();
-      await win.getByRole('button', { name: 'プライバシー', exact: true }).waitFor();
+      await win.getByRole('button', { name: 'ブロックした人', exact: true }).waitFor();
+      await win.getByRole('button', { name: 'ほかの端末と鍵', exact: true }).click();
+      await win.getByRole('button', { name: 'ほかの端末で使う', exact: true }).waitFor();
+      await win.getByRole('button', { name: 'ログイン中の端末と復旧', exact: true }).click();
+      await waitText(p, '復旧');
+      await railShot('23-ほかの端末と鍵の深い画面.png');
+      assert((await win.getByRole('button', { name: 'ログアウト', exact: true }).count()) === 0, 'the account screen offers a logout (it is the app settings')
       await button(p, '設定を閉じる').click();
       await win.waitFor({ state: 'detached' });
       assert(p.url() === chatUrl && (await p.getByPlaceholder('メッセージ').isVisible()), 'the chat did not stay as it was');
-      await button(p, '設定').click();
+      // The app's settings: from the gear. The bar says 設定, the items are the app's, and the account list is the first.
+      await button(p, 'アプリの設定').click();
       await win.waitFor();
+      await bar.getByRole('heading', { name: '設定', exact: true }).waitFor();
+      for (const item of ['アカウント', '画面の色', '利用規約とポリシー']) await win.getByRole('button', { name: item, exact: true }).waitFor();
+      for (const gone of ['プロフィール', '通知', 'ほかの端末と鍵']) assert((await win.getByRole('button', { name: gone, exact: true }).count()) === 0, `${gone} is in the app's settings`);
+      await win.getByRole('button', { name: 'ログアウト（あゆみ）', exact: true }).waitFor();
+      await win.getByRole('button', { name: 'アカウントを追加', exact: true }).waitFor();
+      await railShot('24-アプリの設定.png');
       await p.keyboard.press('Escape');
       await win.waitFor({ state: 'detached' });
       assert(p.url() === chatUrl, 'Esc changed the address');
-      // An address opens the window on that page and leaves the chat list.
+      // An address opens the account's settings on that page and leaves the chat list.
       await p.goto(ORIGIN + '/settings/talk');
       await win.getByText('未読数を表示').waitFor();
+      await bar.getByRole('heading', { name: 'あゆみの設定', exact: true }).waitFor();
       await p.waitForFunction(() => location.pathname === '/');
-      assert((await win.getByRole('button', { name: '戻る', exact: true }).count()) === 1, 'the page has no arrow back inside the window');
+      // A click on an account of the rail leaves the settings.
+      await button(p, 'あゆみ').click();
+      await win.waitFor({ state: 'detached' });
       for (const u of [a, b]) await u.context.close();
     });
 
@@ -5998,7 +6076,7 @@ async function main() {
       // The rail is the way back: no キャンセル beside it, and no information sections below.
       assert((await button(p, 'キャンセル').count()) === 0, 'キャンセル shows beside the rail');
       assert(!(await text(p)).includes('いつもの機能はぜんぶあります'), 'the first screen shows the information sections');
-      for (const name of ['テストA', 'テストB', '設定']) assert(await button(p, name).first().isVisible(), `no ${name} on the rail while adding`);
+      for (const name of ['テストA', 'テストB', 'アプリの設定']) assert(await button(p, name).first().isVisible(), `no ${name} on the rail while adding`);
       assert((await p.locator('[aria-current="true"]').count()) === 0, 'an account is marked while another is being added');
       assert((await button(p, 'テストB').getAttribute('title')) === 'テストB', 'the rail button has no tooltip');
       await railShot(p, '06-アカウントを追加.png');
@@ -6011,25 +6089,28 @@ async function main() {
       assert((await JSON.parse(await p.evaluate(() => localStorage.getItem('tegami.accounts'))).list.length) === 2, 'adding left an empty account in the list');
       await button(p, 'テストA').click();
       await waitAccount(p, 'テストA');
-      // The open account's own button does nothing (the settings are on the gear): no window opens.
+      // The open account's own button does nothing (the settings are on the account row and the gear): none opens.
       await button(p, 'テストA').click();
       await p.waitForTimeout(300);
-      assert((await p.getByRole('dialog', { name: '設定' }).count()) === 0, 'the open account button opened the settings');
-      // The settings: one window with the items down its left; the list and the chat stay behind it.
-      await button(p, '設定').click();
-      const win = p.getByRole('dialog', { name: '設定' });
+      assert((await p.getByRole('region', { name: '設定' }).count()) === 0, 'the open account button opened the settings');
+      // The app's settings (the gear): the items down the left, the accounts first.
+      await button(p, 'アプリの設定').click();
+      const win = p.getByRole('region', { name: '設定' });
       await win.waitFor();
-      for (const item of ['アカウント', '通知', '友だちAI', '画面の色', '利用規約とポリシー']) await win.getByRole('button', { name: item, exact: true }).first().waitFor();
-      assert(await listBtn(p, 'トーク').isVisible(), 'the list column went away behind the settings window');
+      for (const item of ['アカウント', '画面の色', '利用規約とポリシー']) await win.getByRole('button', { name: item, exact: true }).first().waitFor();
       await win.getByRole('button', { name: '画面の色', exact: true }).click();
       await button(win, 'ダーク').waitFor();
       assert((await win.getByText('プロフィール').locator('visible=true').count()) === 0, 'account settings in the screen colors');
       await railShot(p, '07-画面の色.png');
       await win.getByRole('button', { name: 'アカウント', exact: true }).first().click();
-      await win.getByRole('button', { name: 'プロフィール', exact: true }).waitFor();
+      await button(win, 'ログアウト（テストA）').waitFor();
       assert((await button(win, 'ダーク').count()) === 0, 'the screen colors are still in the account item');
-      await railShot(p, '08-アカウントの設定.png');
-      // The friend AIs: their settings are an item of the window; adding one is on the add-a-friend screen, not here.
+      await railShot(p, '08-アプリの設定のアカウント.png');
+      // The account's settings (the account row, which the app settings cover: shut them first): its items, and the friend AIs of the account; adding one is on the add-a-friend screen, not here.
+      await openSettingsWindow(p);
+      await win.getByRole('button', { name: 'プロフィール', exact: true }).waitFor();
+      assert((await button(win, 'ダーク').count()) === 0 && (await win.getByRole('button', { name: '画面の色', exact: true }).count()) === 0, 'the app items are in the account settings');
+      await railShot(p, '08b-アカウントの設定.png');
       await win.getByRole('button', { name: '友だちAI', exact: true }).click();
       await waitText(p, 'すべての友だちAIの設定');
       assert((await text(p)).includes('友だちAIを追加') === false, 'the add row is still in the settings');
@@ -6097,17 +6178,18 @@ async function main() {
       await waitAccount(p, 'テストB');
       await p.goto(ORIGIN + '/');
       await button(p, 'ロックを解除').waitFor();
-      for (const n of ['テストA', 'テストB', '設定', 'アカウントを追加']) assert(await button(p, n).first().isVisible(), `no ${n} on the rail of the lock screen`);
+      for (const n of ['テストA', 'テストB', 'アプリの設定', 'アカウントを追加']) assert(await button(p, n).first().isVisible(), `no ${n} on the rail of the lock screen`);
       assert((await button(p, 'アカウントを切り替える').count()) === 0, 'アカウントを切り替える shows on the lock screen beside the rail');
       assert((await button(p, 'テストB').getAttribute('aria-current')) === 'true', 'the open account is not marked on the lock screen');
       assert(!(await text(p)).includes('いつもの機能はぜんぶあります'), 'the lock screen shows the information sections');
       await railShot(p, '09-ロックの画面.png');
-      await button(p, '設定').click();
-      const win = p.getByRole('dialog', { name: '設定' });
+      await button(p, 'アプリの設定').click();
+      const win = p.getByRole('region', { name: '設定' });
       await win.getByRole('button', { name: '画面の色', exact: true }).waitFor();
-      assert((await button(p, '設定').getAttribute('aria-current')) === 'page', 'the gear is not marked');
-      // No account item while the account is locked; the terms and the policy open inside the window.
-      for (const gone of ['アカウント', '通知']) assert((await win.getByRole('button', { name: gone, exact: true }).count()) === 0, `${gone} shows while locked`);
+      assert((await button(p, 'アプリの設定').getAttribute('aria-current')) === 'page', 'the gear is not marked');
+      // The accounts are the app's own item (a locked one asks to log in); the account's items are not shown while it is locked; the terms and the policy open inside the window.
+      await win.getByRole('button', { name: 'アカウント', exact: true }).first().waitFor();
+      for (const gone of ['プロフィール', '通知']) assert((await win.getByRole('button', { name: gone, exact: true }).count()) === 0, `${gone} shows while locked`);
       await win.getByRole('button', { name: '利用規約とポリシー', exact: true }).click();
       await win.getByRole('button', { name: '利用規約', exact: true }).click();
       await win.getByRole('button', { name: '戻る', exact: true }).waitFor();
@@ -6186,6 +6268,7 @@ async function main() {
           lockedByAccount: (cb) => { cb({ main: true }); return () => {}; },
           aiWarning: (cb) => { cb(true); return () => {}; },
           openAi: (w) => { window.__openAi = w; },
+          placeAi: (r) => { window.__placed = r; (window.__placedLog = window.__placedLog || []).push(r); },
           reportLocked: () => {},
         };
       });
@@ -6196,11 +6279,22 @@ async function main() {
       await railShot(p, '11-ロック中の印.png');
       await p.getByLabel('問題があります').first().waitFor();
       assert((await button(p, 'このパソコンの友だちAI').count()) === 0, 'the friend AI button is still on the rail');
-      await openAi(p);
+      // The app settings' item holds the desktop app's friend AI screen in its right side: the page tells where (below the bar, right of the items), and takes it away when the item is left.
+      await openItem(p, 'このパソコンの友だちAI');
+      const win = p.getByRole('region', { name: '設定' });
+      await p.waitForFunction(() => !!window.__placed);
+      const slot = await p.evaluate(() => window.__placed);
+      const box = await win.boundingBox();
+      assert(slot.x >= box.x + 240 && slot.y >= box.y + 56 && slot.x + slot.width <= box.x + box.width + 1 && slot.y + slot.height <= box.y + box.height + 1 && slot.width > 300 && slot.height > 300, `the place of the AI screen is wrong: ${JSON.stringify(slot)} in ${JSON.stringify(box)}`);
       await railShot(p, '12-このパソコンの友だちAIの行.png');
-      await p.getByRole('button', { name: /^このパソコンの友だちAI/ }).click();
-      assert((await p.evaluate(() => window.__openAi)) === 'home', 'the row did not open the friend AIs screen');
-      await p.getByRole('dialog', { name: '設定' }).waitFor({ state: 'detached' });
+      assert((await p.evaluate(() => window.__openAi)) === undefined, 'the item went to the full-screen friend AI screen');
+      assert(await win.isVisible() && (await win.getByRole('button', { name: '画面の色', exact: true }).isVisible()), 'the settings went away for the friend AI screen');
+      // The window follows a new size.
+      await p.setViewportSize({ width: 1100, height: 700 });
+      await p.waitForFunction((w) => window.__placed.width !== w, slot.width);
+      // Another item takes the screen away.
+      await win.getByRole('button', { name: '画面の色', exact: true }).click();
+      await p.waitForFunction(() => window.__placed === null);
       await u.context.close();
     });
 
@@ -6214,7 +6308,8 @@ async function main() {
       // With one account, the list offers no removing (settings has "ログアウト").
       await openSettings(u.page, 'アカウント');
       await waitText(u.page, '使用中');
-      assert((await u.page.getByRole('button', { name: /^ログアウト（/ }).count()) === 0, 'removing offered in the list with one account');
+      // A phone's list offers removing only with more than one account (the account page has the logout); the desktop's app settings have it for every account.
+      assert((await u.page.getByRole('button', { name: /^ログアウト（/ }).count()) === (NARROW ? 0 : 1), 'removing offered in the list with one account');
       await button(u.page, 'アカウントを追加').last().click();
       await button(u.page, 'アカウントを作成').click();
       await button(u.page, 'パスキーを使わずに始める').click();
@@ -6222,7 +6317,8 @@ async function main() {
       await u.page.goto(ORIGIN + '/add');
       await waitText(u.page, 'マイQRコード');
       await u.page.getByPlaceholder('自分の名前').fill('に');
-      await u.page.goto(ORIGIN + '/settings/account');
+      if (NARROW) await u.page.goto(ORIGIN + '/settings/account');
+      else await openAccountPage(u.page);
       await waitText(u.page, '使用中');
       await shot(u.page, 'account-list-remove', '設定のアカウントの一覧（2つある時は、それぞれに「ログアウト」）');
       const before = await storage(u.page);
@@ -6246,7 +6342,7 @@ async function main() {
       assert(!(await text(u.page)).includes('いち'), 'the removed account is still listed');
       // The one left is removed from settings: the first screen, with nothing kept.
       // This one has no passkey to log back in with: the code is shown first, and 保管しました logs out.
-      await button(u.page, 'ログアウト').click();
+      await startLogout(u.page);
       await waitText(u.page, 'この端末から、このアカウントとトーク履歴が消えます。復旧コードかパスキーが無いと、このアカウントに戻れません。');
       await shot(u.page, 'remove-here-dialog', '設定の「ログアウト」を押した時の確認。どの端末でも同じ');
       await button(u.page, '復旧コードを表示').click();
@@ -6369,11 +6465,16 @@ async function main() {
       const backups = async () => (await (await fetch(`http://localhost:${RELAY_PORT}/_backups`)).json()).length;
       const backupsBefore = await backups();
       assert(backupsBefore >= 1, 'setup: no backup');
-      await button(a.page, '戻る').click();
+      await toSettingsList(a.page);
       await a.page.getByRole('button', { name: 'プロフィール', exact: true }).last().click();
       await a.page.getByPlaceholder('名前', { exact: true }).fill('けすひと');
-      await button(a.page, '戻る').click();
-      await a.page.getByRole('button', { name: 'アカウント', exact: true }).last().click();
+      if (NARROW) {
+        await button(a.page, '戻る').click();
+        await a.page.getByRole('button', { name: 'アカウント', exact: true }).last().click();
+      } else {
+        await a.page.getByRole('button', { name: 'ほかの端末と鍵', exact: true }).click();
+        await a.page.getByRole('button', { name: 'ログイン中の端末と復旧', exact: true }).click();
+      }
       await button(a.page, 'アカウントを削除').click();
       await waitText(a.page, 'けすひとのアカウントを削除しますか？');
       await shot(a.page, 'delete-account-dialog', '設定の「アカウントを削除」を押した時の確認（元に戻せない）');

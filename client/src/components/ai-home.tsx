@@ -8,9 +8,8 @@ import { AI_LEVEL_SHORT, effectiveLevel, useAiPermissions } from '@/lib/ai-permi
 import { useAiAlive } from '@/lib/ai-alive';
 import { useRefreshOnFocus } from '@/lib/focus-refresh';
 import { PHONE_AI_TAG, usePhoneAiName, usePhoneKeySaved } from '@/lib/phone-ai/ask';
-import { desktopBridge, useDesktopAiWarning } from '@/lib/desktop-bridge';
+import { desktopBridge } from '@/lib/desktop-bridge';
 import { useGo, useInPageStack } from '@/lib/page-nav';
-import { closeSettingsWindow } from '@/lib/settings-window';
 import { displayName, isMyAi, useTegami } from '@/lib/tegami';
 
 /** One of my AIs: its name, and whether it is running now. */
@@ -28,25 +27,6 @@ const AiRow = cardRow(function AiRow({ pubkey, name }: { pubkey: string; name: s
   );
 });
 
-/** The way to the desktop app's own screen for the friend AIs on this computer (nothing of an account is read for it). */
-export function DesktopAiRow() {
-  const openDesktopAi = desktopBridge()?.openAi;
-  const desktopTrouble = useDesktopAiWarning();
-  if (typeof openDesktopAi !== 'function') return null;
-  return (
-    <LinkRow
-      icon="computer"
-      label="このパソコンの友だちAI"
-      value={desktopTrouble ? '問題があります' : undefined}
-      testID="desktop-ai-row"
-      onPress={() => {
-        closeSettingsWindow();
-        openDesktopAi('home');
-      }}
-    />
-  );
-}
-
 /**
  * AI: my own AIs, what all of them may do, and the way to stop them all. Every screen that has the AI
  * screens (the AI tab, the desktop rail's AI page) also holds whether the other person's AI may read
@@ -55,9 +35,8 @@ export function DesktopAiRow() {
  */
 export function AiHome({ othersAi = false }: { othersAi?: boolean }) {
   const go = useGo();
-  // In the settings window of the desktop layout: friend AIs are added from the add-a-friend screen, and the desktop app's own screen opens from here.
+  // In the settings of the desktop layout: friend AIs are added from the add-a-friend screen (the desktop app's own screen is the app settings' item).
   const inWindow = useInPageStack();
-  const openDesktopAi = desktopBridge()?.openAi;
   const p = useAiPermissions();
   const m = useAiMark();
   const { contacts, stopAi, aiStopped, resumeAi, seenAiWidened, myNoAi, setMyNoAi } = useTegami();
@@ -88,13 +67,12 @@ export function AiHome({ othersAi = false }: { othersAi?: boolean }) {
           />
         ) : null
       }>
-      {(!inWindow || mine.length > 0 || phoneName || typeof openDesktopAi === 'function') && (
+      {(!inWindow || mine.length > 0 || phoneName) && (
       <SettingsSection title="友だちAI">
         {mine.map((x) => (
           <AiRow key={x.pubkey} pubkey={x.pubkey} name={displayName(x)} />
         ))}
         {phoneName && <LinkRow icon="smart-toy" symbol="sparkles" label={phoneName} value={PHONE_AI_TAG} testID="ai-tab-phone-row" onPress={() => go('/ai/phone')} />}
-        {inWindow && <DesktopAiRow />}
         {!inWindow && <LinkRow icon="add" symbol="plus" label="友だちAIを追加" testID="add-ai-row" onPress={() => setAdding(true)} />}
       </SettingsSection>
       )}

@@ -27,7 +27,7 @@ type Page = { title: string; component: ComponentType<any> }; // eslint-disable-
 
 export const PAGES: Record<string, Page> = {
   '/settings/profile': { title: 'プロフィール', component: ProfileSettings },
-  '/settings/account': { title: 'アカウント', component: AccountSettings },
+  '/settings/account': { title: 'ログイン中の端末と復旧', component: AccountSettings },
   '/settings/export-key': { title: '秘密鍵を書き出す', component: ExportKey },
   '/settings/devices': { title: 'ほかの端末で使う', component: DevicesSettings },
   '/settings/privacy': { title: 'プライバシー', component: PrivacySettings },

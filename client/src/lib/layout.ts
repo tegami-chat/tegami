@@ -60,6 +60,7 @@ export type PressState = { pressed: boolean; hovered?: boolean };
  * Telegram and Signal), so the screens behind do not pile up; elsewhere it goes on top as usual.
  */
 export function openChat(peer: string, m?: string) {
+  closeSettingsWindow();
   const params = m ? { peer, m } : { peer };
   const g = globalThis as { location?: { pathname?: string }; innerWidth?: number };
   const fromChat = Platform.OS === 'web' && (g.innerWidth ?? 0) >= WIDE_MIN && !!g.location?.pathname?.startsWith('/chat/');

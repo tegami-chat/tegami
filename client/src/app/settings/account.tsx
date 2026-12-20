@@ -6,7 +6,7 @@ import { Dialog, DialogLayer } from '@/components/dialog';
 import { ActionRow, CustomRow, LinkRow, PersonRow, SettingsPage, SettingsSection, TextRow, ValueRow, settingsStyles } from '@/components/settings-ui';
 import { Palette, usePalette } from '@/constants/theme';
 import { DEVICE_SHOW_SECONDS, thisDevice } from '@/lib/devices';
-import { useGo } from '@/lib/page-nav';
+import { useGo, useInPageStack } from '@/lib/page-nav';
 import { shortId, useTegami } from '@/lib/tegami';
 
 /** The account: which ones are on this device, how the key is kept, another device, recovery, deleting. */
@@ -14,6 +14,8 @@ export default function AccountSettings() {
   const c = usePalette();
   const s = { ...settingsStyles(c), ...styles(c) };
   const go = useGo();
+  // In the desktop layout's settings the accounts of this device, and logging out of them, are the app's settings; here is what belongs to this account.
+  const inStack = useInPageStack();
   const {
     myName,
     protectedByPasskey,
@@ -178,12 +180,15 @@ export default function AccountSettings() {
   return (
     <SettingsPage after={dialogs}>
       <SettingsSection
-        title="この端末のアカウント"
+        title={inStack ? 'この端末の鍵' : 'この端末のアカウント'}
         footer={`${protectedByPasskey ? 'パスキーで守っています' : Platform.OS === 'web' ? '秘密鍵はこのブラウザの中だけに保存しています' : '秘密鍵はこの端末の中だけに保存しています'}。`}>
-        <CustomRow>
-          <AccountList flat={Platform.OS === 'ios'} />
-        </CustomRow>
+        {inStack ? null : (
+          <CustomRow>
+            <AccountList flat={Platform.OS === 'ios'} />
+          </CustomRow>
+        )}
         {protectedByPasskey && passkeyStore ? <ValueRow label="パスキーの保存先" value={passkeyStore} /> : null}
+        {inStack && !(protectedByPasskey && passkeyStore) ? <ValueRow label="保存場所" value={protectedByPasskey ? 'パスキー' : Platform.OS === 'web' ? 'このブラウザ' : 'この端末'} /> : null}
       </SettingsSection>
 
       <SettingsSection
@@ -240,7 +245,7 @@ export default function AccountSettings() {
       </SettingsSection>
 
       <SettingsSection footer={[deleteFailed && failed('アカウントを削除'), moveFailed && failed('引っ越しを始める')]}>
-        <ActionRow label="ログアウト" danger onPress={() => setLoggingOut(true)} disabled={deleting} />
+        {inStack ? null : <ActionRow label="ログアウト" danger onPress={() => setLoggingOut(true)} disabled={deleting} />}
         <ActionRow label={moving ? '引っ越しています' : '新しいアカウントに引っ越す'} danger onPress={() => setConfirm('move')} disabled={deleting || moving} />
         <ActionRow label={deleting ? '削除しています' : 'アカウントを削除'} danger onPress={() => setConfirm('everywhere')} disabled={deleting} />
       </SettingsSection>

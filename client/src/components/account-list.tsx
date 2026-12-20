@@ -7,6 +7,7 @@ import { CodeScreen } from '@/components/code-screen';
 import { Dialog, DialogLayer } from '@/components/dialog';
 import { Palette, usePalette } from '@/constants/theme';
 import { accounts, addAccount, readyAccounts, switchAccount, useAccounts, useNewMarks, type AccountEntry } from '@/lib/accounts';
+import { closeSettingsWindow } from '@/lib/settings-window';
 import { shortId, useTegami } from '@/lib/tegami';
 
 export function accountName(a: AccountEntry) {
@@ -24,11 +25,13 @@ export function toChats() {
 }
 
 export function goToAccount(id: string) {
+  closeSettingsWindow();
   toChats();
   switchAccount(id);
 }
 
 export function startAddingAccount() {
+  closeSettingsWindow();
   toChats();
   addAccount();
 }

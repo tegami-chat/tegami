@@ -168,7 +168,7 @@ export function ChatList({
 
       {tab === 'friends' ? (
         <ScrollView style={s.fill} contentContainerStyle={s.friendsList} keyboardShouldPersistTaps="handled" {...scrollInset}>
-          <Pressable style={({ hovered }: PressState) => [s.friendRow, hovered && s.hovered]} role="button" onPress={() => (wide ? openSettingsWindow('account') : router.navigate('/settings' as Href))}>
+          <Pressable style={({ hovered }: PressState) => [s.friendRow, hovered && s.hovered]} role="button" onPress={() => (wide ? openSettingsWindow('profile') : router.navigate('/settings' as Href))}>
             <Avatar name={myName || '自分'} file={myAvatar} size={40} />
             <View style={s.friendBody}>
               <Text style={s.friendName} numberOfLines={1}>

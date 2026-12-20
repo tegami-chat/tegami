@@ -2,17 +2,17 @@ import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import type { ComponentProps, ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { accountName, goToAccount, startAddingAccount } from '@/components/account-list';
+import { accountName, startAddingAccount } from '@/components/account-list';
 import { Avatar } from '@/components/avatar';
 import { ChatList } from '@/components/chat-list';
 import { Palette, usePalette } from '@/constants/theme';
-import { accounts, cancelAdd, readyAccounts, removeAccountHere, useAccounts, useNewMarks, type AccountEntry } from '@/lib/accounts';
+import { readyAccounts, useAccounts, useNewMarks, type AccountEntry } from '@/lib/accounts';
 import { desktopBridge, useDesktopAiShown, useDesktopAiWarning, useDesktopLocked, useDesktopUnread } from '@/lib/desktop-bridge';
 import type { PressState } from '@/lib/layout';
-import { takeRestoredKeys } from '@/lib/recovery';
-import { openSettingsWindow, useSettingsWindow } from '@/lib/settings-window';
-import { useTegami } from '@/lib/tegami';
-import { SettingsWindow } from '@/components/settings-window';
+import { closeSettingsWindow, isAppItem, openSettingsWindow, useSettingsWindow } from '@/lib/settings-window';
+import { shortId, useTegami } from '@/lib/tegami';
+import { useOpenAccount } from '@/components/open-account';
+import { SettingsScreen } from '@/components/settings-window';
 
 /** Width of the rail. The desktop app places the friend AI screen right of it (desktop/main.js RAIL_WIDTH: keep both the same). */
 export const RAIL_WIDTH = 72;
@@ -32,12 +32,13 @@ export function DesktopShell({ children }: { children: ReactNode }) {
     <View style={s.row}>
       <Rail />
       <View style={s.list} role="navigation">
+        <AccountHeader />
         <ChatList wide />
       </View>
       <View style={s.main} role="main">
         {children}
       </View>
-      <SettingsWindow />
+      <SettingsScreen />
     </View>
   );
 }
@@ -52,7 +53,7 @@ export function AddingShell({ children, registering = false }: { children: React
       <View style={s.main} role="main">
         {children}
       </View>
-      <SettingsWindow locked />
+      <SettingsScreen locked adding={registering ? 'registering' : 'starting'} />
     </View>
   );
 }
@@ -70,8 +71,35 @@ export function LockedShell({ children, first = false }: { children: ReactNode; 
       <View style={s.main} role="main">
         {children}
       </View>
-      <SettingsWindow locked />
+      <SettingsScreen locked />
     </View>
+  );
+}
+
+/**
+ * The top of the list column: the open account (its icon and name), and a click opens that account's settings. The app's
+ * settings are the rail's gear.
+ */
+function AccountHeader() {
+  const c = usePalette();
+  const s = styles(c);
+  const { myName, myAvatar, me } = useTegami();
+  const state = useSettingsWindow();
+  const name = myName || (me ? shortId(me) : '');
+  const on = state.open && !isAppItem(state.item);
+  return (
+    <Pressable
+      role="button"
+      aria-label={`${name}の設定`}
+      aria-current={on ? 'page' : undefined}
+      onPress={() => (on ? closeSettingsWindow() : openSettingsWindow('profile'))}
+      style={({ hovered }: PressState) => [s.accountHead, hovered && s.railHover, on && s.railOn]}>
+      <Avatar name={name} file={myAvatar} size={32} />
+      <Text style={s.accountHeadName} numberOfLines={1}>
+        {name}
+      </Text>
+      <MaterialIcons name="chevron-right" size={22} color={on ? c.accent : c.muted} />
+    </Pressable>
   );
 }
 
@@ -87,7 +115,9 @@ function Rail({ adding: addingMode, locked }: { adding?: 'starting' | 'registeri
   const aiShown = useDesktopAiShown();
   // A friend AI on this computer is in trouble: the gear says so (the way to it is the settings window's 友だちAI item).
   const aiTrouble = useDesktopAiWarning();
-  const settingsOpen = useSettingsWindow().open;
+  const settingsState = useSettingsWindow();
+  const settingsOpen = settingsState.open;
+  const appSettingsOpen = isAppItem(settingsState.item) || !!locked || !!addingMode;
   const unreadAll = Object.values(unread).reduce((n, x) => n + x, 0);
   // An account is being added: its first screen shows beside the rail.
   const addingNow = !!addingMode;
@@ -100,35 +130,7 @@ function Rail({ adding: addingMode, locked }: { adding?: 'starting' | 'registeri
   const showHere = () => {
     if (aiShown) desktopBridge()?.showAccount?.(index.current);
   };
-  const open = async (a: AccountEntry) => {
-    if (addingMode === 'starting') {
-      // Leaves the account being added (the desktop app closes its view) for this one.
-      takeRestoredKeys();
-      cancelAdd(a.id);
-      return;
-    }
-    if (addingMode === 'registering') {
-      // The new key is not registered yet and has nothing in it: it goes, and the account clicked opens.
-      await removeAccountHere(index.current);
-      if (accounts().current !== a.id) {
-        const show = desktopBridge()?.showAccount;
-        if (typeof show === 'function') show(a.id);
-        else goToAccount(a.id);
-      }
-      return;
-    }
-    if (aiShown) {
-      // The friend AI screen shows beside the rail: any account's button closes it and shows that account.
-      const show = desktopBridge()?.showAccount;
-      if (typeof show === 'function') show(a.id);
-      return;
-    }
-    // The open account's own button does nothing more (the settings are on the gear).
-    if (a.id === index.current) return;
-    const show = desktopBridge()?.showAccount;
-    if (typeof show === 'function') show(a.id);
-    else goToAccount(a.id);
-  };
+  const open = useOpenAccount(addingMode);
 
   return (
     <View style={s.rail}>
@@ -171,12 +173,13 @@ function Rail({ adding: addingMode, locked }: { adding?: 'starting' | 'registeri
       <View style={s.grow} />
       <RailButton
         icon="settings"
-        label="設定"
-        on={settingsOpen}
+        label="アプリの設定"
+        on={settingsOpen && appSettingsOpen}
         warning={aiTrouble}
         onPress={() => {
+          if (settingsOpen && appSettingsOpen) return closeSettingsWindow();
           showHere();
-          openSettingsWindow('account');
+          openSettingsWindow('accounts');
         }}
       />
     </View>
@@ -240,6 +243,8 @@ const styles = (c: Palette) =>
     lock: { position: 'absolute', bottom: 2, right: 2, width: 18, height: 18, borderRadius: 9, backgroundColor: c.text, alignItems: 'center', justifyContent: 'center' },
     warn: { position: 'absolute', top: 8, right: 8, width: 10, height: 10, borderRadius: 5, backgroundColor: c.danger },
     grow: { flex: 1 },
+    accountHead: { minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.line },
+    accountHeadName: { flex: 1, fontSize: 16, fontWeight: '600', color: c.text },
     list: { width: LIST_WIDTH, borderRightWidth: StyleSheet.hairlineWidth, borderRightColor: c.line, backgroundColor: c.background },
     main: { flex: 1, minWidth: 0 },
   });
