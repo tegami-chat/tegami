@@ -12,6 +12,8 @@ export type TegamiDesktop = {
   unreadByAccount?: (cb: (map: Record<string, number>) => void) => () => void;
   /** Opens the desktop app's own screen for the AIs on this computer. */
   openAi?: (where: 'add' | 'home') => void;
+  /** Puts the friend AI screen inside the settings screen: `rect` is the place of its content (the page's CSS px, from the viewport's top left), or null to take it away. */
+  placeAi?: (rect: { x: number; y: number; width: number; height: number } | null) => void;
   /** Tells the page whether the friend AI screen shows beside the rail, now and on every change. Returns the way to stop. */
   aiShown?: (cb: (shown: boolean) => void) => () => void;
   /** Tells the desktop app whether this view's account is locked. */

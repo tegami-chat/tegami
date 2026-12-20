@@ -35,6 +35,8 @@ contextBridge.exposeInMainWorld('tegamiDesktop', {
   },
   // Shows the AI friends screen: 'home' (the list) or 'add' (the form to add one).
   openAi: (which) => ipcRenderer.invoke('desktop:open-ai', which).catch(() => {}),
+  // Puts the AI friends screen inside the web app's settings screen (rect: its place in CSS px), or takes it away (null).
+  placeAi: (rect) => ipcRenderer.invoke('desktop:place-ai', rect).catch(() => {}),
   // Tells the shell which accounts this device has ({ current: this view's account, ids: accounts with a key }).
   reportAccounts: (state) => ipcRenderer.invoke('desktop:accounts', state).catch(() => {}),
   // This account was removed from this device: the shell drops its view and its key from memory.

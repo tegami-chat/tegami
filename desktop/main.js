@@ -62,6 +62,7 @@ const ALLOWED = new Set(['media', 'notifications', 'clipboard-sanitized-write', 
 let win = null;
 let web = null; // the first view of the web app (the account that was open at launch)
 let aiView = null; // the view of the AI friends screen
+let aiRect = null; // where the web app's settings screen holds the AI screen (CSS px of the account view), or null
 const allViews = new Set(); // every view of the web app (one per account)
 const accountViews = new Map(); // account id -> its view
 const idByView = new Map(); // view -> its account id (known after the view's first report)
@@ -245,8 +246,16 @@ function layout() {
   const place = { x: 0, y: 0, width, height };
   for (const v of allViews) v.setBounds(place);
   if (aiView) {
-    const x = selected === 'ai' && railVisible() ? Math.min(width, Math.round(RAIL_WIDTH * zoomOf())) : 0;
-    aiView.setBounds({ x, y: 0, width: width - x, height });
+    if (selected === 'ai' && aiRect) {
+      // Inside the settings screen: only the place the page measured.
+      const z = zoomOf();
+      const x = Math.max(0, Math.min(width, Math.round(aiRect.x * z)));
+      const y = Math.max(0, Math.min(height, Math.round(aiRect.y * z)));
+      aiView.setBounds({ x, y, width: Math.max(0, Math.min(width - x, Math.round(aiRect.width * z))), height: Math.max(0, Math.min(height - y, Math.round(aiRect.height * z))) });
+    } else {
+      const x = selected === 'ai' && railVisible() ? Math.min(width, Math.round(RAIL_WIDTH * zoomOf())) : 0;
+      aiView.setBounds({ x, y: 0, width: width - x, height });
+    }
     applyVisibility();
   }
 }
@@ -258,16 +267,17 @@ function applyVisibility() {
   if (!aiView) return;
   const current = currentView();
   const ai = selected === 'ai';
-  const beside = ai && railVisible();
+  const beside = ai && (!!aiRect || railVisible());
   for (const v of allViews) v.setVisible(v === current && (!ai || beside));
   // Views stack in the order they were added, and account views are added after the AI screen: beside the rail the account view
   // fills the window and would cover the AI screen. Adding a child again moves it to the top.
   if (ai && win.contentView.children.at(-1) !== aiView) win.contentView.addChildView(aiView);
   aiView.setVisible(ai);
-  const told = `${ai}:${beside}`;
+  const told = `${ai}:${beside}:${!!aiRect}`;
   if (told === railTold) return;
   railTold = told;
-  sendAll('desktop:ai-shown', ai);
+  // Inside the settings screen the page itself holds the AI screen's place: it is not "shown beside the rail" for the rail.
+  sendAll('desktop:ai-shown', ai && !aiRect);
   if (!aiView.webContents.isDestroyed()) aiView.webContents.send('ai:rail', beside);
 }
 
@@ -275,6 +285,7 @@ function applyVisibility() {
 function select(which) {
   if (which !== 'chats' && which !== 'ai') return;
   selected = which;
+  if (which === 'chats') aiRect = null;
   layout();
   (which === 'chats' ? currentView() : aiView)?.webContents.focus();
   if (which === 'ai') void updateRail();
@@ -431,7 +442,7 @@ function registerIpc(ses) {
   });
   ipcMain.handle('ai:rail-get', (e) => {
     if (e.sender !== aiView?.webContents || !String(e.senderFrame?.url).startsWith('file://')) throw new Error('refused');
-    return selected === 'ai' && railVisible();
+    return selected === 'ai' && (!!aiRect || railVisible());
   });
   ipcMain.handle('desktop:ai-warning-get', (e) => {
     fromAccountView(e);
@@ -441,6 +452,21 @@ function registerIpc(ses) {
     fromAccountView(e);
     if (which === 'add' && !aiView.webContents.isDestroyed()) aiView.webContents.send('ai:show', 'add');
     select('ai');
+  });
+  // The web app's settings screen holds the AI screen in its right side (rect), or lets it go (null).
+  ipcMain.handle('desktop:place-ai', (e, rect) => {
+    fromAccountView(e);
+    if (rect === null) {
+      if (aiRect !== null && selected === 'ai') select('chats');
+      aiRect = null;
+      return;
+    }
+    const ok = rect && ['x', 'y', 'width', 'height'].every((k) => typeof rect[k] === 'number' && Number.isFinite(rect[k]));
+    if (!ok) throw new Error('refused');
+    const first = aiRect === null;
+    aiRect = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+    if (first || selected !== 'ai') select('ai');
+    else layout();
   });
   // The AI screen's way back to the chats.
   ipcMain.handle('ai:back', (e) => {

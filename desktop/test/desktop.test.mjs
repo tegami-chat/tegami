@@ -149,6 +149,36 @@ async function main() {
       await shot('01b_AI画面から戻る');
     });
 
+    await test('the settings screen holds the AI screen in its own place: placeAi sizes the AI view to the page rect (scaled by zoom), the rail is told it is not shown beside the rail, and null or showAccount takes it away', async () => {
+      const visible = () => app.evaluate(() => Object.fromEntries(Object.entries(globalThis.__tegami.views()).map(([k, v]) => [k, v.getVisible()])));
+      const aiBounds = () => app.evaluate(() => globalThis.__tegami.views().ai.getBounds());
+      await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0].setContentSize(1200, 700));
+      await page.evaluate(() => { window.__shown = undefined; void window.tegamiDesktop.aiShown((v) => (window.__shown = v)); });
+      await until(async () => (await page.evaluate(() => window.__shown)) === false, 'the rail was not told the AI screen is hidden');
+      await page.evaluate(() => window.tegamiDesktop.placeAi({ x: 332, y: 56, width: 700, height: 500 }));
+      await until(async () => (await visible()).ai && (await visible()).web, 'placeAi did not show the AI screen over the account view');
+      await until(async () => { const b = await aiBounds(); return b.x === 332 && b.y === 56 && b.width === 700 && b.height === 500; }, `the AI view is not in the place: ${JSON.stringify(await aiBounds())}`);
+      assert((await page.evaluate(() => window.__shown)) === false, 'the rail was told the AI screen shows beside it');
+      // A new place moves it; a place outside the window is cut to the window.
+      await page.evaluate(() => window.tegamiDesktop.placeAi({ x: 332, y: 56, width: 5000, height: 5000 }));
+      await until(async () => { const b = await aiBounds(); return b.x === 332 && b.width === 1200 - 332 && b.height === 700 - 56; }, `the place was not cut: ${JSON.stringify(await aiBounds())}`);
+      // null takes it away.
+      await page.evaluate(() => window.tegamiDesktop.placeAi(null));
+      await until(async () => !(await visible()).ai && (await visible()).web, 'null did not take the AI screen away');
+      // A bad place is refused.
+      assert((await page.evaluate(() => window.tegamiDesktop.placeAi({ x: 'a' }).then(() => 'ok'))) === 'ok', 'placeAi threw in the page');
+      assert(!(await visible()).ai, 'a bad place showed the AI screen');
+      // showAccount (the rail's account button) also takes it away, and the place is forgotten (openAi covers the right of the rail again).
+      await page.evaluate(() => window.tegamiDesktop.placeAi({ x: 332, y: 56, width: 700, height: 500 }));
+      await until(async () => (await visible()).ai, 'placeAi did not show the AI screen again');
+      await page.evaluate(() => window.tegamiDesktop.showAccount('main'));
+      await until(async () => !(await visible()).ai, 'showAccount did not take the AI screen away');
+      await page.evaluate(() => window.tegamiDesktop.openAi('home'));
+      await until(async () => { const b = await aiBounds(); return (await visible()).ai && b.x === 72 && b.width === 1200 - 72 && b.y === 0; }, `openAi forgot the rail after a placed screen: ${JSON.stringify(await aiBounds())}`);
+      await page.evaluate(() => window.tegamiDesktop.showAccount('main'));
+      await until(async () => !(await visible()).ai, 'the AI screen stayed');
+    });
+
     await test('the views follow the window size and fill the window', async () => {
       const bounds = () => app.evaluate(({ BaseWindow }) => {
         const w = BaseWindow.getAllWindows()[0];
@@ -253,7 +283,7 @@ async function main() {
     // locked account: the AI screen must show right of the rail, with bounds and on top (account views are added after the AI screen and fill the window, so the AI
     // screen has to be raised above them), and again after another account's button closed it.
     for (const kind of ['unlocked', 'locked']) {
-      await test(`the settings window's friend AI row opens the AI screen in a ${kind} account, again after an account button closed it`, async () => {
+      await test(`the app settings' friend AI item holds the AI screen inside the settings screen in a ${kind} account, again after an account button closed it`, async () => {
         const win = (w, h) => app.evaluate(({ BaseWindow }, [a, b]) => BaseWindow.getAllWindows()[0].setContentSize(a, b), [w, h]);
         await win(1200, 700);
         await page.evaluate((kind) => {
@@ -263,7 +293,7 @@ async function main() {
           else localStorage.setItem('tegami.vault', JSON.stringify({ v: 1, credentialId: 'AAAA', iv: 'AAAAAAAAAAAAAAAA', ciphertext: 'AAAAAAAAAAAAAAAAAAAAAAAA' }));
         }, kind);
         await page.reload();
-        const gear = page.getByRole('button', { name: '設定', exact: true });
+        const gear = page.getByRole('button', { name: 'アプリの設定', exact: true });
         await gear.waitFor({ timeout: 20000 });
         // A new account is asked for a name first.
         if (kind === 'unlocked') {
@@ -282,17 +312,17 @@ async function main() {
         });
         const open = async (round) => {
           await gear.click();
-          const dialog = page.getByRole('dialog', { name: '設定' });
-          await dialog.getByRole('button', { name: '友だちAI', exact: true }).click();
-          await dialog.getByRole('button', { name: 'このパソコンの友だちAI', exact: true }).click();
+          const area = page.getByRole('region', { name: '設定' });
+          await area.getByRole('button', { name: 'このパソコンの友だちAI', exact: true }).click();
           await until(async () => (await state()).shown, `round ${round}: the button did not show the AI screen`);
           const st = await state();
           assert(st.onTop, `round ${round}: the AI screen is under an account view`);
-          assert(st.bounds.x === 72 && st.bounds.width === 1200 - 72 && st.bounds.height === 700, `round ${round}: bounds ${JSON.stringify(st.bounds)}`);
+          // Inside the settings screen: right of the rail and the items (72 + 260), below the bar (56), to the window's edge.
+          assert(Math.abs(st.bounds.x - 332) <= 2 && Math.abs(st.bounds.y - 56) <= 2 && st.bounds.x + st.bounds.width === 1200 && st.bounds.y + st.bounds.height === 700, `round ${round}: bounds ${JSON.stringify(st.bounds)}`);
         };
         await open(1);
         // Another account's button (the open one here) closes it and shows the account.
-        await page.locator('[aria-current="true"], [role="button"][aria-label]:not([aria-label="設定"]):not([aria-label="アカウントを追加"])').first().click();
+        await page.locator('[aria-current="true"], [role="button"][aria-label]:not([aria-label="アプリの設定"]):not([aria-label="アカウントを追加"])').first().click();
         await until(async () => !(await state()).shown, 'an account button did not close the AI screen');
         await open(2);
         await page.evaluate(() => window.tegamiDesktop.showAccount('main'));
