@@ -142,7 +142,7 @@ export function ChatList({
   useEffect(() => onFocusSearch(() => searchField.current?.focus()), []);
 
   return (
-    <View style={s.fill} collapsable={false}>
+    <View style={[s.fill, wide && s.fillWide]} collapsable={false}>
       {wide ? (
         <View style={s.columnHead}>
           <ListSwitch
@@ -167,7 +167,7 @@ export function ChatList({
       ) : null}
 
       {tab === 'friends' ? (
-        <ScrollView style={s.fill} contentContainerStyle={s.friendsList} keyboardShouldPersistTaps="handled" {...scrollInset}>
+        <ScrollView style={[s.fill, wide && s.fillWide]} contentContainerStyle={s.friendsList} keyboardShouldPersistTaps="handled" {...scrollInset}>
           <Pressable style={({ hovered }: PressState) => [s.friendRow, hovered && s.hovered]} role="button" onPress={() => (wide ? openSettingsWindow('profile') : router.navigate('/settings' as Href))}>
             <Avatar name={myName || '自分'} file={myAvatar} size={40} />
             <View style={s.friendBody}>
@@ -500,6 +500,7 @@ export function ChatList({
 const styles = (c: Palette) =>
   StyleSheet.create({
     fill: { flex: 1, backgroundColor: c.background },
+    fillWide: { backgroundColor: c.pane },
     columnHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingLeft: 16, paddingRight: 8, paddingTop: 10, paddingBottom: 6 },
     columnButtons: { flexDirection: 'row', alignItems: 'center' },
     headerButton: { minHeight: 44, minWidth: 44, paddingHorizontal: 8, paddingVertical: 4, alignItems: 'center', justifyContent: 'center' },

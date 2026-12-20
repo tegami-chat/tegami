@@ -18,7 +18,9 @@ export const Colors = {
     theirs: '#ffffff',
     nostr: '#7c2eda',
     // The desktop layout: the rail of icons, a row under the mouse, the open chat in the list.
-    rail: '#e9f0e9',
+    // Steps of ground, darkest to lightest: rail, pane (the list column), background (the open screen). No lines between them.
+    rail: '#dce4dc',
+    pane: '#e9f0e9',
     hover: '#e4ebe4',
     selected: '#d3e8da',
   },
@@ -34,7 +36,8 @@ export const Colors = {
     mine: '#005236',
     theirs: '#1b211d',
     nostr: '#d8b9ff',
-    rail: '#0c0f0d',
+    rail: '#070908',
+    pane: '#0d100e',
     hover: '#232a25',
     selected: '#1f3a2c',
   },

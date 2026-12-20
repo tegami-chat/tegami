@@ -1736,7 +1736,7 @@ ${text}` : text));
                 )}
               </View>
             ) : (
-              <View style={s.composer}>
+              <View style={[s.composer, wide && s.composerWide]}>
                 {draft.length > 0 && !toolsShown ? (
                 <Pressable
                   role="button"
@@ -2143,12 +2143,13 @@ const styles = (c: Palette) =>
     hoverToolsTheirs: { left: '100%', marginLeft: 6 },
     hoverTool: { width: 44, height: 44, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
     withInfo: { flex: 1, flexDirection: 'row', backgroundColor: c.background },
-    headerWide: { minHeight: 60, paddingLeft: 16, paddingRight: 8, gap: 8 },
+    // The wide header is told from the messages by a soft shadow, not a line.
+    headerWide: { minHeight: 60, paddingLeft: 16, paddingRight: 8, gap: 8, borderBottomWidth: 0, zIndex: 1, boxShadow: '0 1px 4px rgba(0,0,0,0.14)' },
     headerTitleWide: { fontSize: 16 },
     headerIconRound: { borderRadius: 10 },
     hoverBg: { backgroundColor: c.hover },
     onBg: { backgroundColor: c.selected },
-    infoPanel: { width: 320, borderLeftWidth: StyleSheet.hairlineWidth, borderLeftColor: c.line, backgroundColor: c.background },
+    infoPanel: { width: 320, backgroundColor: c.pane },
     infoOver: {
       position: 'absolute',
       top: 0,
@@ -2523,6 +2524,7 @@ const styles = (c: Palette) =>
       textAlign: 'center',
       maxWidth: 96,
     },
+    composerWide: { borderTopWidth: 0 },
     composer: {
       flexDirection: 'row',
       alignItems: 'flex-end',

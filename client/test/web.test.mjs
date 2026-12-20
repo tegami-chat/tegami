@@ -2464,7 +2464,7 @@ async function main() {
       assert((await passkeys()) === 1, 'setup: one passkey');
 
       await startLogout(u.page);
-      await waitText(u.page, 'この端末から、このアカウントとトーク履歴が消えます。復旧コードかパスキーが無いと、このアカウントに戻れません。');
+      await waitText(u.page, 'この端末から、このアカウントとトーク履歴が消えます。ログインし直すと、30日以内のトークは戻ります。復旧コードかパスキーが無いと、このアカウントに戻れません。');
       assert((await text(u.page)).includes('ログアウトしますか？'), 'the title');
       assert((await u.page.getByTestId('dialog').getByRole('button', { name: '復旧コードを表示', exact: true }).count()) === 1, 'no way to show the code');
       await u.page.getByTestId('dialog').getByRole('button', { name: 'ログアウト', exact: true }).click();
@@ -2493,7 +2493,7 @@ async function main() {
       await u.page.reload();
       await button(u.page, 'ロックを解除').waitFor({ timeout: 15000 });
       await button(u.page, 'この端末からログアウト').click();
-      await waitText(u.page, 'この端末から、このアカウントとトーク履歴が消えます。復旧コードかパスキーが無いと、このアカウントに戻れません。');
+      await waitText(u.page, 'この端末から、このアカウントとトーク履歴が消えます。ログインし直すと、30日以内のトークは戻ります。復旧コードかパスキーが無いと、このアカウントに戻れません。');
       assert((await u.page.getByTestId('dialog').getByRole('button', { name: '復旧コードを表示', exact: true }).count()) === 0, 'the code is offered while locked');
       await u.page.getByTestId('dialog').getByRole('button', { name: 'キャンセル', exact: true }).click();
       await button(u.page, 'この端末からログアウト').click();
@@ -2514,13 +2514,13 @@ async function main() {
       for (let i = 0; i < 100 && !(await (await fetch(`http://localhost:${RELAY_PORT}/_backups`)).json()).length; i++) await new Promise((r) => setTimeout(r, 100));
       await fetch(`http://localhost:${RELAY_PORT}/_wraps`, { method: 'DELETE' });
       await startLogout(u.page);
-      await waitText(u.page, 'この端末から、このアカウントとトーク履歴が消えます。復旧コードかパスキーが無いと、このアカウントに戻れません。');
+      await waitText(u.page, 'この端末から、このアカウントとトーク履歴が消えます。ログインし直すと、30日以内のトークは戻ります。復旧コードかパスキーが無いと、このアカウントに戻れません。');
       assert(!(await text(u.page)).includes('このパスキーでは、またログインできません'), 'the old passkey warning');
       // Cancel: nothing changes.
       await u.page.getByTestId('dialog').getByRole('button', { name: 'キャンセル', exact: true }).click();
       assert((await sealedNames(u.page)).length > 0, 'cancel logged out');
       await startLogout(u.page);
-      await waitText(u.page, 'この端末から、このアカウントとトーク履歴が消えます。復旧コードかパスキーが無いと、このアカウントに戻れません。');
+      await waitText(u.page, 'この端末から、このアカウントとトーク履歴が消えます。ログインし直すと、30日以内のトークは戻ります。復旧コードかパスキーが無いと、このアカウントに戻れません。');
       await button(u.page, '復旧コードを表示').click();
       await waitText(u.page, 'パスワード管理アプリか紙に保管してください');
       assert((await u.page.getByTestId('recovery-code').innerText()).trim() === code, 'not the code made at the start');
@@ -6325,7 +6325,7 @@ async function main() {
       assert((await sealedNames(u.page)).includes('tegami.messages') && Object.keys(before).some((k) => k.startsWith('tegami@')), 'setup: both accounts keep storage');
       // Remove the first account (not the open one) from the list.
       await button(u.page, 'ログアウト（いち）').click();
-      await waitText(u.page, 'この端末から、このアカウントとトーク履歴が消えます。復旧コードかパスキーが無いと、このアカウントに戻れません。');
+      await waitText(u.page, 'この端末から、このアカウントとトーク履歴が消えます。ログインし直すと、30日以内のトークは戻ります。復旧コードかパスキーが無いと、このアカウントに戻れません。');
       await shot(u.page, 'account-remove-dialog', '一覧の「ログアウト」を押した時の確認');
       await u.page.getByTestId('dialog').getByRole('button', { name: 'キャンセル', exact: true }).click();
       assert((await sealedNames(u.page)).includes('tegami.messages'), 'cancel removed the account');
@@ -6343,7 +6343,7 @@ async function main() {
       // The one left is removed from settings: the first screen, with nothing kept.
       // This one has no passkey to log back in with: the code is shown first, and 保管しました logs out.
       await startLogout(u.page);
-      await waitText(u.page, 'この端末から、このアカウントとトーク履歴が消えます。復旧コードかパスキーが無いと、このアカウントに戻れません。');
+      await waitText(u.page, 'この端末から、このアカウントとトーク履歴が消えます。ログインし直すと、30日以内のトークは戻ります。復旧コードかパスキーが無いと、このアカウントに戻れません。');
       await shot(u.page, 'remove-here-dialog', '設定の「ログアウト」を押した時の確認。どの端末でも同じ');
       await button(u.page, '復旧コードを表示').click();
       await waitText(u.page, 'パスワード管理アプリか紙に保管してください');

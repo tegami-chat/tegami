@@ -93,12 +93,12 @@ function AccountHeader() {
       aria-label={`${name}の設定`}
       aria-current={on ? 'page' : undefined}
       onPress={() => (on ? closeSettingsWindow() : openSettingsWindow('profile'))}
-      style={({ hovered }: PressState) => [s.accountHead, hovered && s.railHover, on && s.railOn]}>
-      <Avatar name={name} file={myAvatar} size={32} />
+      style={({ hovered }: PressState) => [s.accountHead, hovered && s.accountHeadHover, on && s.railOn]}>
+      <Avatar name={name} file={myAvatar} size={40} />
       <Text style={s.accountHeadName} numberOfLines={1}>
         {name}
       </Text>
-      <MaterialIcons name="chevron-right" size={22} color={on ? c.accent : c.muted} />
+      <MaterialIcons name="settings" size={22} color={on ? c.accent : c.muted} />
     </Pressable>
   );
 }
@@ -230,8 +230,6 @@ const styles = (c: Palette) =>
       paddingVertical: 12,
       gap: 4,
       backgroundColor: c.rail,
-      borderRightWidth: StyleSheet.hairlineWidth,
-      borderRightColor: c.line,
     },
     account: { width: 52, height: 52, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
     railButton: { width: 48, height: 48, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
@@ -243,8 +241,9 @@ const styles = (c: Palette) =>
     lock: { position: 'absolute', bottom: 2, right: 2, width: 18, height: 18, borderRadius: 9, backgroundColor: c.text, alignItems: 'center', justifyContent: 'center' },
     warn: { position: 'absolute', top: 8, right: 8, width: 10, height: 10, borderRadius: 5, backgroundColor: c.danger },
     grow: { flex: 1 },
-    accountHead: { minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.line },
-    accountHeadName: { flex: 1, fontSize: 16, fontWeight: '600', color: c.text },
-    list: { width: LIST_WIDTH, borderRightWidth: StyleSheet.hairlineWidth, borderRightColor: c.line, backgroundColor: c.background },
+    accountHead: { minHeight: 64, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 12, marginHorizontal: 8, marginTop: 8, marginBottom: 4, borderRadius: 12, backgroundColor: c.background },
+    accountHeadHover: { backgroundColor: c.hover },
+    accountHeadName: { flex: 1, fontSize: 17, fontWeight: '700', color: c.text },
+    list: { width: LIST_WIDTH, backgroundColor: c.pane },
     main: { flex: 1, minWidth: 0 },
   });

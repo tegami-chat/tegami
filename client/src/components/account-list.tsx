@@ -97,7 +97,7 @@ export function LogoutFlow({ id, withCode, onClose }: { id?: string; withCode: b
         {!code && step === 'ask' && (
           <Dialog
             title="ログアウトしますか？"
-            text="この端末から、このアカウントとトーク履歴が消えます。復旧コードかパスキーが無いと、このアカウントに戻れません。"
+            text="この端末から、このアカウントとトーク履歴が消えます。ログインし直すと、30日以内のトークは戻ります。復旧コードかパスキーが無いと、このアカウントに戻れません。"
             stacked={withCode}
             onClose={onClose}
             buttons={[

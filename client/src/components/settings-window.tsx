@@ -231,11 +231,11 @@ const styles = (c: Palette) =>
   StyleSheet.create({
     // Over the list and the chat (right of the rail), which stay mounted under it.
     screen: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 72, zIndex: 50, backgroundColor: c.background },
-    bar: { minHeight: 56, flexDirection: 'row', alignItems: 'center', paddingLeft: 20, paddingRight: 8, backgroundColor: c.rail, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.line },
+    bar: { minHeight: 56, flexDirection: 'row', alignItems: 'center', paddingLeft: 20, paddingRight: 8, backgroundColor: c.rail, zIndex: 1, boxShadow: '0 1px 4px rgba(0,0,0,0.14)' },
     barTitle: { flex: 1, fontSize: 18, fontWeight: '700', color: c.text },
     close: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
     body: { flex: 1, minHeight: 0, flexDirection: 'row' },
-    items: { width: 260, padding: 12, gap: 2, backgroundColor: c.background, borderRightWidth: StyleSheet.hairlineWidth, borderRightColor: c.line },
+    items: { width: 260, padding: 12, gap: 2, backgroundColor: c.pane },
     item: { minHeight: 44, borderRadius: 10, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 12 },
     hover: { backgroundColor: c.hover },
     on: { backgroundColor: c.selected },
@@ -243,7 +243,7 @@ const styles = (c: Palette) =>
     warning: { marginTop: 12, paddingHorizontal: 12, fontSize: 13, lineHeight: 20, color: c.muted },
     itemTextOn: { fontWeight: '600' },
     content: { flex: 1, minWidth: 0, backgroundColor: c.background },
-    head: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 56, paddingHorizontal: 8, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.line },
+    head: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 56, paddingHorizontal: 8, zIndex: 1, backgroundColor: c.background, boxShadow: '0 1px 4px rgba(0,0,0,0.14)' },
     headButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
     title: { flex: 1, fontSize: 16, fontWeight: '600', color: c.text },
   });

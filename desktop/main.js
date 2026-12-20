@@ -90,7 +90,8 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(start);
 }
 
-app.setAppUserModelId('chat.tegami.desktop'); // Windows: notifications are shown under "Tegami".
+// Windows: notifications are shown under "Tegami". A development run (electron.exe, tests) has its own id, so it never makes an "Electron" shortcut under the installed app's id.
+app.setAppUserModelId(app.isPackaged ? 'chat.tegami.desktop' : 'chat.tegami.desktop.dev');
 
 function sameOrigin(url) {
   try {
