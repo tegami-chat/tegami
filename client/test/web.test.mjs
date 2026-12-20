@@ -4066,6 +4066,8 @@ async function main() {
         await shot(bp, 'noai-info', 'トークの情報。AIの1行');
         await bp.getByRole('button', { name: 'AI', exact: true }).click();
         await bp.getByRole('switch', { name: '相手のAIに読ませない', exact: true }).click();
+        // The choice is kept encrypted and written a moment later: let it land before the page reloads.
+        await bp.evaluate(() => __tegamiStore.flush());
         await bp.goto(ORIGIN + `/chat/${a.hex}`);
         await bp.getByTestId('noai-here').waitFor();
         await bp.getByPlaceholder('メッセージ').fill('ひみつの文');
@@ -4078,6 +4080,7 @@ async function main() {
         await bp.getByRole('button', { name: 'AI', exact: true }).click();
         await shot(bp, 'noai-chat-ai', 'トークのAI。相手のAIに読ませない');
         await bp.getByRole('switch', { name: '相手のAIに読ませない', exact: true }).click();
+        await bp.evaluate(() => __tegamiStore.flush());
         await bp.goto(ORIGIN + `/chat/${a.hex}`);
         await waitText(bp, 'ひみつの文');
         assert((await bp.getByTestId('noai-here').count()) === 0, 'the chat is still marked after 解除 in settings');
