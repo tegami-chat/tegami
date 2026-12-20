@@ -14,6 +14,8 @@ export type TegamiDesktop = {
   openAi?: (where: 'add' | 'home') => void;
   /** Puts the friend AI screen inside the settings screen: `rect` is the place of its content (the page's CSS px, from the viewport's top left), or null to take it away. */
   placeAi?: (rect: { x: number; y: number; width: number; height: number } | null) => void;
+  /** Tells the desktop app the light or dark the person chose (null: follow the computer), so its own screens (the friend AI screen, the title bar) match. */
+  setTheme?: (mode: 'light' | 'dark' | null) => void;
   /** Tells the page whether the friend AI screen shows beside the rail, now and on every change. Returns the way to stop. */
   aiShown?: (cb: (shown: boolean) => void) => () => void;
   /** Tells the desktop app whether this view's account is locked. */

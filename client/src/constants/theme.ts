@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { Appearance, Platform, useColorScheme } from 'react-native';
+import { desktopBridge } from '@/lib/desktop-bridge';
 
 // Forest green with a Nostr purple accent (decided 2026-11-13, option A). The tones come from
 // Material Color Utilities (Material Design 3, seed #1d6b4b), so text and backgrounds keep
@@ -64,8 +65,13 @@ let chosen: Mode | null = readMode();
 // iPhone and Android: the system's own parts (the navigation bar's title, the search bar, the tab
 // bar, the settings list, alerts) draw in the system's light or dark, not in Tegami's palette. Tell
 // the system the person's choice, or the device's own setting when there is none, so they match.
+// The desktop app: its own friend AI screen and the window's title bar follow the computer's light
+// or dark unless they are told the person's choice.
 function tellSystem(mode: Mode | null) {
-  if (Platform.OS === 'web') return;
+  if (Platform.OS === 'web') {
+    desktopBridge()?.setTheme?.(mode);
+    return;
+  }
   Appearance.setColorScheme(mode ?? 'unspecified');
 }
 tellSystem(chosen);

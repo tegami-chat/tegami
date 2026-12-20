@@ -17,7 +17,7 @@
 // ship), so the shell keeps the page running in the tray and turns the unread count the page
 // already puts in its title, "(3) Tegami", into a desktop notification and a taskbar badge.
 
-const { app, BaseWindow, Menu, clipboard, Notification, Tray, WebContentsView, dialog, ipcMain, nativeImage, net, session, shell, utilityProcess } = require('electron');
+const { app, BaseWindow, Menu, clipboard, Notification, Tray, WebContentsView, dialog, ipcMain, nativeImage, nativeTheme, net, session, shell, utilityProcess } = require('electron');
 const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -455,6 +455,11 @@ function registerIpc(ses) {
     select('ai');
   });
   // The web app's settings screen holds the AI screen in its right side (rect), or lets it go (null).
+  // The web app's light or dark: the friend AI screen (prefers-color-scheme) and the title bar follow it.
+  ipcMain.handle('desktop:theme', (e, mode) => {
+    fromAccountView(e);
+    nativeTheme.themeSource = mode === 'light' || mode === 'dark' ? mode : 'system';
+  });
   ipcMain.handle('desktop:place-ai', (e, rect) => {
     fromAccountView(e);
     if (rect === null) {
