@@ -150,7 +150,7 @@ export function AccountList({ add = true, flat = false }: { add?: boolean; flat?
         return (
           <View key={a.id} style={[s.rowWrap, i > 0 && s.line]}>
             <Pressable
-              style={s.row}
+              style={[s.row, flat && s.flatRow]}
               onPress={() => goToAccount(a.id)}
               disabled={current}
               role="button"
@@ -162,7 +162,7 @@ export function AccountList({ add = true, flat = false }: { add?: boolean; flat?
               {fresh > 0 && <Badge count={fresh} />}
             </Pressable>
             {canRemove && (
-              <Pressable style={s.remove} onPress={() => setRemoving(a)} role="button" aria-label={`ログアウト（${accountName(a)}）`}>
+              <Pressable style={[s.remove, flat && s.flatRemove]} onPress={() => setRemoving(a)} role="button" aria-label={`ログアウト（${accountName(a)}）`}>
                 <Text style={s.removeText}>ログアウト</Text>
               </Pressable>
             )}
@@ -173,7 +173,7 @@ export function AccountList({ add = true, flat = false }: { add?: boolean; flat?
         <LogoutFlow id={removing.id} withCode={removing.id === index.current} onClose={() => setRemoving(null)} />
       )}
       {add && (
-        <Pressable style={[s.addRow, list.length > 0 && s.line]} onPress={startAddingAccount} role="button">
+        <Pressable style={[s.addRow, flat && s.flatRow, list.length > 0 && s.line]} onPress={startAddingAccount} role="button">
           <Text style={s.add}>アカウントを追加</Text>
         </Pressable>
       )}
@@ -191,6 +191,9 @@ const styles = (c: Palette) =>
     removeText: { fontSize: 15, color: c.danger, fontWeight: '600' },
     // Inside the iPhone's settings list, which draws the card itself.
     flat: { backgroundColor: 'transparent', borderWidth: 0 },
+    // The list already insets its rows: the text starts where the other rows' text does.
+    flatRow: { paddingHorizontal: 0 },
+    flatRemove: { paddingRight: 0 },
     line: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: c.line },
     name: { flex: 1, fontSize: 16, color: c.text },
     current: { fontSize: 13, color: c.muted },

@@ -66,14 +66,26 @@ function RowLabel({ label, symbol }: { label: string; symbol?: LinkRowProps['sym
   return symbol ? <Label title={label} systemImage={symbol} modifiers={[tint(c.accent)]} /> : <Text>{label}</Text>;
 }
 
+/** About how many full-width letters fit beside each other in a row; a longer value goes under the label, whole. */
+const ROW_LETTERS = 16;
+const letters = (t: string) => [...t].reduce((n, ch) => n + (ch.charCodeAt(0) < 0x80 ? 0.6 : 1), 0);
+
 /** A row that opens another screen: its name, what it is set to now, and the system's chevron. */
 export function LinkRow({ label, value, onPress, testID, symbol }: LinkRowProps) {
+  const under = !!value && !symbol && letters(label) + letters(value) > ROW_LETTERS;
   return (
     <Button onPress={onPress} modifiers={[buttonStyle('plain'), accessibilityLabel(label), ...(testID ? [accessibilityIdentifier(testID)] : [])]}>
       <HStack spacing={8}>
-        <RowLabel label={label} symbol={symbol} />
+        {under ? (
+          <VStack alignment="leading" spacing={2}>
+            <Text>{label}</Text>
+            <Text modifiers={[secondary, font({ size: 15 })]}>{value}</Text>
+          </VStack>
+        ) : (
+          <RowLabel label={label} symbol={symbol} />
+        )}
         <Spacer />
-        {value ? <Text modifiers={[secondary, lineLimit(1)]}>{value}</Text> : <></>}
+        {value && !under ? <Text modifiers={[secondary, lineLimit(1)]}>{value}</Text> : <></>}
         <Image systemName="chevron.right" size={13} modifiers={[tertiary]} />
       </HStack>
     </Button>
