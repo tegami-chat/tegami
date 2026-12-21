@@ -78,7 +78,7 @@ export async function refreshPush(secret: Uint8Array) {
  * The open account registers the new address now; others with notifications on do so the
  * next time they are opened (refreshPush).
  */
-export async function replaceSubscription(secret: Uint8Array | null) {
+export async function replaceSubscription(secret: Uint8Array | null, _id?: string) {
   if (!pushSupported()) return;
   try {
     const reg = await navigator.serviceWorker.getRegistration('/sw.js');
@@ -104,3 +104,10 @@ export async function disablePush(secret: Uint8Array): Promise<PushState> {
   }
   return pushState();
 }
+
+// The iPhone app's names (push.native.ts). The browser has nothing to do for them.
+export const refreshPushState = async () => pushState();
+export const watchPushToken = (_secret: Uint8Array): (() => void) | undefined => undefined;
+export const installNotifications = () => {};
+export const watchNotificationTaps = (_open: (accountId: string) => void): (() => void) | undefined => undefined;
+export const watchShownNotifications = (): (() => void) | undefined => undefined;

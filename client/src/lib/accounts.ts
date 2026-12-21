@@ -273,7 +273,7 @@ export function readyAccounts(i: Index = index) {
 }
 
 // Names under "tegami." that belong to the whole device, not to the first account.
-const DEVICE_WIDE = new Set(['tegami.accounts', 'tegami.theme', 'tegami.crashReports', 'tegami.filesSealed']);
+const DEVICE_WIDE = new Set(['tegami.accounts', 'tegami.theme', 'tegami.crashReports', 'tegami.filesSealed', 'tegami.pushGone']);
 
 /** Every storage name an account keeps. The first account's are "tegami.<name>" (not the device's). */
 function storageNames(id: string) {

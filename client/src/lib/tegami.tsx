@@ -111,7 +111,7 @@ import {
   type Section,
 } from './own-sync';
 import { arrival, bundleSecret, cleanStamps, sendTransfer, type Bundle } from './transfer';
-import { disablePush, enablePush, refreshPush, replaceSubscription, type PushState } from './push';
+import { disablePush, enablePush, refreshPush, replaceSubscription, watchPushToken, type PushState } from './push';
 import { DEVICE_KIND, DEVICE_LOGOUT_KIND, DEVICE_REFRESH_MS, DEVICE_SHOW_SECONDS, deviceId, mergeDevice, parseDevice, parseLogout, thisDevice, type DeviceInfo } from './devices';
 import { SIGNAL_KIND, freshSignal, wrapQuiet, wrapSignal } from './signal';
 import { type Page, catchUp } from './catch-up';
@@ -3129,7 +3129,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
 
   // Opening the app with notifications on: register this device again (keys, new address).
   useEffect(() => {
-    if (secret) void refreshPush(secret);
+    if (!secret) return;
+    void refreshPush(secret);
+    return watchPushToken(secret);
   }, [secret]);
 
   const setNotifications = useCallback(
@@ -3610,9 +3612,10 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         // Tell the relay to stop notifying this device for this account (best effort: the
         // relay also forgets addresses the push service reports as gone).
         if (secret && load<string | null>(k('push'), null)) await disablePush(secret).catch(() => undefined);
-      } else if (load<string | null>(keyFor(target, 'push'), null)) {
-        // Another account's key is not open here: replace this browser's push address instead.
-        await replaceSubscription(secret).catch(() => undefined);
+      } else if (load<unknown>(keyFor(target, 'push'), null)) {
+        // Another account's key is not open here: replace this browser's push address instead
+        // (the iPhone removes that account's saved pair from the relay).
+        await replaceSubscription(secret, target).catch(() => undefined);
       }
       await removeAccountHere(target);
     },

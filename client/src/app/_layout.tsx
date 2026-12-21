@@ -25,13 +25,15 @@ import { openChatInfo, useWide } from '@/lib/layout';
 import { openSettingsWindow, settingsTarget } from '@/lib/settings-window';
 import { report } from '@/lib/crash';
 import { TegamiProvider, useTegami } from '@/lib/tegami';
-import { registerServiceWorker } from '@/lib/push';
+import { installNotifications, registerServiceWorker, watchNotificationTaps, watchShownNotifications } from '@/lib/push';
 import { captureLinkKey } from '@/lib/transfer';
 
 // Before the router reads the address: take a moving link's key out of it.
 captureLinkKey();
 // Notifications need the service worker in place even while the app is closed.
 registerServiceWorker();
+// The iPhone app: which notifications are shown while it is open.
+installNotifications();
 
 export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
   const c = usePalette();
@@ -191,6 +193,9 @@ function Shell() {
 export default function RootLayout() {
   // Switching accounts mounts everything again on the other account's storage.
   const { current } = useAccounts();
+  // The iPhone: a tapped notification opens its account, and the open account's delivered ones are cleared.
+  useEffect(() => watchNotificationTaps((id) => id !== accounts().current && goToAccount(id)), []);
+  useEffect(() => watchShownNotifications(), [current]);
   // A notification for another account was tapped: open that account. The service worker
   // sends a message, and also leaves the request in IndexedDB for an app that was asleep
   // (an iPhone Home Screen app in the background) and reads it when it is on screen again.

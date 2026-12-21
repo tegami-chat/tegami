@@ -44,6 +44,12 @@
       ],
       "expo-sqlite",
       [
+        "expo-notifications",
+        {
+          "mode": "production"
+        }
+      ],
+      [
         "expo-secure-store",
         {
           "faceIDPermission": "秘密鍵を書き出す前に、本人か確かめるために使います。"
