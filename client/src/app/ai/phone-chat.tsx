@@ -1,14 +1,17 @@
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
-import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Stack, router, type Href } from 'expo-router';
 import { HeaderHeightContext } from 'expo-router/react-navigation';
 import { Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 
+import { AvatarSlot, BubbleBox, DayChip, FloatingDate, TimeSlot, ToBottom, bubbleMax, useToday } from '@/components/chat-bubble';
 import { MenuSheet } from '@/components/menu-sheet';
 import { PageStack } from '@/components/page-stack';
 import { PhoneInfo } from '@/app/ai/phone-info';
 import { INFO_BESIDE_MIN, useWide } from '@/lib/layout';
 import { Palette, usePalette } from '@/constants/theme';
+import { createScrollBus } from '@/lib/chat-scroll';
+import { chatRuns, clockText, spaceAbove } from '@/lib/chat-time';
 import { useInsets } from '@/lib/insets';
 import { PHONE_AI_NAME, askPhoneAi, loadPhoneChat, phoneChoice, savePhoneChat, savePhoneChoice, type PhoneLine } from '@/lib/phone-ai/ask';
 import { PhoneAiRefused, phoneAiStopped, plainReply, refusalText, selfSystem } from '@/lib/phone-ai/guard';
@@ -47,6 +50,34 @@ export default function PhoneChatScreen() {
   const abort = useRef<AbortController | null>(null);
   const scroll = useRef<ScrollView>(null);
   const hasKey = !!getKeyStore().get(phoneChoice().provider);
+  // The same look as the chat with a person: runs, a date label on each new day, the time beside a bubble.
+  useToday();
+  const runs = useMemo(() => chatRuns([...lines].reverse().map((l) => ({ at: l.at, from: l.role }))), [lines]);
+  const [areaWidth, setAreaWidth] = useState(0);
+  // The date that floats while the list scrolls, and the button back to the newest line. The list runs
+  // from the top, so the distance from the bottom stands for the offset, and each row reports where it is.
+  const [bus] = useState(() => createScrollBus());
+  useEffect(() => () => bus.dispose(), [bus]);
+  const rows = useRef<{ y: number; h: number }[]>([]);
+  const view = useRef({ y: 0, h: 0 });
+  const newest = lines.length - 1;
+  const reportTop = useCallback(() => {
+    // The topmost row in view, counted from the newest (the same index as the chat with a person).
+    const { y } = view.current;
+    const list = rows.current;
+    let top = -1;
+    for (let i = 0; i < list.length; i++) {
+      if (list[i] && list[i].y + list[i].h > y) {
+        top = i;
+        break;
+      }
+    }
+    if (top < 0) return;
+    const token = [{ index: newest - top, isViewable: true }];
+    bus.onAnyViewable(token);
+    // Mostly in view: at most 15% above the top edge.
+    bus.onFullViewable(list[top].y >= y - list[top].h * 0.15 ? token : []);
+  }, [bus, newest]);
 
   useEffect(() => () => abort.current?.abort(), []);
 
@@ -115,19 +146,62 @@ export default function PhoneChatScreen() {
           ),
         }}
       />
-      <ScrollView ref={scroll} style={s.fill} contentContainerStyle={s.body} onContentSizeChange={() => scroll.current?.scrollToEnd({ animated: false })}>
-        {lines.map((l, i) => (
-          <View key={`${l.at}-${i}`} style={[s.bubble, l.role === 'user' ? s.mine : s.theirs]}>
-            <Text style={[s.bubbleText, l.role === 'user' && s.mineText]} selectable>
-              {l.role === 'assistant' ? plainReply(l.text) : l.text}
-            </Text>
-          </View>
-        ))}
+      <View style={s.listArea}>
+      <ScrollView
+        ref={scroll}
+        testID="phone-chat-list"
+        style={s.fill}
+        contentContainerStyle={s.body}
+        onLayout={(e) => {
+          setAreaWidth(Math.round(e.nativeEvent.layout.width));
+          view.current.h = e.nativeEvent.layout.height;
+        }}
+        scrollEventThrottle={16}
+        onScroll={(e) => {
+          const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+          view.current = { y: contentOffset.y, h: layoutMeasurement.height };
+          bus.onScroll(Math.max(0, contentSize.height - layoutMeasurement.height - contentOffset.y));
+          reportTop();
+        }}
+        onContentSizeChange={() => {
+          // Going to the end by itself is not the person scrolling.
+          bus.quiet();
+          scroll.current?.scrollToEnd({ animated: false });
+        }}>
+        {lines.map((l, i) => {
+          const mine = l.role === 'user';
+          const run = runs[lines.length - 1 - i] ?? { day: false, first: true };
+          const time = <TimeSlot mine={mine} text={clockText(l.at)} />;
+          return (
+            <View key={`${l.at}-${i}`} style={{ paddingTop: spaceAbove(run) }} onLayout={(e) => (rows.current[i] = { y: e.nativeEvent.layout.y, h: e.nativeEvent.layout.height })}>
+              {run.day ? (
+                <View style={s.dayRow}>
+                  <DayChip at={l.at} />
+                </View>
+              ) : null}
+              <View style={[s.line, mine && s.lineMine]}>
+                {!mine && <AvatarSlot show={run.first} name={PHONE_AI_NAME[choice.provider]} />}
+                <View style={s.content}>
+                  {mine ? time : null}
+                  <BubbleBox mine={mine} tail={run.first} max={bubbleMax(Math.min(560, areaWidth || windowWidth))}>
+                    <Text style={s.bubbleText} selectable>
+                      {l.role === 'assistant' ? plainReply(l.text) : l.text}
+                    </Text>
+                  </BubbleBox>
+                  {mine ? null : time}
+                </View>
+              </View>
+            </View>
+          );
+        })}
         {waiting ? <Text style={s.note}>考えています</Text> : null}
         {error ? <Text style={s.warn}>{error}</Text> : null}
         {!hasKey ? <Text style={s.note}>{refusalText('noKey')}</Text> : null}
         {stopped ? <Text style={s.warn}>{refusalText('stopped')}</Text> : null}
       </ScrollView>
+      <FloatingDate bus={bus} at={(i) => lines[newest - i]?.at} ownLabelAtTop={(i) => !!runs[i]?.day} />
+      <ToBottom bus={bus} onPress={() => scroll.current?.scrollToEnd({ animated: true })} />
+      </View>
       <View style={[s.bar, { paddingBottom: 10 + (keyboardUp ? 0 : insets.bottom) }]}>
         <TextInput
           style={s.input}
@@ -185,14 +259,15 @@ const styles = (c: Palette) =>
     model: { flexDirection: 'row', alignItems: 'center', minHeight: 44, paddingLeft: 8 },
     modelText: { fontSize: 15, color: c.text },
     fill: { flex: 1, backgroundColor: c.background },
-    body: { padding: 16, gap: 10, maxWidth: 560, width: '100%', alignSelf: 'center' },
-    bubble: { maxWidth: '85%', borderRadius: 16, paddingHorizontal: 14, paddingVertical: 10 },
-    mine: { alignSelf: 'flex-end', backgroundColor: c.accent },
-    theirs: { alignSelf: 'flex-start', backgroundColor: c.surface, borderWidth: 1, borderColor: c.line },
+    listArea: { flex: 1 },
+    body: { paddingHorizontal: 8, paddingVertical: 8, maxWidth: 560, width: '100%', alignSelf: 'center' },
+    dayRow: { paddingBottom: 12 },
+    line: { flexDirection: 'row', alignItems: 'flex-start', width: '100%' },
+    lineMine: { justifyContent: 'flex-end', paddingRight: 6 },
+    content: { flexDirection: 'row', alignItems: 'flex-end', flexShrink: 1 },
     bubbleText: { fontSize: 16, color: c.text, lineHeight: 22 },
-    mineText: { color: '#ffffff' },
-    note: { fontSize: 13, color: c.muted, lineHeight: 20 },
-    warn: { fontSize: 13, color: c.danger, lineHeight: 20 },
+    note: { fontSize: 13, color: c.muted, lineHeight: 20, marginTop: 10, marginHorizontal: 8 },
+    warn: { fontSize: 13, color: c.danger, lineHeight: 20, marginTop: 10, marginHorizontal: 8 },
     bar: { flexDirection: 'row', alignItems: 'flex-end', gap: 8, padding: 10, borderTopWidth: 1, borderTopColor: c.line, backgroundColor: c.background },
     input: { flex: 1, maxHeight: 120, minHeight: 44, backgroundColor: c.surface, borderRadius: 22, borderWidth: 1, borderColor: c.line, paddingHorizontal: 14, paddingVertical: 10, fontSize: 16, color: c.text },
     send: { width: 44, height: 44, borderRadius: 22, backgroundColor: c.accent, alignItems: 'center', justifyContent: 'center' },

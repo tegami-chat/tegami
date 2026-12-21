@@ -2,12 +2,13 @@ import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import * as ImagePicker from 'expo-image-picker';
 import { Stack, router, useFocusEffect, useIsFocused, useLocalSearchParams, type Href } from 'expo-router';
 import { HeaderHeightContext } from 'expo-router/react-navigation';
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactElement } from 'react';
 import { FlatList, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 
 import { AiBadge, NoAiBadge } from '@/components/ai-badge';
 import { AiOnline, useAiAliveWatch } from '@/components/ai-online';
 import { Avatar } from '@/components/avatar';
+import { AvatarSlot, BubbleBox, Chip, DayChip, FloatingDate, TimeSlot, ToBottom, bubbleMax, useToday } from '@/components/chat-bubble';
 import { BackButton } from '@/components/back-button';
 import { ChatInfo } from '@/components/chat-info';
 import { PageStack } from '@/components/page-stack';
@@ -27,6 +28,8 @@ import { aiApproved, everyoneIn, myAiMayRead } from '@/lib/ai-actions';
 import { aiFeaturesShown } from '@/lib/features';
 import { useCall } from '@/lib/calls';
 import { cautionFor } from '@/lib/caution';
+import { createScrollBus, reportTopRow } from '@/lib/chat-scroll';
+import { chatRuns, clockText, spaceAbove } from '@/lib/chat-time';
 import { isFeedback } from '@/lib/feedback';
 import { MAX_FILE_BYTES } from '@/lib/files';
 import { tapLight } from '@/lib/haptics';
@@ -268,6 +271,24 @@ export default function Chat() {
       )?.id ?? null,
     [messages, peer, me, friends],
   );
+  // Runs and days of the list (newest first), and the date that floats while it scrolls.
+  const today = useToday();
+  const runs = useMemo(() => chatRuns(thread, firstCautionId ? new Set([firstCautionId]) : undefined), [thread, firstCautionId]);
+  const [bus] = useState(() => createScrollBus());
+  // iPhone: the list itself knows which rows are in view, also far up a long chat. (In the browser it
+  // keeps old places when a new message moves the rows, so there onScroll reads the page instead.)
+  type Viewable = { viewableItems: { index: number | null; isViewable: boolean }[] };
+  const [viewability] = useState(() => [
+    { viewabilityConfig: { itemVisiblePercentThreshold: 1 }, onViewableItemsChanged: ({ viewableItems }: Viewable) => bus.onAnyViewable(viewableItems) },
+    { viewabilityConfig: { itemVisiblePercentThreshold: 93 }, onViewableItemsChanged: ({ viewableItems }: Viewable) => bus.onFullViewable(viewableItems) },
+  ]);
+  useEffect(() => () => bus.dispose(), [bus]);
+  // A new message moves the list a little (and opening the chat does): that is not the person scrolling.
+  const newest = thread[0]?.id;
+  useEffect(() => bus.quiet(), [bus, newest]);
+  // The width of the messages' area: bubbles take about 70% of it.
+  const [areaWidth, setAreaWidth] = useState(0);
+  const maxBubble = bubbleMax(areaWidth || windowWidth);
   const forwardTargets = useMemo(
     () => [
       ...contacts.filter((x) => !blocked.includes(x.pubkey)).map((x) => ({ room: x.pubkey, name: personName(x.pubkey, contacts) })),
@@ -1103,29 +1124,42 @@ ${text}` : text));
           </View>
         )}
 
+        <View style={s.listArea} onLayout={(e) => setAreaWidth(Math.round(e.nativeEvent.layout.width))}>
         <FlatList
           ref={list}
+          testID="chat-list"
           inverted
           data={thread}
+          extraData={today}
           keyExtractor={(m) => m.id}
           contentContainerStyle={s.list}
+          scrollEventThrottle={16}
+          onScroll={(e) => {
+            bus.onScroll(e.nativeEvent.contentOffset.y);
+            if (Platform.OS === 'web') reportTopRow(list.current?.getScrollableNode() as unknown as HTMLElement | undefined, bus);
+          }}
+          viewabilityConfigCallbackPairs={Platform.OS === 'web' ? undefined : viewability}
           onScrollToIndexFailed={(info) => {
             // The row is not drawn yet (far up the chat): get near it, then try again.
             list.current?.scrollToOffset({ offset: info.averageItemLength * info.index, animated: false });
             setTimeout(() => list.current?.scrollToIndex({ index: info.index, viewPosition: 0.5, animated: true }), 100);
           }}
-          renderItem={({ item }) => {
+          renderItem={({ item, index }) => {
             const mine = item.from === me;
+            const run = runs[index] ?? { day: false, first: true };
+            // Every row has its space above it, and the date label above that when a day starts here.
+            const frame = (node: ReactElement) => (
+              <View style={{ paddingTop: spaceAbove(run) }} {...({ dataSet: { row: index } } as object)}>
+                {run.day ? (
+                  <View style={s.dayRow}>
+                    <DayChip at={item.at} />
+                  </View>
+                ) : null}
+                {node}
+              </View>
+            );
             if (item.call || item.notice) {
-              return (
-                <View style={s.callRow}>
-                  <Text style={[s.callNote, item.call?.result === 'missed' && s.missed]}>
-                    {item.text}
-                    {'  '}
-                    {new Date(item.at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                  </Text>
-                </View>
-              );
+              return frame(<Chip text={`${item.text}  ${clockText(item.at)}`} missed={item.call?.result === 'missed'} />);
             }
             const unsent = mine && item.pending === 'unsent';
             const original = item.replyTo !== undefined ? byId.get(item.replyTo) : undefined;
@@ -1218,31 +1252,37 @@ ${text}` : text));
               !item.stamp &&
               !item.file.name &&
               (item.file.type.startsWith('image/') || item.file.type.startsWith('video/'));
-            const frameless = isStamp || (isVisualMedia && item.replyTo === undefined && !(group && !mine));
+            const frameless = isStamp || (isVisualMedia && item.replyTo === undefined);
+            const showName = !mine && run.first && (group || item.from !== peer);
+            const quoteAvatar = quoted ? contacts.find((x) => x.pubkey === quoted.from)?.avatar : undefined;
             const bubble = (
-              <View
-                style={[
-                  frameless ? s.stampBox : [s.bubble, mine ? s.mine : s.theirs],
-                  unsent && s.waiting,
-                  mine && !!item.pending && s.full,
-                  highlight === item.id && s.highlight,
-                ]}>
-                {(group || item.from !== peer) && !mine && (
-                  <Text style={s.author}>{groupAis.find((g) => g.ai === item.from)?.name ?? personName(item.from, contacts)}</Text>
-                )}
+              <BubbleBox
+                mine={mine}
+                tail={run.first}
+                frameless={frameless}
+                max={maxBubble}
+                name={showName ? (groupAis.find((g) => g.ai === item.from)?.name ?? personName(item.from, contacts)) : null}
+                style={[unsent && s.waiting, highlight === item.id && s.highlight]}>
                 {item.replyTo !== undefined &&
                   (quoted ? (
                     <Pressable style={s.quote} onPress={() => jumpTo(quoted.id)} role="button" testID="quote">
-                      <Text style={s.quoteName} numberOfLines={1}>
-                        {nameOf(quoted.from)}
-                      </Text>
-                      <Text style={s.quoteText} numberOfLines={1}>
-                        {firstLine(quoted)}
-                      </Text>
+                      <View style={s.quoteHead}>
+                        <Avatar name={nameOf(quoted.from)} file={quoteAvatar} size={24} />
+                        <View style={s.quoteBody}>
+                          <Text style={s.quoteInName} numberOfLines={1}>
+                            {nameOf(quoted.from)}
+                          </Text>
+                          <Text style={s.quoteText} numberOfLines={1}>
+                            {firstLine(quoted)}
+                          </Text>
+                        </View>
+                      </View>
+                      <View style={s.quoteRule} />
                     </Pressable>
                   ) : (
                     <View style={s.quote} testID="quote">
                       <Text style={s.quoteText}>このメッセージはありません</Text>
+                      <View style={s.quoteRule} />
                     </View>
                   ))}
                 {item.file ? (
@@ -1274,15 +1314,11 @@ ${text}` : text));
                     <Text style={s.aiMarkInline}>AIに読ませない</Text>
                   </View>
                 )}
-                <View style={s.footer}>
-                  {item.ai && <AiBadge model={item.ai.model} />}
-                  <Text style={s.time}>
-                    {unsent
-                      ? '未送信'
-                      : new Date(item.at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                  </Text>
-                </View>
-              </View>
+              </BubbleBox>
+            );
+            // The time sits outside the bubble, at its bottom (the AI mark above it).
+            const timeSlot = (
+              <TimeSlot mine={mine} text={unsent ? '未送信' : clockText(item.at)} above={item.ai ? <AiBadge model={item.ai.model} /> : undefined} />
             );
 
             // Sent (or someone else's): open dark panel by long press, right click or hover; swipe right to reply.
@@ -1347,28 +1383,27 @@ ${text}` : text));
                         />
                       </View>
                     )}
-                    <Pressable
-                      style={[
-                        s.row,
-                        mine ? s.rowMine : s.rowTheirs,
-                        swipeDx > 0 && { transform: [{ translateX: Math.min(swipeDx, 76) }] },
-                      ]}
-                      onLongPress={() => {
-                        if (!dragRef.current?.moved) setPressed(item.id);
-                      }}
-                      onHoverIn={() => hoverIn(item.id)}
-                      onHoverOut={() => hoverOut(item.id)}
-                      testID={highlight === item.id ? 'highlighted' : undefined}>
-                      {group && !mine && (
-                        <Avatar
+                    <View style={[s.line, mine && s.lineMine, swipeDx > 0 && { transform: [{ translateX: Math.min(swipeDx, 76) }] }]}>
+                      {!mine && (
+                        <AvatarSlot
+                          show={run.first}
                           name={personName(item.from, contacts)}
                           file={contacts.find((x) => x.pubkey === item.from)?.avatar}
-                          size={28}
                         />
                       )}
-                      {bubble}
-                      {hoverTools}
-                    </Pressable>
+                      <Pressable
+                        style={s.content}
+                        onLongPress={() => {
+                          if (!dragRef.current?.moved) setPressed(item.id);
+                        }}
+                        onHoverIn={() => hoverIn(item.id)}
+                        onHoverOut={() => hoverOut(item.id)}
+                        testID={highlight === item.id ? 'highlighted' : undefined}>
+                        {mine ? timeSlot : bubble}
+                        {mine ? bubble : timeSlot}
+                        {hoverTools}
+                      </Pressable>
+                    </View>
                   </View>
                   {actionPanel}
                 </View>
@@ -1398,8 +1433,8 @@ ${text}` : text));
                   row
                 );
 
-              if (item.id !== firstCautionId) return withStampOffer;
-              return (
+              if (item.id !== firstCautionId) return frame(withStampOffer);
+              return frame(
                 <View style={s.cautionWrap}>
                   <View style={s.cautionCard} testID="caution-card" aria-hidden={!!(pressed || hovered)}>
                     <View style={s.cautionHeader}>
@@ -1430,14 +1465,20 @@ ${text}` : text));
                 </View>
               );
             }
-            return (
-              <View style={s.mineWrap}>
-                <Pressable
-                  onPress={() => setOffered(offered === item.id ? null : item.id)}
-                  onLongPress={() => setOffered(item.id)}
-                  aria-label={unsent ? '未送信のメッセージ' : undefined}>
-                  {bubble}
-                </Pressable>
+            return frame(
+              <View style={[s.itemWrap, s.itemWrapMine]}>
+                <View style={[s.swipeLine, s.swipeLineMine]}>
+                  <View style={[s.line, s.lineMine]}>
+                    <Pressable
+                      style={s.content}
+                      onPress={() => setOffered(offered === item.id ? null : item.id)}
+                      onLongPress={() => setOffered(item.id)}
+                      aria-label={unsent ? '未送信のメッセージ' : undefined}>
+                      {timeSlot}
+                      {bubble}
+                    </Pressable>
+                  </View>
+                </View>
                 {offered === item.id && (
                   <View style={s.offer}>
                     <Pressable
@@ -1454,10 +1495,13 @@ ${text}` : text));
                     </Pressable>
                   </View>
                 )}
-              </View>
+              </View>,
             );
           }}
         />
+        <FloatingDate bus={bus} at={(i) => thread[i]?.at} ownLabelAtTop={(i) => !!runs[i]?.day} />
+        <ToBottom bus={bus} onPress={() => list.current?.scrollToOffset({ offset: 0, animated: true })} />
+        </View>
 
         {error && <Text style={s.error}>{error}</Text>}
 
@@ -2226,12 +2270,19 @@ const styles = (c: Palette) =>
     },
     callMenuRow: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 48, paddingHorizontal: 16 },
     callMenuText: { fontSize: 16, color: c.text },
-    list: { padding: 12, gap: 8 },
+    listArea: { flex: 1 },
+    list: { paddingHorizontal: 8, paddingVertical: 8 },
+    dayRow: { paddingBottom: 12 },
     itemWrap: { width: '100%', gap: 4 },
     itemWrapMine: { alignSelf: 'flex-end', alignItems: 'flex-end' },
     itemWrapTheirs: { alignSelf: 'flex-start', alignItems: 'flex-start' },
     // Full width, so the bubble's max width is a share of the screen, not of its own content.
     swipeLine: { flexDirection: 'row', alignItems: 'center', width: '100%' },
+    // The avatar and the messages of one row: they slide together when the row is swiped.
+    line: { flexDirection: 'row', alignItems: 'flex-start', maxWidth: '100%', userSelect: 'none' },
+    lineMine: { paddingRight: 6 },
+    // The bubble and its time: what the mouse and a long press act on. The tools of the mouse sit outside it.
+    content: { flexDirection: 'row', alignItems: 'flex-end', flexShrink: 1, position: 'relative' },
     swipeLineMine: { justifyContent: 'flex-end' },
     swipeReplyIcon: {
       width: 32,
@@ -2242,7 +2293,9 @@ const styles = (c: Palette) =>
       borderColor: c.line,
       alignItems: 'center',
       justifyContent: 'center',
-      marginRight: 6,
+      position: 'absolute',
+      left: 8,
+      top: 2,
       opacity: 0.65,
     },
     swipeReplyIconReady: {
@@ -2250,22 +2303,7 @@ const styles = (c: Palette) =>
       borderColor: c.accent,
       opacity: 1,
     },
-    row: { flexDirection: 'row', alignItems: 'center', gap: 6, maxWidth: '80%', userSelect: 'none' },
-    rowMine: { alignSelf: 'flex-end', justifyContent: 'flex-end' },
-    rowTheirs: { alignSelf: 'flex-start' },
-    bubble: {
-      flexShrink: 1,
-      borderRadius: 16,
-      paddingHorizontal: 12,
-      paddingVertical: 8,
-      borderWidth: 1,
-      borderColor: 'transparent',
-      userSelect: 'none',
-    },
-    stampBox: { flexShrink: 1, paddingVertical: 2, borderWidth: 1, borderColor: 'transparent' },
-    mine: { backgroundColor: c.mine, borderBottomRightRadius: 4 },
-    theirs: { backgroundColor: c.theirs, borderBottomLeftRadius: 4, borderColor: c.line },
-    highlight: { borderColor: c.accent, borderWidth: 2 },
+    highlight: { boxShadow: `0 0 0 2px ${c.accent}` },
     messagePanel: {
       flexDirection: 'row',
       flexWrap: 'wrap',
@@ -2277,9 +2315,11 @@ const styles = (c: Palette) =>
     },
     messagePanelMine: {
       alignSelf: 'flex-end',
+      marginRight: 6,
     },
     messagePanelTheirs: {
       alignSelf: 'flex-start',
+      marginLeft: 36,
     },
     panelCell: {
       width: 64,
@@ -2308,8 +2348,14 @@ const styles = (c: Palette) =>
       color: '#ffffff',
       fontWeight: '600',
     },
-    quote: { borderLeftWidth: 3, borderLeftColor: c.accent, paddingLeft: 8, marginBottom: 4, maxWidth: 260 },
+    // The quoted message at the top of the bubble: avatar, name and one line, a thin rule, then the text.
+    quote: { marginBottom: 7 },
+    quoteHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+    quoteBody: { flexShrink: 1 },
+    quoteRule: { height: StyleSheet.hairlineWidth, backgroundColor: c.muted, opacity: 0.3, marginTop: 7, marginHorizontal: -14 },
     quoteName: { fontSize: 12, color: c.accent, fontWeight: '600' },
+    // The name in a quote inside a bubble.
+    quoteInName: { fontSize: 12, color: c.text, fontWeight: '700' },
     quoteText: { fontSize: 13, color: c.muted },
     replyBar: {
       flexDirection: 'row',
@@ -2324,21 +2370,16 @@ const styles = (c: Palette) =>
     replyBody: { flex: 1 },
     replyClose: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
     text: { fontSize: 16, color: c.text, lineHeight: 22, userSelect: 'none' },
-    author: { fontSize: 12, color: c.accent, fontWeight: '600', marginBottom: 2 },
-    footer: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-end', gap: 6, marginTop: 2 },
     noAiMark: { flexDirection: 'row', alignItems: 'center', gap: 3, marginTop: 4 },
     aiMarkInline: { fontSize: 11, color: c.muted },
     aiGroupBtn: { minHeight: 36, borderRadius: 18, paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: c.line },
     aiGroupBtnMain: { backgroundColor: c.accent, borderColor: c.accent },
     aiGroupBtnText: { fontSize: 13, fontWeight: '600', color: c.text },
     aiGroupBtnTextMain: { color: '#ffffff' },
-    time: { fontSize: 11, color: c.muted },
     waiting: { opacity: 0.6 },
-    full: { maxWidth: '100%' },
-    mineWrap: { alignSelf: 'flex-end', alignItems: 'flex-end', maxWidth: '78%' },
-    theirsWrap: { alignSelf: 'flex-start', alignItems: 'flex-start', maxWidth: '88%' },
-    offer: { flexDirection: 'row', justifyContent: 'flex-end', gap: 4 },
-    offerTheirs: { justifyContent: 'flex-start' },
+    theirsWrap: { width: '100%' },
+    offer: { flexDirection: 'row', justifyContent: 'flex-end', gap: 4, marginRight: 6 },
+    offerTheirs: { justifyContent: 'flex-start', marginLeft: 36, marginRight: 0 },
     stampPanel: {
       gap: 10,
       padding: 12,
@@ -2665,8 +2706,5 @@ const styles = (c: Palette) =>
     },
     disabled: { opacity: 0.4 },
     callText: { fontSize: 15, color: c.accent, fontWeight: '600' },
-    callRow: { alignSelf: 'center', paddingVertical: 2 },
-    callNote: { fontSize: 13, color: c.muted },
-    missed: { color: c.accent },
     sendText: { color: c.onAccent, fontSize: 15, fontWeight: '600' },
   });

@@ -16,7 +16,9 @@ export const Colors = {
     onAccent: '#ffffff',
     danger: '#ba1a1a',
     mine: '#a1f4c8',
-    theirs: '#ffffff',
+    theirs: '#e4ebe4',
+    // The small round label for a date or a call in the chat.
+    pill: '#dfe7df',
     nostr: '#7c2eda',
     // The desktop layout: the rail of icons, a row under the mouse, the open chat in the list.
     // Steps of ground, darkest to lightest: rail, pane (the list column), background (the open screen). No lines between them.
@@ -35,7 +37,8 @@ export const Colors = {
     onAccent: '#003824',
     danger: '#e05245',
     mine: '#005236',
-    theirs: '#1b211d',
+    theirs: '#262d28',
+    pill: '#0a0d0b',
     nostr: '#d8b9ff',
     rail: '#070908',
     pane: '#0d100e',

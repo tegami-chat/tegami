@@ -150,9 +150,10 @@ function preferOpenScreen(page) {
 }
 
 async function newUser(browser, { prf = true, wrap = {}, authenticator = true, origin = ORIGIN, desktop = false, askName = false } = {}) {
-  const context = await browser.newContext(
-    SHOTS ? { viewport: { width: 390, height: 760 }, deviceScaleFactor: 2 } : NARROW ? { viewport: { width: 390, height: 760 } } : { viewport: { width: 1280, height: 800 } },
-  );
+  const context = await browser.newContext({
+    ...(SHOTS ? { viewport: { width: 390, height: 760 }, deviceScaleFactor: 2 } : NARROW ? { viewport: { width: 390, height: 760 } } : { viewport: { width: 1280, height: 800 } }),
+    ...(CHAT_SHOTS ? { deviceScaleFactor: 2 } : {}),
+  });
   await context.addInitScript(wrapper(wrap));
   await context.addInitScript(RECORDER);
   // The first account is asked for a name once (and the name goes out in profile cards); most tests are about something else, so it counts as asked.
@@ -609,6 +610,39 @@ async function inboxOf(secret, ready = () => true) {
   throw new Error('the messages did not reach the relay');
 }
 
+
+// CHAT_SHOTS=<folder> saves photos of the chat screens (phone and wide, dark and light) for comparing with the model.
+const CHAT_SHOTS = process.env.CHAT_SHOTS;
+async function chatShot(page, name, { w = 390, h = 844, dark = true, settle = 600 } = {}) {
+  if (!CHAT_SHOTS) return;
+  mkdirSync(CHAT_SHOTS, { recursive: true });
+  const size = page.viewportSize();
+  // A different width is a different layout (the chat opens again): the caller opens the chat after changing it.
+  if (size.width !== w || size.height !== h) await page.setViewportSize({ width: w, height: h });
+  await page.emulateMedia({ colorScheme: dark ? 'dark' : 'light' });
+  await page.waitForTimeout(settle);
+  await page.screenshot({ path: join(CHAT_SHOTS, `${name}-${dark ? 'dark' : 'light'}-${w}.png`) });
+}
+/**
+ * Rewrites the times of the messages kept on this device (the test build can read and write its
+ * store): `plan` maps a text to its new time; `fillerTimes` adds one older message each, so the list can scroll.
+ */
+async function retime(page, plan, fillerTimes = [], patch = {}) {
+  await page.evaluate(
+    async ({ plan, fillerTimes, patch }) => {
+      const list = JSON.parse(__tegamiStore.getItem('tegami.messages'));
+      const base = list.find((m) => !m.notice && !m.call && m.from !== list[0].from) ?? list[0];
+      // (Called again, it replaces the fillers instead of adding more with the same ids.)
+      const filler = fillerTimes.map((at, i) => ({ ...base, id: `fill-${String(i).padStart(3, "0")}`.padEnd(64, "0"), text: `ふつう${i}`, at }));
+      const out = [...list.filter((m) => !m.id.startsWith('fill-')).map((m) => ({ ...m, ...(m.text in plan ? { at: plan[m.text] } : {}), ...(patch[m.text] ?? {}) })), ...filler].sort((x, y) => x.at - y.at);
+      __tegamiStore.setItem('tegami.messages', JSON.stringify(out));
+      await __tegamiStore.flush();
+    },
+    { plan, fillerTimes, patch },
+  );
+  await page.reload();
+}
+
 // ---------- tests ----------
 
 const results = [];
@@ -621,7 +655,7 @@ async function test(name, fn) {
     console.log(`  ok    ${name}`);
   } catch (e) {
     results.push([name, false]);
-    console.log(`  FAIL  ${name}\n        ${e.message.split('\n').slice(0, process.env.ONLY ? 8 : 1).join('\n        ')}`);
+    console.log(`  FAIL  ${name}\n        ${e.message.split("\n").slice(0, process.env.ONLY ? 8 : 1).join("\n        ")}${process.env.ONLY ? "\n" + String(e.stack).split("\n").filter((l) => l.includes("web.test.mjs")).slice(0, 2).join("\n") : ""}`);
   }
 }
 function assert(cond, msg) {
@@ -2981,7 +3015,8 @@ async function main() {
       const reply = stored.find((m) => m.text === 'それに返信');
       assert(reply.replyTo === orig.id, `replyTo: ${reply.replyTo} vs ${orig.id}`);
       const quote = b.page.getByTestId('quote');
-      assert((await quote.innerText()).replace(/\s+/g, ' ').trim() === 'ばく 最初のメッセージ', `quote: ${await quote.innerText()}`);
+      // The round avatar (its first letter) comes first, then the name and the line.
+      assert((await quote.innerText()).replace(/\s+/g, ' ').trim() === 'ば ばく 最初のメッセージ', `quote: ${await quote.innerText()}`);
       // The original bubble (not the quote): is it on the screen?
       const originalInView = () =>
         b.page.evaluate(() =>
@@ -3100,11 +3135,390 @@ async function main() {
       await c.page.getByText('家族').click();
       await waitText(c.page, '了解です');
       const quote = c.page.getByTestId('quote');
-      assert((await quote.innerText()).replace(/\s+/g, ' ').trim() === 'あきら みんなへ', `quote: ${await quote.innerText()}`);
+      assert((await quote.innerText()).replace(/\s+/g, ' ').trim() === 'あ あきら みんなへ', `quote: ${await quote.innerText()}`);
       await quote.click();
       await c.page.getByTestId('highlighted').waitFor({ timeout: 5000 });
       assert((await c.page.getByTestId('highlighted').innerText()).includes('二行目'), 'the original is not marked');
       for (const u of [a, b, c]) await u.context.close();
+    });
+
+    await test('Chat look: the time beside the bubble, a label for each day, runs with one tail, the date that floats only while scrolling, the button to the bottom, long words', async () => {
+      const { clockText: clockOf, dayLabel: labelOf } = await import('../src/lib/chat-time.ts');
+      const a = await person(browser, 'テストA');
+      const b = await person(browser, 'テストB');
+      await befriend(a, b);
+      const sendText = async (u, t) => {
+        await u.page.getByPlaceholder('メッセージ').fill(t);
+        await button(u.page, '送る').click();
+      };
+      await sendText(a, 'あ1');
+      await sendText(a, 'あ2');
+      await befriend(b, a);
+      await waitText(b.page, 'あ2');
+      const LONG = 'a'.repeat(150);
+      for (const t of ['び1', 'び2', 'び3', LONG]) await sendText(b, t);
+      await waitText(a.page, LONG);
+      // A photo from each of us (a picture drawn in the page).
+      const png = Buffer.from(
+        await a.page.evaluate(() => {
+          const c = document.createElement('canvas');
+          c.width = 600;
+          c.height = 400;
+          const g = c.getContext('2d');
+          g.fillStyle = '#b5452f';
+          g.fillRect(0, 0, 600, 400);
+          g.fillStyle = '#ffffff';
+          g.fillRect(100, 100, 200, 120);
+          return c.toDataURL('image/png').split(',')[1];
+        }),
+        'base64',
+      );
+      for (const u of [a, b]) {
+        const chooser = u.page.waitForEvent('filechooser');
+        await button(u.page, '写真').click();
+        await (await chooser).setFiles({ name: 'p.png', mimeType: 'image/png', buffer: png });
+        await u.page.waitForFunction(() => document.querySelectorAll('img[alt="写真"]').length >= 1, null, { timeout: 15000 });
+      }
+      await a.page.waitForFunction(() => document.querySelectorAll('img[alt="写真"]').length >= 2, null, { timeout: 15000 });
+      await a.page.waitForTimeout(500);
+
+      // Times: three days ago, yesterday, today (this computer's local time), and 28 older messages so the list can scroll.
+      const now = new Date();
+      const nowSec = Math.floor(now.getTime() / 1000);
+      const dayAt = (ago, h, mi, sec = 0) => Math.floor(new Date(now.getFullYear(), now.getMonth(), now.getDate() - ago, h, mi, sec).getTime() / 1000);
+      const plan = { び1: dayAt(3, 23, 6, 10), び2: dayAt(3, 23, 7, 5), あ1: dayAt(1, 10, 0, 5), あ2: dayAt(1, 10, 0, 40), び3: Math.min(dayAt(0, 0, 41), nowSec - 90) };
+      const fillerTimes = Array.from({ length: 28 }, (_, i) => dayAt(5 + (i >> 2), 9 + (i % 4), i));
+      // Two messages are marked as written by an AI (the AI mark goes above the time).
+      await retime(a.page, plan, fillerTimes, { び3: { ai: { model: 'Claude' } }, あ2: { ai: { model: 'Claude' } } });
+      await a.page.goto(`${ORIGIN}/chat/${b.hex}`);
+      await a.page.getByPlaceholder('メッセージ').waitFor();
+      await waitText(a.page, LONG);
+
+      const box = (text) =>
+        a.page.evaluate((t) => {
+          const el = [...document.querySelectorAll('[data-testid="bubble"]')].filter((e) => e.innerText.trim() === t).pop();
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          const content = el.parentElement.parentElement;
+          const time = content.querySelector('[data-testid="time"]')?.getBoundingClientRect();
+          return {
+            bubble: { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width },
+            time: time ? { left: time.left, right: time.right, top: time.top, bottom: time.bottom, text: content.querySelector('[data-testid="time"]').innerText.trim() } : null,
+            tails: el.querySelectorAll('[data-testid="tail"]').length,
+            innerWidth,
+          };
+        }, text);
+
+      // The time is outside the bubble, level with its bottom: right of someone else's, left of mine.
+      const b1 = await box('び1');
+      assert(b1.time.text === clockOf(plan['び1']), `the time of び1: ${b1.time.text} (want ${clockOf(plan['び1'])})`);
+      assert(b1.time.left >= b1.bubble.right && b1.time.right <= b1.innerWidth, 'the time of a message from the other person is not right of the bubble');
+      assert(Math.abs(b1.time.bottom - b1.bubble.bottom) <= 4, `the time is not level with the bubble's bottom: ${b1.time.bottom} vs ${b1.bubble.bottom}`);
+      const m1 = await box('あ1');
+      assert(m1.time.text === clockOf(plan['あ1']) && m1.time.right <= m1.bubble.left, 'my time is not left of my bubble');
+      assert((await text(a.page)).includes('0:41') || nowSec - 90 < dayAt(0, 0, 41), 'a time before 10 is padded or missing (0:41)');
+
+      // A run (same sender, same minute) has one tail, on its first message; another minute starts a new run.
+      const m2 = await box('あ2');
+      assert(m1.tails === 1 && m2.tails === 0, `tails of あ1 and あ2: ${m1.tails} ${m2.tails}`);
+      const b2 = await box('び2');
+      assert(b1.tails === 1 && b2.tails === 1, `tails of び1 and び2: ${b1.tails} ${b2.tails}`);
+      // The space: 6 inside a run, 12 between runs.
+      assert(m2.bubble.top - m1.bubble.bottom >= 5 && m2.bubble.top - m1.bubble.bottom <= 7, `inside a run: ${m2.bubble.top - m1.bubble.bottom}`);
+      assert(b2.bubble.top - b1.bubble.bottom >= 11 && b2.bubble.top - b1.bubble.bottom <= 13, `between runs: ${b2.bubble.top - b1.bubble.bottom}`);
+      // Bubbles take about 70% of the chat and at most 520; a long word stays inside, and its time with it.
+      const long = await box(LONG);
+      assert(long.bubble.width <= 520 && long.bubble.right <= long.innerWidth && long.time.right <= long.innerWidth, `a long word pushed things out: ${JSON.stringify(long)}`);
+
+      // A photo has no frame and no tail: rounded corners, the time beside it at its bottom. The AI mark sits above the time, outside the bubble.
+      await a.page.waitForFunction(() => document.querySelectorAll('img[alt="写真"]').length >= 2, null, { timeout: 15000 });
+      const media = await a.page.evaluate(() =>
+        [...document.querySelectorAll('img[alt="写真"]')].map((img) => {
+          const r = img.getBoundingClientRect();
+          let content = img;
+          while (content && !content.querySelector('[data-testid="time"]')) content = content.parentElement;
+          const t = content.querySelector('[data-testid="time"]').getBoundingClientRect();
+          let round = 0;
+          for (let e = img, n = 0; e && n < 4; e = e.parentElement, n++) round = Math.max(round, parseFloat(getComputedStyle(e).borderRadius) || 0);
+          return { framed: !!img.closest('[data-testid="bubble"]'), round, outside: t.left >= r.right - 1 || t.right <= r.left + 1, bottom: Math.abs(t.bottom - r.bottom) };
+        }),
+      );
+      assert(media.length >= 2 && media.every((m) => !m.framed && m.round >= 11 && m.outside && m.bottom <= 4), `photos: ${JSON.stringify(media)}`);
+      const marks = await a.page.evaluate(() =>
+        [...document.querySelectorAll('[data-testid="ai-written"]')].map((m) => {
+          const content = m.closest('[data-testid="time"]');
+          const t = content.getBoundingClientRect();
+          const r = m.getBoundingClientRect();
+          return { inTime: !!content, aboveText: r.bottom <= t.bottom - 8, bubble: !!m.closest('[data-testid="bubble"]') };
+        }),
+      );
+      assert(marks.length === 2 && marks.every((m) => m.inTime && m.aboveText && !m.bubble), `AI marks: ${JSON.stringify(marks)}`);
+
+      // One round label for each day, in order; today and yesterday by name.
+      const chips = async () => a.page.getByTestId('day-chip').allInnerTexts();
+      // (The list draws only the rows near the bottom, so the labels in view are the newest days, in order.)
+      const allTimes = [...Object.values(plan), ...fillerTimes, nowSec].sort((x, y) => y - x);
+      const days = [...new Set(allTimes.map((t) => labelOf(t, nowSec)))];
+      const got = (await chips()).map((x) => x.trim());
+      assert(got.length >= 3 && got.join('|') === days.slice(0, got.length).join('|'), `the labels ${got} vs the newest days ${days.slice(0, got.length)}`);
+      assert(got[0] === '今日' && got[1] === '昨日', `labels: ${got}`);
+
+      // The date that floats: not shown when the chat opens or a new message comes; shown while scrolling, gone after it stops.
+      const floatOpacity = () => a.page.evaluate(() => Number(getComputedStyle(document.querySelector('[data-testid="floating-date"]')).opacity));
+      const list = a.page.getByTestId('chat-list');
+      await a.page.waitForTimeout(1200);
+      assert((await floatOpacity()) === 0, 'the floating date shows when the chat opens');
+      await sendText(b, 'さいごの一通');
+      await waitText(a.page, 'さいごの一通');
+      await a.page.waitForTimeout(700);
+      assert((await floatOpacity()) === 0, 'the floating date shows for a new message');
+      assert((await a.page.getByRole('button', { name: '最新のメッセージへ' }).count()) === 0, 'the button to the bottom shows at the bottom');
+      await list.evaluate((el) => (el.scrollTop = 900));
+      await a.page.waitForTimeout(500);
+      // (If a label happens to be right at the top, move on a little: then the floating date must show.)
+      if ((await floatOpacity()) < 0.9) await list.evaluate((el) => (el.scrollTop += 70));
+      await a.page.waitForFunction(() => Number(getComputedStyle(document.querySelector('[data-testid="floating-date"]')).opacity) > 0.9, null, { timeout: 3000 });
+      const floating = (await a.page.getByTestId('floating-date').innerText()).trim();
+      assert(/^(今日|昨日|(\d{4}\/)?\d{1,2}\/\d{1,2}\([日月火水木金土]\))$/.test(floating), `the floating date is not a day label: ${floating}`);
+      const fr = await a.page.getByTestId('floating-date').evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const l = document.querySelector('[data-testid="chat-list"]').getBoundingClientRect();
+        return { top: r.top - l.top, pointer: getComputedStyle(el).pointerEvents, mid: Math.abs((r.left + r.right) / 2 - (l.left + l.right) / 2) };
+      });
+      assert(fr.pointer === 'none' && fr.top >= 0 && fr.top <= 12 && fr.mid <= 2, `the floating date: ${JSON.stringify(fr)}`);
+      await a.page.waitForFunction(() => Number(getComputedStyle(document.querySelector('[data-testid="floating-date"]')).opacity) < 0.05, null, { timeout: 4000 });
+      // The button to the bottom: far up, it shows; it takes the list to the newest message.
+      const down = a.page.getByRole('button', { name: '最新のメッセージへ' });
+      await down.waitFor({ timeout: 3000 });
+      const dr = await down.boundingBox();
+      assert(Math.round(dr.width) === 36 && Math.round(dr.height) === 36, `the button is ${dr.width} x ${dr.height}`);
+      await down.click();
+      await a.page.waitForFunction(() => document.querySelector('[data-testid="chat-list"]').scrollTop < 5, null, { timeout: 4000 });
+      await down.waitFor({ state: 'detached', timeout: 3000 });
+
+      // The same day's own label in full view at the top: the floating date stays away; a little further, it shows again.
+      const opacityNow = () => a.page.evaluate(() => Number(getComputedStyle(document.querySelector('[data-testid="floating-date"]')).opacity));
+      await list.evaluate((el) => (el.scrollTop = 700));
+      await a.page.waitForTimeout(500);
+      const rel = await a.page.evaluate(() => {
+        const l = document.querySelector('[data-testid="chat-list"]').getBoundingClientRect();
+        const tops = [...document.querySelectorAll('[data-testid="day-chip"]')].map((c) => c.getBoundingClientRect().top - l.top).filter((t) => t > 24);
+        return Math.min(...tops);
+      });
+      await list.evaluate((el, k) => (el.scrollTop -= k), rel - 9);
+      await a.page.waitForTimeout(450);
+      for (let i = 0; i < 3; i++) {
+        assert((await opacityNow()) < 0.1, 'the floating date shows over its own label at the top');
+        await a.page.waitForTimeout(100);
+      }
+      await list.evaluate((el) => (el.scrollTop += 90));
+      await a.page.waitForFunction(() => Number(getComputedStyle(document.querySelector('[data-testid="floating-date"]')).opacity) > 0.9, null, { timeout: 3000 });
+      await list.evaluate((el) => (el.scrollTop = 0));
+      if (CHAT_SHOTS) {
+        // Photos for comparing with the model: phone size (dark, light, scrolling, stopped), then wide.
+        const open = async () => {
+          await a.page.goto(`${ORIGIN}/chat/${b.hex}`);
+          await a.page.getByPlaceholder('メッセージ').waitFor();
+          await a.page.waitForTimeout(1300);
+        };
+        await a.page.setViewportSize({ width: 390, height: 844 });
+        await open();
+        await chatShot(a.page, 'one-to-one', { settle: 100 });
+        await chatShot(a.page, 'one-to-one', { dark: false, settle: 100 });
+        await chatShot(a.page, 'one-to-one', { settle: 100 });
+        await a.page.getByTestId('chat-list').evaluate((el) => (el.scrollTop = 600));
+        await a.page.waitForTimeout(200);
+        await chatShot(a.page, 'one-to-one-scrolling', { settle: 0 });
+        await a.page.waitForTimeout(1500);
+        await chatShot(a.page, 'one-to-one-stopped', { settle: 0 });
+        await a.page.setViewportSize({ width: 1280, height: 800 });
+        await open();
+        await chatShot(a.page, 'one-to-one', { w: 1280, h: 800, settle: 100 });
+      }
+      for (const u of [a, b]) await u.context.close();
+    });
+
+    await test('Chat look in a group: the name above the first bubble of a run only, the quote with the avatar and a rule, the day labels', async () => {
+      const { clockText: clockOf } = await import('../src/lib/chat-time.ts');
+      const a = await person(browser, 'テストA');
+      const b = await person(browser, 'テストB');
+      const c = await person(browser, 'テストC');
+      for (const [x, y] of [[a, b], [a, c], [b, a], [c, a], [b, c], [c, b]]) await befriend(x, y);
+      const sendText = async (u, t) => {
+        await u.page.getByPlaceholder('メッセージ').fill(t);
+        await button(u.page, '送る').click();
+      };
+      await a.page.goto(ORIGIN + '/group');
+      await a.page.getByPlaceholder('グループの名前').fill('テストの三人');
+      await a.page.getByRole('checkbox', { name: 'テストB' }).click();
+      await a.page.getByRole('checkbox', { name: 'テストC' }).click();
+      await button(a.page, '作る').click();
+      await sendText(a, 'みんなへ');
+      const openGroup = async (u) => {
+        await u.page.goto(ORIGIN + '/');
+        await waitText(u.page, 'テストの三人');
+        await u.page.getByText('テストの三人', { exact: true }).first().click();
+        await u.page.getByPlaceholder('メッセージ').waitFor();
+      };
+      await openGroup(b);
+      await waitText(b.page, 'みんなへ');
+      await sendText(b, 'こんにちは');
+      await sendText(b, 'ひとつ');
+      await openGroup(c);
+      await waitText(c.page, 'ひとつ');
+      await sendText(c, 'どうも');
+      await waitText(a.page, 'どうも');
+      // A replies to B's first message.
+      await a.page.getByText('こんにちは', { exact: true }).last().click({ button: 'right' });
+      await button(a.page, 'リプライ').click();
+      await sendText(a, 'それです');
+      await waitText(a.page, 'それです');
+      await a.page.waitForTimeout(500);
+
+      const now = new Date();
+      const nowSec = Math.floor(now.getTime() / 1000);
+      const dayAt = (ago, h, mi, sec = 0) => Math.floor(new Date(now.getFullYear(), now.getMonth(), now.getDate() - ago, h, mi, sec).getTime() / 1000);
+      // At the start of a minute, so the two messages 20 seconds apart share one minute.
+      const base = Math.floor(Math.min(dayAt(0, 0, 5, 10), nowSec - 400) / 60) * 60 + 10;
+      const plan = {
+        'テストAがグループを作りました。': dayAt(1, 23, 57),
+        みんなへ: dayAt(1, 23, 58, 30),
+        こんにちは: base,
+        ひとつ: base + 20,
+        どうも: base + 150,
+      };
+      await retime(a.page, plan);
+      await openGroup(a);
+      await waitText(a.page, 'それです');
+      await a.page.waitForTimeout(1000);
+
+      const info = await a.page.evaluate(() => {
+        const bubbles = [...document.querySelectorAll('[data-testid="bubble"]')];
+        const names = [...document.querySelectorAll('div,span')].filter((e) => !e.children.length && ['テストB', 'テストC'].includes(e.innerText.trim()) && !e.closest('[data-testid="bubble"]') && !e.closest('[role="tablist"]'));
+        const named = (name) => names.filter((e) => e.innerText.trim() === name && e.getBoundingClientRect().left > 30 && e.closest('[data-testid="chat-list"]'));
+        const bubbleOf = (t) => bubbles.filter((b) => b.innerText.includes(t)).pop();
+        const above = (name, t) => {
+          const n = named(name).map((e) => e.getBoundingClientRect());
+          const r = bubbleOf(t)?.getBoundingClientRect();
+          return !!r && n.some((x) => x.bottom <= r.top + 1 && r.top - x.bottom < 12 && Math.abs(x.left - r.left) < 12);
+        };
+        return {
+          bNames: named('テストB').length,
+          cNames: named('テストC').length,
+          nameAboveFirstB: above('テストB', 'こんにちは'),
+          nameAboveC: above('テストC', 'どうも'),
+          avatarsInList: [...document.querySelectorAll('[data-testid="chat-list"] img, [data-testid="chat-list"] [aria-label]')].length,
+          quote: document.querySelector('[data-testid="quote"]')?.innerText.replace(/\s+/g, ' ').trim(),
+          quoteRule: !!document.querySelector('[data-testid="quote"] > div:last-child') && document.querySelector('[data-testid="quote"] > div:last-child').getBoundingClientRect().height <= 1.5,
+          inBubble: bubbles.some((b) => ['テストB', 'テストC'].some((n) => b.innerText.trim().split('\n')[0] === n && b.innerText.trim() !== n && !b.querySelector('[data-testid="quote"]'))),
+        };
+      });
+      // B wrote two messages in one minute: one name above the first only; C one name.
+      assert(info.nameAboveFirstB && info.nameAboveC, `the names are not above the bubbles: ${JSON.stringify(info)}`);
+      assert(info.bNames === 1 && info.cNames === 1, `names shown: B ${info.bNames}, C ${info.cNames}`);
+      assert(!info.inBubble, 'a name is inside a bubble');
+      assert(info.quote === 'テ テストB こんにちは', `the quote: ${info.quote}`);
+      assert(info.quoteRule, 'the quote has no thin rule under it');
+      // The time of a message in the group, and the day labels (yesterday, today).
+      const chips = (await a.page.getByTestId('day-chip').allInnerTexts()).map((x) => x.trim());
+      assert(chips.includes('今日') && chips.includes('昨日'), `the day labels: ${chips}`);
+      assert((await text(a.page)).includes(clockOf(plan['こんにちは'])), 'the time of こんにちは is missing');
+      // Tapping the quote still jumps to the original and marks it.
+      await a.page.getByTestId('quote').click();
+      await a.page.getByTestId('highlighted').waitFor({ timeout: 5000 });
+      await a.page.getByTestId('highlighted').waitFor({ state: 'detached', timeout: 5000 });
+      if (CHAT_SHOTS) {
+        await a.page.setViewportSize({ width: 390, height: 844 });
+        await openGroup(a);
+        await a.page.waitForTimeout(800);
+        await chatShot(a.page, 'group', { settle: 100 });
+        await chatShot(a.page, 'group', { dark: false, settle: 100 });
+        await a.page.setViewportSize({ width: 1280, height: 800 });
+        await openGroup(a);
+        await a.page.waitForTimeout(800);
+        await chatShot(a.page, 'group', { w: 1280, h: 800, settle: 100 });
+      }
+      for (const u of [a, b, c]) await u.context.close();
+    });
+
+    await test('Chat look in the chat with the AI on the phone: the same bubbles, the time beside them, a label for each day', async () => {
+      const u = await person(browser, 'テストA');
+      const p = u.page;
+      await p.goto(ORIGIN + '/ai/phone');
+      await waitText(p, 'AnthropicのAPIキーを作る');
+      await p.getByLabel('APIキー', { exact: true }).fill('sk-ant-test-0000000000000000wxyz');
+      await button(p, 'APIキーを保存').click();
+      await waitText(p, '最後の4文字：wxyz');
+      const now = new Date();
+      const dayAt = (ago, h, mi, sec = 0) => Math.floor(new Date(now.getFullYear(), now.getMonth(), now.getDate() - ago, h, mi, sec).getTime() / 1000);
+      // 40 older lines on yesterday (one day, so one label), so the list can scroll.
+      const older = Array.from({ length: 40 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', text: `ふつう${i}`, at: dayAt(1, 6, i) }));
+      const lines = [
+        ...older,
+        { role: 'user', text: 'おはよう', at: dayAt(1, 8, 30, 5) },
+        { role: 'assistant', text: 'おはようございます。', at: dayAt(1, 8, 30, 20) },
+        { role: 'assistant', text: '今日の予定を聞かせてください。', at: dayAt(1, 8, 30, 40) },
+        { role: 'user', text: '午後に打ち合わせです', at: dayAt(1, 8, 31, 10) },
+        { role: 'assistant', text: 'わかりました。', at: Math.min(dayAt(0, 0, 20), Math.floor(now.getTime() / 1000) - 60) },
+      ];
+      await p.evaluate(async (lines) => {
+        __tegamiStore.setItem('tegami.ai.phoneChat', JSON.stringify(lines));
+        await __tegamiStore.flush();
+      }, lines);
+      await p.goto(ORIGIN + '/ai/phone-chat');
+      await waitText(p, 'わかりました。');
+      await p.waitForTimeout(600);
+      const got = await p.evaluate(() => {
+        const bubbles = [...document.querySelectorAll('[data-testid="bubble"]')];
+        const one = (t) => {
+          const el = bubbles.find((b) => b.innerText.trim() === t);
+          const r = el.getBoundingClientRect();
+          const content = el.parentElement.parentElement;
+          const tm = content.querySelector('[data-testid="time"]');
+          const q = tm.getBoundingClientRect();
+          return { tails: el.querySelectorAll('[data-testid="tail"]').length, time: tm.innerText.trim(), timeOutside: q.left >= r.right - 1 || q.right <= r.left + 1, bottom: Math.abs(q.bottom - r.bottom) };
+        };
+        return {
+          chips: [...document.querySelectorAll('[data-testid="day-chip"]')].map((e) => e.innerText.trim()),
+          first: one('おはよう'),
+          reply1: one('おはようございます。'),
+          reply2: one('今日の予定を聞かせてください。'),
+          last: one('わかりました。'),
+        };
+      });
+      assert(got.chips.join('|') === '昨日|今日', `the day labels: ${got.chips}`);
+      assert(got.first.time === '8:30' && got.first.timeOutside && got.first.bottom <= 4, `my first line: ${JSON.stringify(got.first)}`);
+      // The AI's two lines in one minute are one run: a tail on the first only.
+      assert(got.reply1.tails === 1 && got.reply2.tails === 0 && got.last.tails === 1, `tails: ${got.reply1.tails} ${got.reply2.tails} ${got.last.tails}`);
+      // The date that floats and the button to the newest line: none at the bottom or when the chat opens.
+      const floatOpacity = () => p.evaluate(() => Number(getComputedStyle(document.querySelector('[data-testid="floating-date"]')).opacity));
+      const scroller = p.getByTestId('phone-chat-list');
+      await p.waitForTimeout(900);
+      assert((await floatOpacity()) === 0, 'the floating date shows when the chat opens');
+      assert((await p.getByRole('button', { name: '最新のメッセージへ' }).count()) === 0, 'the button shows at the bottom');
+      await scroller.evaluate((el) => (el.scrollTop = 300));
+      await p.waitForFunction(() => Number(getComputedStyle(document.querySelector('[data-testid="floating-date"]')).opacity) > 0.9, null, { timeout: 3000 });
+      assert((await p.getByTestId('floating-date').innerText()).trim() === '昨日', 'the floating date is not 昨日');
+      await p.getByRole('button', { name: '最新のメッセージへ' }).waitFor({ timeout: 3000 });
+      await p.waitForFunction(() => Number(getComputedStyle(document.querySelector('[data-testid="floating-date"]')).opacity) < 0.05, null, { timeout: 4000 });
+      // At the very top the first row's own label is in view: no second one floats over it.
+      await scroller.evaluate((el) => (el.scrollTop = 0));
+      await p.waitForTimeout(450);
+      for (let i = 0; i < 3; i++) {
+        assert((await floatOpacity()) < 0.1, 'the floating date shows over its own label');
+        await p.waitForTimeout(100);
+      }
+      await p.getByRole('button', { name: '最新のメッセージへ' }).click();
+      await p.getByRole('button', { name: '最新のメッセージへ' }).waitFor({ state: 'detached', timeout: 4000 });
+      await p.waitForFunction(() => { const el = document.querySelector('[data-testid="phone-chat-list"]'); return el.scrollHeight - el.clientHeight - el.scrollTop < 5; }, null, { timeout: 4000 });
+      if (CHAT_SHOTS) {
+        await p.setViewportSize({ width: 390, height: 844 });
+        await p.goto(ORIGIN + '/ai/phone-chat');
+        await waitText(p, 'わかりました。');
+        await chatShot(p, 'phone-chat', { settle: 600 });
+        await chatShot(p, 'phone-chat', { dark: false, settle: 100 });
+      }
+      await u.context.close();
     });
 
     await test('Search: across chats, ignoring width, case and kana; chat names; opening a result marks it; nothing found', async () => {
