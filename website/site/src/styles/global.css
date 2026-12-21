@@ -294,12 +294,13 @@ html.dark { background-color: #101311; color-scheme: dark; }
 
 /* ---- The retention lists on /privacy: one row = a title and three labelled values. ---- */
 @layer components {
-  .data-row { display: grid; gap: 0.75rem; padding: 1rem; font-size: 0.875rem; line-height: 1.25rem; }
+  .data-row { display: grid; gap: 0.75rem; padding: 1.25rem 1rem; font-size: 0.875rem; line-height: 1.5rem; }
   .data-row > * { margin: 0 !important; }
   .data-row p { color: var(--c-fg-muted); }
-  .data-row > p:first-child { @apply emphasis; }
-  .data-row span.label { display: block; font-size: 0.75rem; line-height: 1rem; font-weight: 600; color: var(--c-fg-muted); }
-  @media (width >= 40rem) { .data-row { grid-template-columns: 1fr 1.4fr 1.2fr 1fr; } }
+  .data-row > p:first-child { @apply emphasis; font-size: 1rem; }
+  .data-row span.label { display: block; font-size: 0.75rem; line-height: 1.5rem; font-weight: 600; color: var(--c-fg-muted); }
+  /* The label beside its text, so a long text gets the width of the page. */
+  @media (width >= 40rem) { .data-row > div { display: grid; grid-template-columns: 8rem 1fr; gap: 1rem; } }
 }
 
 /* ---- The animated comparison (diff.js). ---- */

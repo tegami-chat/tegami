@@ -1137,7 +1137,7 @@
  },
  "pv.cant.3": {
   "en": "Who sent a message (the envelopes saved on disk do not show who sent them. The relay knows the sender's public key when it accepts a message, but never records it on the envelope or saves it to disk. What it holds in memory to count limits is listed under \"Records for counting limits\" in \"3. What the relay keeps\")",
-  "ja": "メッセージの送信者（ディスクに保存した封筒からは分かりません。リレーはメッセージを受け付ける時に送信者の公開鍵を知りますが、封筒には記録せず、ディスクにも保存しません。上限を数えるためにメモリに置く記録は、「3. リレーが保存する情報」の「上限を数えるための記録」に記載しています）"
+  "ja": "メッセージの送信者。リレーはメッセージを受け付ける時に送信者の公開鍵を知りますが、保存する封筒（暗号化されたメッセージ）には記録しません。上限を数えるためにメモリに置く記録は、「3. リレーが保存する情報」の「上限を数えるための記録」に記載しています"
  },
  "pv.cant.4": {
   "en": "Your list of friends",
@@ -1177,7 +1177,7 @@
  },
  "pv.k.1.1": {
   "en": "Public key, whether the account was registered with an invite, registration date and time, whether the account is suspended, its invite code and how many people it can invite per day, and whether its invites are stopped. The record of whether it was registered with an invite is kept even after the 90-day record of who invited it is deleted",
-  "ja": "公開鍵、招待で登録したかどうか、登録日時、利用停止の有無、招待コードと1日に招待できる数、招待を止めたかどうか。招待で登録したかどうかの記録は、誰に招待されたかの記録が90日で消えた後も残します"
+  "ja": "アカウントを識別するための公開鍵、招待で登録したかどうか、登録日時、利用停止の有無、招待コードと1日に招待できる数、招待を止めたかどうか。招待で登録したかどうかの記録は、誰に招待されたかの記録が90日で消えた後も残します"
  },
  "pv.k.l2": {
   "en": "Purpose",
@@ -1201,7 +1201,7 @@
  },
  "pv.k.2.1": {
   "en": "The encrypted message (an \"envelope\": each message makes one for every recipient and one copy for the sender), the recipient's public key, the arrival time, and the data size. Envelopes sent by an account that registered without an invite also get a mark so that the app shows them only when the sender is already a friend (the sender's public key is not stored). When saving an envelope, if the recipient has not written to the sender that day (UTC), the relay adds a separate mark for counting the limit. The relay keeps at most 1,000 envelopes with this mark per recipient and does not accept any beyond that",
-  "ja": "暗号化されたメッセージ（以下「封筒」といいます。メッセージ1通につき、受信者ごとに1つと、送信者の控えに1つ作られます）、宛先の公開鍵、受信日時、データサイズ。招待なしで登録したアカウントが送った封筒には、友だち以外のときは表示しないための印を付けて保存します（送信者の公開鍵は保存しません）。また、封筒を保存する時、受信者がその日（UTC）に送信者へメッセージを送っていなければ、上限を数えるための別の印を付けて保存します。この印の付いた封筒は、受信者1人あたり1,000通までしか保存せず、超えた分は受け付けません"
+  "ja": "暗号化されたメッセージ（以下「封筒」といいます。メッセージ1通につき、受信者ごとに1つと、送信者の控えに1つ作られます）、宛先の公開鍵、受信日時、データサイズ。招待なしで登録したアカウントが送った封筒には、友だち以外のときは表示しないための印を付けて保存します（送信者の公開鍵は保存しません）。また、封筒を保存する時、受信者がその日（協定世界時、UTC）に送信者へメッセージを送っていなければ、上限を数えるための別の印を付けて保存します。この印の付いた封筒は、受信者1人あたり1,000通までしか保存せず、超えた分は受け付けません"
  },
  "pv.k.2.2": {
   "en": "To deliver messages later when a device is off or offline",
@@ -1237,7 +1237,7 @@
  },
  "pv.k.st.2": {
   "en": "So you can send the same sticker again and use it on all your devices, and so only the account that keeps a sticker can delete it",
-  "ja": "同じスタンプを繰り返し送信し、利用者のすべての端末で使えるようにするため。スタンプを保存したアカウントだけが削除できるようにするため"
+  "ja": "同じスタンプを繰り返し送信したり、利用者のすべての端末で使ったりできるようにするため。スタンプを保存したアカウントだけが削除できるようにするため"
  },
  "pv.k.st.3": {
   "en": "Until you delete the sticker. After deletion, copies may remain in caches for up to one day",
@@ -1273,7 +1273,7 @@
  },
  "pv.k.ai.3": {
   "en": "The registration as a desktop AI friend: until that account is deleted. If the owner deletes their account, the registration stays, stopped, with the owner's public key. The daily send counts: 2 days. The limit the operator set for an owner: no end date",
-  "ja": "デスクトップ版の友だちAIとしての登録は、そのアカウントの削除まで。持ち主がアカウントを削除した場合は、持ち主の公開鍵つきで、止めた状態のまま残ります。1日の送信数は2日間。運営者が特定の持ち主について変えた上限は、期限を設けていません"
+  "ja": "デスクトップ版の友だちAIとしての登録は、そのアカウントの削除まで。持ち主がアカウントを削除した場合は、持ち主の公開鍵とあわせて、送信を停止した状態で残ります。1日の送信数は2日間。運営者が特定の持ち主について変えた上限は、期限を設けていません"
  },
  "pv.k.dl.t": {
   "en": "Deleted accounts",
@@ -1312,16 +1312,16 @@
   "ja": "通知の宛先"
  },
  "pv.k.6.1": {
-  "en": "Your device's notification address, the keys to encrypt notifications to it, the public key of the account using it, and when it was registered",
-  "ja": "端末の通知の宛先、通知の暗号化に使う鍵、その端末で利用するアカウントの公開鍵、登録した日時"
+  "en": "Your device's notification address, the keys to encrypt notifications to it, the public key of the account used on that device, and when it was registered. For the iPhone app, the relay keeps a random string instead of the keys. It lets your device tell which account a notification is for",
+  "ja": "端末の通知の宛先、通知の暗号化に使う鍵、その端末で利用するアカウントの公開鍵、登録した日時。iPhone版のアプリでは、鍵の代わりに、どのアカウント宛ての通知かを端末で見分けるためのランダムな文字列を保存します"
  },
  "pv.k.6.2": {
   "en": "To tell you about new messages and calls",
   "ja": "新着メッセージと着信を通知するため"
  },
  "pv.k.6.3": {
-  "en": "Until you turn notifications off. The relay also deletes it when the notification service reports that the address no longer exists",
-  "ja": "通知をオフにするまで。通知の配信を担う事業者が、宛先がなくなったと返した時も削除します"
+  "en": "Until you turn notifications off in Tegami's settings. The relay also deletes it when the notification service reports that the address no longer exists",
+  "ja": "本サービスの設定で通知をオフにするまで。通知の配信を担う事業者が、宛先がなくなったと返した時も削除します"
  },
  "pv.k.7.t": {
   "en": "Recovery backups",
@@ -1353,7 +1353,7 @@
  },
  "pv.k.8.3": {
   "en": "6 months. Only the operator can see the daily counts. What we publish is the total for each completed week (for the estimated number of accounts that logged in, the daily average), rounded up to a multiple of 10 (0 to 9 shown as 0). The last 24 weeks are public at <a href=\"https://relay.tegami.chat/stats\">relay.tegami.chat/stats</a>",
-  "ja": "6か月間。1日ごとの数は運営者だけが見られます。公開するのは、終わった週の合計（ログインしたアカウントの推定数は1日あたりの平均）を10の倍数に切り上げた数（0から9は0）で、直近24週分を<a href=\"https://relay.tegami.chat/stats\">relay.tegami.chat/stats</a>で公開しています"
+  "ja": "6か月間。1日ごとの数は運営者だけが見られます。公開するのは、終わった週の合計（ログインしたアカウントの推定数は1日あたりの平均）を10の倍数に切り上げた数（ただし、0から9は0）で、直近24週分を<a href=\"https://relay.tegami.chat/stats\">relay.tegami.chat/stats</a>で公開しています"
  },
  "pv.k.9.t": {
   "en": "Error reports",
@@ -1385,7 +1385,7 @@
  },
  "pv.k.10.3": {
   "en": "Held in memory only and never saved to disk. For IPv6 addresses, the relay counts by /64, and also by /48 and /32 blocks. If too many entries pile up, those where a limit is not currently active are cleared first",
-  "ja": "メモリにだけ置き、ディスクには保存しません。IPv6のアドレスは、/64に加え、/48と/32の範囲でも数えます。記録がたまりすぎた時は、制限にかかっていないものから先に消します"
+  "ja": "メモリにだけ置き、ディスクには保存しません。IPv6のアドレスは、/64に加え、/48と/32の範囲でも数えます。記録がたまりすぎた時は、制限にかかっていないものから先に削除します"
  },
  "pv.k.lim.t": {
   "en": "Records for counting limits",
@@ -1393,7 +1393,7 @@
  },
  "pv.k.lim.1": {
   "en": "Which sender wrote to which recipient, bytes sent per key and per invite tree (the root key of an invite chain), envelopes read per key and per network, and new recovery backups created and new keys registered per invite tree",
-  "ja": "どの送信者がどの宛先に送ったか、鍵ごとと招待のつながり（招待をさかのぼった最初の鍵）ごとの送信量、鍵ごとと接続元のネットワークごとに読み出した封筒の数、招待のつながりごとに新しく作った復旧用バックアップの数と新しく登録した鍵の数"
+  "ja": "どの送信者がどの宛先に送ったか、公開鍵ごとの送信量と招待のつながり（招待をさかのぼった最初の公開鍵）ごとの送信量、公開鍵ごとまたは接続元のネットワークごとに読み出した封筒の数、招待のつながりごとに新しく作った復旧用バックアップの数と新しく登録した公開鍵の数"
  },
  "pv.k.lim.2": {
   "en": "To keep the daily (UTC) limits on messages to the same recipient, bytes sent, envelopes read, new recovery backups and new accounts, to keep envelopes from senders the recipient has not written to that day (UTC) to 1,000 per recipient, and to limit notifications from people you have not replied to",
@@ -1420,8 +1420,8 @@
   "ja": "友だち、グループ、名前とアイコン"
  },
  "pv.dev.3": {
-  "en": "Your secret key, encrypted with your passkey or a key inside your browser",
-  "ja": "秘密鍵（パスキーまたはブラウザ内の鍵で暗号化して保存します）"
+  "en": "Your secret key, encrypted with your passkey, a key inside your browser, or a key kept in your iPhone's Keychain",
+  "ja": "秘密鍵（パスキー、ブラウザ内の鍵、またはiPhoneのキーチェーンに保存した鍵で暗号化して保存します）"
  },
  "pv.dev.p2": {
   "en": "Clearing your browser's site data deletes Tegami's data on that device. You can export your message history from settings.",
@@ -1508,12 +1508,12 @@
   "ja": "端末への通知の配信"
  },
  "pv.c.4.3": {
-  "en": "Your notification address and when a notification was sent. The notification content is encrypted so only your device can decrypt it. It contains only whether it is a message or a call, which account it is for, and the number of new messages",
-  "ja": "通知の宛先と送信日時。通知の内容は暗号化され、利用者の端末でのみ開けます。内容は、メッセージか着信かの区別、宛先のアカウント、新着件数のみです"
+  "en": "Your notification address, when a notification was sent, and what it contains. On the web app, the content is encrypted so only your device can decrypt it. It contains only whether it is a message or a call, which account it is for, and the number of new messages. Notifications for the iPhone app are sent only to Apple, and Apple can read their content. It contains only a fixed sentence saying that you have a new message or an incoming call, the notification sound setting, and a random string that lets your device tell which account it is for. Notifications for the iPhone app do not contain the message text, the sender, or your account's public key",
+  "ja": "通知の宛先、送信日時、通知の内容。ブラウザ版では、通知の内容は暗号化され、利用者の端末でのみ開けます。内容は、メッセージか着信かの区別、宛先のアカウント、新着件数のみです。iPhone版のアプリの通知はAppleにのみ送信し、Appleは通知の内容を閲覧できます。内容は、「新しいメッセージがあります」または「着信があります」という定型文、通知音の指定、どのアカウント宛てかを端末で見分けるためのランダムな文字列のみです。iPhone版のアプリの通知に、メッセージの本文、送信者、アカウントの公開鍵は含みません"
  },
  "pv.co.us": {
-  "en": "Cloudflare's servers are located in the United States and other countries. The United States has no comprehensive federal privacy law like Japan's, and some US laws allow the government to order companies to hand over data. Japan's Personal Information Protection Commission publishes <a href=\"https://www.ppc.go.jp/personalinfo/legal/kaiseihogohou/#gaikoku\">an overview of the US legal system</a>.",
-  "ja": "Cloudflareのサーバーは、アメリカとほかの国にあります。アメリカには日本の個人情報保護法のような包括的な連邦法がなく、政府が会社に情報の提出を命じることができる法律があります。アメリカの制度は、<a href=\"https://www.ppc.go.jp/personalinfo/legal/kaiseihogohou/#gaikoku\">個人情報保護委員会がまとめています</a>。"
+  "en": "Cloudflare and the companies that deliver notifications (Apple, Google, Mozilla and Microsoft) are based in the United States. Cloudflare's servers are located in the United States and other countries. The United States has no comprehensive federal privacy law like Japan's, and some US laws allow the government to order companies to hand over data. Japan's Personal Information Protection Commission publishes <a href=\"https://www.ppc.go.jp/personalinfo/legal/kaiseihogohou/#gaikoku\">an overview of the US legal system</a>.",
+  "ja": "Cloudflareと、通知の配信を担うApple、Google、Mozilla、Microsoftは、アメリカの会社です。Cloudflareのサーバーは、アメリカとほかの国にあります。アメリカには日本の個人情報保護法のような包括的な連邦法がなく、政府が会社に情報の提出を命じることができる法律があります。アメリカの制度は、<a href=\"https://www.ppc.go.jp/personalinfo/legal/kaiseihogohou/#gaikoku\">個人情報保護委員会がまとめています</a>。"
  },
  "pv.call.h": {
   "en": "6. Calls",
@@ -1553,7 +1553,7 @@
  },
  "pv.ai.1": {
   "en": "Reply drafts: up to the 30 most recent text messages in one 1:1 chat with a friend, including your own (each cut to 2,000 characters), and your name and your friend's name as your device knows them (each up to 60 characters). Photos, videos, files, voice messages and calls are not passed",
-  "ja": "返信の下書き：友だちとの1対1のトークの文字のメッセージのうち、新しいものから30通まで（利用者自身のメッセージを含みます。1通あたり2,000文字を超える分は切ります）。あわせて、端末に登録されている利用者の名前と友だちの名前（それぞれ60文字まで）を渡します。写真、動画、ファイル、音声メッセージ、通話は渡しません"
+  "ja": "返信の下書き：友だちとの1対1のトークの文字のメッセージのうち、新しいものから30通まで（利用者自身のメッセージを含みます。1通あたり2,000文字を超える部分は省きます）。あわせて、端末に登録されている利用者の名前と友だちの名前（それぞれ60文字まで）を渡します。写真、動画、ファイル、音声メッセージ、通話は渡しません"
  },
  "pv.ai.2": {
   "en": "Your friend list: your friends' names and public keys. Other people's AI friends and people you have blocked are not included",
@@ -1597,7 +1597,7 @@
  },
  "pv.ai.phone.1": {
   "en": "Reply drafts: when you tap \"Write a reply with AI\" in a chat, the app sends up to the 20 most recent text messages in that chat, including your own (each cut to 2,000 characters). Only the first time you use this, the app asks you before sending",
-  "ja": "返事の案：利用者がトークで「AIで返事を書く」を押した時は、そのトークの文字のメッセージのうち新しいものから20通までを送ります（利用者自身のメッセージを含みます。1通あたり2,000文字を超える分は切ります）。この機能を初めて使う1回だけ、送る前に確認の画面を出します"
+  "ja": "返事の案：利用者がトークで「AIで返事を書く」を押した時は、そのトークの文字のメッセージのうち新しいものから20通までを送ります（利用者自身のメッセージを含みます。1通あたり2,000文字を超える部分は省きます）。この機能を初めて使う1回だけ、送る前に確認の画面を出します"
  },
  "pv.ai.phone.2": {
   "en": "Your chat with an AI friend added with an API key: when you talk to it, the app sends what you write, together with the earlier messages of that chat (up to 50)",
@@ -1609,7 +1609,7 @@
  },
  "pv.ai.phone.p3": {
   "en": "The operator does not receive what is sent to the AI company, or your API key. Your API key is kept on your device only, encrypted in the same way as your messages, and is not included when you move your account to another device or in the recovery code. What you send is handled under your agreement with the AI company and its privacy policy, and is no longer protected by Tegami's encryption.",
-  "ja": "運営者は、AIの会社へ送る情報とAPIキーを受け取りません。APIキーは、利用者の端末の中だけに、メッセージと同じ方法で暗号化して保存し、ほかの端末への引き継ぎと復旧には含めません。AIの会社へ送った情報は、利用者とAIの会社との間の契約と、AIの会社のプライバシーポリシーに従って取り扱われ、Tegamiの暗号化では守られません。"
+  "ja": "運営者は、AIの会社へ送る情報も、APIキーも受け取りません。APIキーは、利用者の端末の中だけに、メッセージと同じ方法で暗号化して保存し、ほかの端末への引き継ぎと復旧には含めません。AIの会社へ送った情報は、利用者とAIの会社との間の契約と、AIの会社のプライバシーポリシーに従って取り扱われ、Tegamiの暗号化では守られません。"
  },
  "pv.never.h": {
   "en": "8. What we never do",
@@ -1656,8 +1656,8 @@
   "ja": "利用者自身でできる操作"
  },
  "pv.del.a.1": {
-  "en": "Turn notifications off: the relay deletes your notification address and keys",
-  "ja": "通知をオフにすると、リレーは通知の宛先と鍵を削除します"
+  "en": "Turn notifications off in Tegami's settings: the relay deletes your notification address and the notification keys or random string kept with it. If the iPhone app is offline, they are deleted the next time it connects",
+  "ja": "本サービスの設定で通知をオフにすると、リレーは通知の宛先と、一緒に保存した通知用の鍵またはランダムな文字列を削除します。iPhone版のアプリで圏外の場合は、次に接続した時に削除します"
  },
  "pv.del.a.2": {
   "en": "Tap \"Delete recovery code\" in settings: the relay deletes your recovery backup",
@@ -1693,7 +1693,7 @@
  },
  "pv.del.a.6.4": {
   "en": "The registration of each desktop AI friend the account owned, kept stopped with the owner's public key so that it cannot send, and the daily send limit the operator set for that owner, if there is one",
-  "ja": "そのアカウントが持ち主だったデスクトップ版の友だちAIの登録。その友だちAIが送信できないよう、持ち主の公開鍵つきで止めた状態のまま残ります。運営者が持ち主に設定した1日の送信上限がある場合は、それも残ります"
+  "ja": "そのアカウントが持ち主だったデスクトップ版の友だちAIの登録。その友だちAIが送信できないよう、持ち主の公開鍵とあわせて、送信を停止した状態で残ります。運営者が持ち主に設定した1日の送信上限がある場合は、それも残ります"
  },
  "pv.del.a.6.5": {
   "en": "A recovery backup made on another device (deleted when you tap \"Delete recovery code\" on that device)",
@@ -1705,7 +1705,7 @@
  },
  "pv.del.a.7": {
   "en": "\"Remove from this device\" in settings deletes the data on that device. If notifications are on, it also deletes that device's notification address from the relay. It deletes nothing else on the relay",
-  "ja": "設定の「この端末から削除」は、その端末のデータを削除します。通知を許可している場合は、リレーにあるその端末の通知の宛先も削除します。リレーのそれ以外の情報は削除しません"
+  "ja": "設定の「この端末から削除」は、その端末のデータを削除します。通知をオンにしている場合は、リレーにあるその端末の通知の宛先も削除します。リレーのそれ以外の情報は削除しません"
  },
  "pv.del.ask": {
   "en": "To ask for the purpose of use of information linked to your public key (such as registration, invite and report records, notification addresses, or stickers), or to request its disclosure, correction, addition, deletion, suspension of use, or cessation of sharing with third parties, email <a href=\"mailto:hello@tegami.chat\">hello@tegami.chat</a> with your account's public key. We disclose information by email.",
@@ -1717,7 +1717,7 @@
  },
  "pv.del.b.2": {
   "en": "If you have lost your device, or if you are making a request as a legal representative (such as a parent or guardian) or an authorized agent, please say so in your email. We will let you know how to verify your identity",
-  "ja": "端末を紛失した場合や、法定代理人または代理人が請求する場合は、その旨をメールに記載してください。運営者から確認の方法をご案内します"
+  "ja": "端末を紛失した場合や、親権者などの法定代理人や、本人が委任した代理人が請求する場合は、その旨をメールに記載してください。運営者から確認の方法をご案内します"
  },
  "pv.del.b.3": {
   "en": "We may keep records needed to prevent abuse, such as a record that an account was suspended, and not delete them",
@@ -1809,7 +1809,7 @@
  },
  "pv.eu.p3": {
   "en": "You have the right to access, correct, delete and export your data, to restrict or object to how it is processed, and to lodge a complaint with the data protection authority in your country.",
-  "ja": "欧州連合にお住まいの方は、情報の開示、訂正、削除、取扱いの制限、データポータビリティ、取扱いへの異議を求める権利を有します。また、居住国のデータ保護監督機関に苦情を申し立てることができます。"
+  "ja": "欧州連合にお住まいの方は、情報の開示、訂正、削除、取扱いの制限、データの持ち出し（データポータビリティ）、取扱いへの異議を求める権利を有します。また、居住国のデータ保護監督機関に苦情を申し立てることができます。"
  },
  "pv.ca.h": {
   "en": "14. If you live in California",
@@ -1864,8 +1864,8 @@
   "ja": "<a href=\"mailto:hello@tegami.chat\">hello@tegami.chat</a>"
  },
  "pv.date": {
-  "en": "Established: November 15, 2026<br>Revised: November 20, 2026, November 23, 2026, December 19, 2026",
-  "ja": "制定日：2026年11月15日<br>改定日：2026年11月20日、2026年11月23日、2026年12月19日"
+  "en": "Established: November 15, 2026<br>Revised: November 20, 2026, November 23, 2026, December 19, 2026, December 21, 2026",
+  "ja": "制定日：2026年11月15日<br>改定日：2026年11月20日、2026年11月23日、2026年12月19日、2026年12月21日"
  },
  "tm.h": {
   "en": "Terms of service",
