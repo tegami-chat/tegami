@@ -3,7 +3,7 @@
 // Form hosted in the screen, a Section for each block, and the system's own Toggle, Picker, Button
 // and Label for the rows. https://docs.expo.dev/versions/v57.0.0/sdk/ui/swift-ui/form/
 import { Button, Form, HStack, Host, Image, Label, Picker, RNHostView, Section, Spacer, Text, Toggle, VStack } from '@expo/ui/swift-ui';
-import { accessibilityIdentifier, accessibilityLabel, background, buttonStyle, disabled, font, foregroundStyle, labelsHidden, lineLimit, pickerStyle, scrollContentBackground, tag, tint } from '@expo/ui/swift-ui/modifiers';
+import { accessibilityIdentifier, accessibilityLabel, background, buttonStyle, disabled, font, foregroundStyle, labelsHidden, lineLimit, listSectionMargins, listSectionSpacing, pickerStyle, scrollContentBackground, tag, tint } from '@expo/ui/swift-ui/modifiers';
 import { type ReactElement, type ReactNode } from 'react';
 import { View } from 'react-native';
 
@@ -14,6 +14,10 @@ import { tapSelect } from '@/lib/haptics';
 export { settingsStyles };
 /** The SwiftUI list draws every child as a row, so a row component needs no mark. */
 export const cardRow = <C,>(component: C): C => component;
+
+/** Points between two blocks, and above the first one (iOS 26; the system's own are about 35 and 40). */
+const SECTION_GAP = 20;
+const FIRST_GAP = 12;
 
 const secondary = foregroundStyle({ type: 'hierarchical', style: 'secondary' });
 const tertiary = foregroundStyle({ type: 'hierarchical', style: 'tertiary' });
@@ -29,7 +33,7 @@ export function SettingsPage({ children, after }: { children: ReactNode; after?:
     <View style={{ flex: 1, backgroundColor: c.background }}>
       <Host style={{ flex: 1 }} colorScheme={mode}>
         {/* Tegami's own background behind the list, so it matches the talk and friends tabs and the header above it (the rows keep the system's cells). */}
-        <Form modifiers={[scrollContentBackground('hidden'), background(c.background)]}>{children}</Form>
+        <Form modifiers={[scrollContentBackground('hidden'), background(c.background), listSectionSpacing(SECTION_GAP)]}>{children}</Form>
       </Host>
       {after}
     </View>
@@ -37,10 +41,10 @@ export function SettingsPage({ children, after }: { children: ReactNode; after?:
 }
 
 /** One section of the list: a heading above it, the rows, and the notes under it. */
-export function SettingsSection({ title, footer, children }: SectionProps) {
+export function SettingsSection({ first, title, footer, children }: SectionProps) {
   const lines = footerLines(footer);
   return (
-    <Section title={title} footer={lines.length ? <Text modifiers={[secondary]}>{lines.join('\n')}</Text> : undefined}>
+    <Section title={title} modifiers={first ? [listSectionMargins({ edges: 'top', length: FIRST_GAP })] : []} footer={lines.length ? <Text modifiers={[secondary]}>{lines.join('\n')}</Text> : undefined}>
       {children}
     </Section>
   );

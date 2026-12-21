@@ -28,7 +28,7 @@ export default function TalkSettings() {
 
   return (
     <SettingsPage>
-      <SettingsSection>
+      <SettingsSection first>
         <SwitchRow label="未読数を表示" value={showUnread} onChange={setShowUnread} />
         <ActionRow label={exported ? '書き出しました' : 'トーク履歴を書き出す'} onPress={exportFile} />
       </SettingsSection>

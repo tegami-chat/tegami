@@ -45,7 +45,7 @@ export function SettingsList() {
   const onPhone = Platform.OS === 'ios';
   return (
     <SettingsPage>
-      <SettingsSection footer={recoveryBehind && '友だちや設定の最新の変更を、まだ復旧用に保存できていません。通信を確認してください。'}>
+      <SettingsSection first footer={recoveryBehind && '友だちや設定の最新の変更を、まだ復旧用に保存できていません。通信を確認してください。'}>
         <CustomRow>
           <Pressable style={[s.card, s.profile, onPhone && s.profileInList]} onPress={() => go('/settings/profile')} role="button" aria-label="プロフィール">
             <Avatar name={myName} file={myAvatar} size={56} />

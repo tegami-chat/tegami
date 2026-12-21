@@ -22,7 +22,11 @@ export function TabStack({
   title: string;
   alwaysHeader?: boolean;
   solidHeader?: boolean;
-  /** false: no large title, so the search field sits right under the bar (the トーク tab, like LINE). */
+  /**
+   * false: no large title. The トーク tab's search field sits right under the bar (like LINE); the AI and
+   * 設定 tabs have their title in the bar, because a large one cannot collapse over a SwiftUI Form and
+   * left an empty row above it.
+   */
   largeTitle?: boolean;
 }) {
   const c = usePalette();
@@ -41,7 +45,9 @@ export function TabStack({
           ? {
               headerLargeTitleEnabled: largeTitle,
               headerLargeTitleShadowVisible: false,
-              ...(solidHeader ? { headerTransparent: false, headerStyle: { backgroundColor: c.background } } : {}),
+              ...(solidHeader ? { headerTransparent: false } : {}),
+              // Without a large title the bar would be the system's white, apart from the list under it.
+              ...(solidHeader || !largeTitle ? { headerStyle: { backgroundColor: c.background }, headerShadowVisible: false } : {}),
             }
           : { headerStyle: { backgroundColor: c.background }, headerShadowVisible: false, headerTintColor: c.text }),
         contentStyle: { backgroundColor: c.background },

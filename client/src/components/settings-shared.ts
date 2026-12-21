@@ -16,7 +16,8 @@ export function footerLines(footer: Footer): string[] {
   return (Array.isArray(footer) ? footer : [footer]).filter((f): f is string => !!f);
 }
 
-export type SectionProps = { title?: string; footer?: Footer; headingRole?: boolean; children?: ReactNode };
+/** `first`: the first block of a page, with no title (the iPhone draws it closer to the bar). */
+export type SectionProps = { first?: boolean; title?: string; footer?: Footer; headingRole?: boolean; children?: ReactNode };
 /** `icon` is the Material icon (browser, Android); `symbol` is the SF Symbol the iPhone's list shows. */
 type Icons = { icon?: MaterialIconName; symbol?: SFSymbol };
 export type LinkRowProps = Icons & { label: string; value?: string; onPress: () => void; testID?: string };

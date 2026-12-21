@@ -51,7 +51,7 @@ export function PhoneInfo() {
           <Avatar name={name} size={76} />
           <Text style={s.name}>{name}</Text>
         </View>
-        <SettingsSection>
+        <SettingsSection first>
           <LinkRow label="APIキーの設定" onPress={() => go('/ai/phone')} />
         </SettingsSection>
         <SettingsSection>

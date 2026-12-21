@@ -486,7 +486,7 @@ function AddAiChoices() {
   const go = useGo();
   return (
     <SettingsPage>
-      <SettingsSection>
+      <SettingsSection first>
         <LinkRow icon="vpn-key" label="APIキーで追加" testID="add-ai-key" onPress={() => go('/ai/phone')} />
         <LinkRow
           icon="computer"

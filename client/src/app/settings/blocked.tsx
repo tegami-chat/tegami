@@ -5,7 +5,7 @@ export default function BlockedSettings() {
   const { blocked, contacts, unblock } = useTegami();
   return (
     <SettingsPage>
-      <SettingsSection>
+      <SettingsSection first>
         {blocked.length === 0 ? (
           <TextRow>ブロックしている人はいません</TextRow>
         ) : (

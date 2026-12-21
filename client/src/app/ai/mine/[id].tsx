@@ -43,7 +43,7 @@ export function MyAiScreen({ id }: { id?: string }) {
   return (
     <SettingsPage>
       <PageTitle title={name} />
-      <SettingsSection>
+      <SettingsSection first>
         <ValueRow label="名前" value={name} />
         <StateRow pubkey={id} />
         <ValueRow label="動かしている人" value={owner} />

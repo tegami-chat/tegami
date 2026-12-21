@@ -78,7 +78,7 @@ export default function ExportKey() {
   if (!canExportKey) {
     return (
       <SettingsPage>
-        <SettingsSection>
+        <SettingsSection first>
           <TextRow>このアカウントはパスキーを設定していないため、このブラウザでは書き出せません。</TextRow>
         </SettingsSection>
       </SettingsPage>
@@ -104,7 +104,7 @@ export default function ExportKey() {
 
   return (
     <SettingsPage after={dialog}>
-      <SettingsSection>
+      <SettingsSection first>
         <TextRow>ほかのNostrのアプリでこのアカウントを使う時に書き出します。ここで決めるパスワードで秘密鍵を暗号化し、NIP-49の形（ncryptsec）の文字列にします。</TextRow>
       </SettingsSection>
       {result ? (

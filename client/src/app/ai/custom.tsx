@@ -47,7 +47,7 @@ export default function AiCustomScreen() {
       }>
       <PageTitle title="個別の設定" />
       {empty ? (
-        <SettingsSection>
+        <SettingsSection first>
           <TextRow>個別の設定はありません</TextRow>
         </SettingsSection>
       ) : (

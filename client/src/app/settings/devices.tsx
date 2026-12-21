@@ -53,7 +53,7 @@ export default function DevicesSettings() {
   const until = transfer ? new Date(transfer.expiresAt * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
   return (
     <SettingsPage>
-      <SettingsSection footer={transferFailed && 'リンクを作れませんでした。通信を確認して、もう一度試してください。'}>
+      <SettingsSection first footer={transferFailed && 'リンクを作れませんでした。通信を確認して、もう一度試してください。'}>
         {transfer ? (
           <CustomRow>
             <View style={[s.card, s.transfer, flat]}>

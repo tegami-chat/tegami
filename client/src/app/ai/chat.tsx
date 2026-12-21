@@ -42,7 +42,7 @@ export function ChatAiScreen({ id }: { id?: string }) {
     <SettingsPage>
       <PageTitle title="AI" />
       {!group && (
-        <SettingsSection>
+        <SettingsSection first>
           <LinkRow label="AIに任せること" value={stepValue} onPress={() => open('/ai/level')} />
         </SettingsSection>
       )}

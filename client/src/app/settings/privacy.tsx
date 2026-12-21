@@ -10,7 +10,7 @@ export default function PrivacySettings() {
   const { blocked, crashReports, setCrashReportsOn, myNoAi, setMyNoAi } = useTegami();
   return (
     <SettingsPage>
-      <SettingsSection>
+      <SettingsSection first>
         <LinkRow label="ブロックした人" value={`${blocked.length}人`} onPress={() => go('/settings/blocked')} />
       </SettingsSection>
 
