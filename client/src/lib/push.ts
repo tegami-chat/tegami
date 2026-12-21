@@ -6,6 +6,7 @@
 import { relayHttp, signedFetch } from './relay-http';
 import { otherAccountsHave } from './accounts';
 import { k, load, remove, save } from './storage';
+import type { NotificationTap } from './push-core';
 import { fromB64u } from './vault';
 
 export type PushState = 'on' | 'off' | 'denied' | 'needs-home-screen' | 'unsupported';
@@ -109,5 +110,5 @@ export async function disablePush(secret: Uint8Array): Promise<PushState> {
 export const refreshPushState = async () => pushState();
 export const watchPushToken = (_secret: Uint8Array): (() => void) | undefined => undefined;
 export const installNotifications = () => {};
-export const watchNotificationTaps = (_open: (accountId: string) => void): (() => void) | undefined => undefined;
+export const watchNotificationTaps = (_open: (accountId: string, tap: NotificationTap) => void): (() => void) | undefined => undefined;
 export const watchShownNotifications = (): (() => void) | undefined => undefined;

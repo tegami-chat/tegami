@@ -5,6 +5,7 @@ import { SimplePool } from 'nostr-tools/pool';
 import { finalizeEvent, generateSecretKey, getPublicKey, type EventTemplate } from 'nostr-tools/pure';
 import { bytesToHex, hexToBytes } from 'nostr-tools/utils';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { AppState, Platform } from 'react-native';
 
 import { accounts, addAccount, describeAccount, readyAccounts, removeAccountHere } from './accounts';
 import { passkeyStoreName } from './passkey-stores';
@@ -489,6 +490,11 @@ type TegamiState = {
   recoveryBehind: boolean;
   /** Unread messages per chat id (only chats with some). Empty when counts are hidden. */
   unread: Record<string, number>;
+  /** What picking the chat of a tapped notification needs: when each chat was last read (ms) and when this account was set up (unix seconds). */
+  readAt: Record<string, number>;
+  setupAt: number;
+  /** When (ms) the relay last finished answering the subscription, with its messages already in `messages`. 0 until then. */
+  syncedAt: number;
   /** Whether unread counts are shown (philosophy #112: the person's choice, on by default). */
   showUnread: boolean;
   setShowUnread: (on: boolean) => void;
@@ -731,6 +737,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const [loaded, setLoaded] = useState(false);
   const [readAt, setReadAt] = useState<Record<string, number>>({});
   const [setupAt, setSetupAt] = useState(0);
+  const [syncedAt, setSyncedAt] = useState(0);
   const [showUnread, setShowUnreadState] = useState(true);
   const pool = useRef<SimplePool | null>(null);
   const authRef = useRef<((t: EventTemplate) => Promise<ReturnType<typeof finalizeEvent>>) | null>(null);
@@ -1324,6 +1331,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         // Connected (again): send what is waiting, and read the older envelopes.
         oneose: () => {
           void flushRef.current();
+          // The envelopes before this were handled one by one as they came, so `messages` has them by the next render.
+          setSyncedAt(Date.now());
           if (!seen.size) return;
           void catchUp({
             seen,
@@ -1367,8 +1376,23 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     };
     globalThis.document?.addEventListener?.('visibilitychange', onVisible);
     globalThis.addEventListener?.('online', onOnline);
+    // The phone apps have no visibilitychange. iOS stops the app in the background and its connection may be dead
+    // without saying so: back in front, connect anew and ask for what came meanwhile.
+    let away = false;
+    const app =
+      Platform.OS === 'web'
+        ? undefined
+        : AppState.addEventListener('change', (state) => {
+            if (state === 'background') away = true;
+            if (state !== 'active' || !away) return;
+            away = false;
+            p.close(RELAYS);
+            open();
+            void flushRef.current();
+          });
     return () => {
       disposed = true;
+      app?.remove();
       clearTimeout(retry);
       globalThis.document?.removeEventListener?.('visibilitychange', onVisible);
       globalThis.removeEventListener?.('online', onOnline);
@@ -3826,6 +3850,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     prepareLogout,
     codeForLogout,
     unread,
+    readAt,
+    setupAt,
+    syncedAt,
     showUnread,
     setShowUnread,
     markRead,

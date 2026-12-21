@@ -12,6 +12,7 @@ import { CodeScreen } from '@/components/code-screen';
 import { AddingShell, DesktopShell, LockedShell } from '@/components/desktop-shell';
 import { Gate } from '@/components/gate';
 import { NameGate, useNameAsked } from '@/components/name-gate';
+import { NotificationOpener } from '@/components/notification-opener';
 import { RegisterGate } from '@/components/register-gate';
 import { usePalette } from '@/constants/theme';
 import { goToAccount } from '@/components/account-list';
@@ -20,6 +21,7 @@ import { desktopBridge } from '@/lib/desktop-bridge';
 import { aiFeaturesShown, isAiPage } from '@/lib/features';
 import { k, load } from '@/lib/storage';
 import { takeOpenRequest } from '@/lib/sw-store';
+import { setPendingOpen } from '@/lib/notification-open';
 import { CallProvider } from '@/lib/calls';
 import { openChatInfo, useWide } from '@/lib/layout';
 import { openSettingsWindow, settingsTarget } from '@/lib/settings-window';
@@ -180,6 +182,8 @@ function Shell() {
           <NameGate onDone={markNameAsked} />
         </View>
       )}
+      {/* The iPhone: the chat of a tapped notification opens once its message is here. */}
+      <NotificationOpener ready={!askName} />
       {/* Over every screen: an incoming call shows wherever the person is. */}
       <CallScreen />
       {/* Over every screen: an AI waiting for the user's answer. */}
@@ -193,8 +197,15 @@ function Shell() {
 export default function RootLayout() {
   // Switching accounts mounts everything again on the other account's storage.
   const { current } = useAccounts();
-  // The iPhone: a tapped notification opens its account, and the open account's delivered ones are cleared.
-  useEffect(() => watchNotificationTaps((id) => id !== accounts().current && goToAccount(id)), []);
+  // The iPhone: a tapped notification opens its account (NotificationOpener then opens the chat), and the open account's delivered ones are cleared.
+  useEffect(
+    () =>
+      watchNotificationTaps((id, tap) => {
+        setPendingOpen({ ...tap, accountId: id, tappedAt: Date.now() });
+        if (id !== accounts().current) goToAccount(id);
+      }),
+    [],
+  );
   useEffect(() => watchShownNotifications(), [current]);
   // A notification for another account was tapped: open that account. The service worker
   // sends a message, and also leaves the request in IndexedDB for an app that was asleep

@@ -7,7 +7,7 @@ import * as Notifications from 'expo-notifications';
 import { AppState, Platform } from 'react-native';
 
 import { accounts } from './accounts';
-import { accountForTag, normalizeToken, parseSaved, planRegistration, shownWhileOpen, stateFromPermission, tagOfNotification, type SavedPush } from './push-core';
+import { accountForTag, kindOfNotification, normalizeToken, notificationTimeMs, parseSaved, planRegistration, shownWhileOpen, stateFromPermission, tagOfNotification, type NotificationTap, type SavedPush } from './push-core';
 import { relayHttp, signedFetch } from './relay-http';
 import { k, keyFor, load, remove, save } from './storage';
 
@@ -141,8 +141,8 @@ export function installNotifications() {
   });
 }
 
-/** A tap on a notification, also the one that started the app: tells which account it is for. Returns the stop function. */
-export function watchNotificationTaps(open: (accountId: string) => void) {
+/** A tap on a notification, also the one that started the app: tells which account it is for, and when it was sent and of what kind. Returns the stop function. */
+export function watchNotificationTaps(open: (accountId: string, tap: NotificationTap) => void) {
   if (!pushSupported()) return undefined;
   const take = (r: Notifications.NotificationResponse | null) => {
     if (!r || r.actionIdentifier !== Notifications.DEFAULT_ACTION_IDENTIFIER) return;
@@ -153,7 +153,7 @@ export function watchNotificationTaps(open: (accountId: string) => void) {
       tagOfNotification(r.notification),
       accounts().list.map((a) => ({ id: a.id, saved: saved(a.id) })),
     );
-    if (id) open(id);
+    if (id) open(id, { at: notificationTimeMs(r.notification.date), kind: kindOfNotification(r.notification) });
   };
   take(Notifications.getLastNotificationResponse());
   const sub = Notifications.addNotificationResponseReceivedListener(take);

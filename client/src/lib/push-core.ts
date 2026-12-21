@@ -59,3 +59,55 @@ export function stateFromPermission(granted: boolean, status: 'granted' | 'denie
   if (granted) return saved ? 'on' : 'off';
   return saved || status === 'denied' ? 'denied' : 'off';
 }
+
+/** What a tap on a notification tells: when it was sent (ms) and whether it was a message or a call. */
+export type NotificationTap = { at: number; kind: 'message' | 'call' };
+
+/**
+ * When the notification was sent, in ms. iOS gives seconds (Swift's timeIntervalSince1970, which
+ * expo-notifications passes on as it is); a value below 1e11 is taken as seconds. Anything else: now.
+ */
+export function notificationTimeMs(date: unknown, now = Date.now()): number {
+  if (typeof date !== 'number' || !Number.isFinite(date) || date <= 0) return now;
+  return date < 1e11 ? Math.round(date * 1000) : date;
+}
+
+/** A call notification says 着信; a message notification says メッセージ. Not told: a message. */
+export function kindOfNotification(n: { request?: { content?: { body?: unknown } } } | null | undefined): 'message' | 'call' {
+  const body = n?.request?.content?.body;
+  return typeof body === 'string' && body.includes('着信') ? 'call' : 'message';
+}
+
+/** The part of a message that choosing a chat needs (lib/tegami.tsx Message). */
+export type PickMessage = { from: string; peer: string; at: number; got?: number; call?: { result: string }; notice?: true };
+
+/** How near (ms) a message's own time must be to the notification's to count as the one it was for. */
+export const PICK_WINDOW_MS = 10_000;
+
+/**
+ * The chat a notification was for, chosen on this device from the messages (the notification itself says nothing
+ * about the sender). Only messages from others, not blocked, not notices; for a call only missed-call records, for a
+ * message no call records. A message whose time is within 10 s of the notification's matches, the nearest first.
+ * Once caught up with the relay, a message notification also falls back to the unread message nearest in time
+ * (the sender's clock may be wrong). A call has no fallback. Null: no chat yet.
+ */
+export function pickChat(
+  tap: NotificationTap,
+  messages: PickMessage[],
+  o: { me: string | null; blocked: string[]; readAt: Record<string, number>; setupAt: number; caughtUp: boolean },
+): string | null {
+  if (!o.me) return null;
+  const skip = new Set(o.blocked);
+  let near: { peer: string; d: number } | null = null;
+  let unread: { peer: string; d: number } | null = null;
+  for (const m of messages) {
+    if (m.from === o.me || m.notice || skip.has(m.peer) || skip.has(m.from)) continue;
+    if (tap.kind === 'call' ? m.call?.result !== 'missed' : m.call) continue;
+    const d = Math.abs(m.at * 1000 - tap.at);
+    if (d <= PICK_WINDOW_MS && (!near || d < near.d)) near = { peer: m.peer, d };
+    const isUnread = m.at >= o.setupAt && (m.got ?? m.at * 1000) > (o.readAt[m.peer] ?? 0);
+    if (isUnread && (!unread || d < unread.d)) unread = { peer: m.peer, d };
+  }
+  if (near) return near.peer;
+  return o.caughtUp && tap.kind === 'message' && unread ? unread.peer : null;
+}
