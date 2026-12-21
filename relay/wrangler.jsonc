@@ -16,8 +16,10 @@
     { "binding": "STAMPS", "bucket_name": "tegami-stamps" }
   ],
   // Crash reports (sent only when the person allows it) go to Workers Logs, kept a few days.
+  // Secrets (npx wrangler secret put <name>): VAPID_JWK (Web Push, scripts/vapid-secret.mjs), and for iPhones
+  // APNS_KEY (the .p8 file's text), APNS_KEY_ID, APNS_TEAM_ID. Without those three, the relay does not send to iPhones.
   // The operator's public key for POST /admin (scripts/admin.mjs). Public, not a secret.
-  "vars": { "ADMIN_PUBKEYS": "9e094ad1db4962df9763b7f65e7b94f0b3a04bf79f539a1d468a115db779f127" },
+  "vars": { "APNS_TOPIC": "chat.tegami.app", "ADMIN_PUBKEYS": "9e094ad1db4962df9763b7f65e7b94f0b3a04bf79f539a1d468a115db779f127" },
   "observability": { "enabled": true, "logs": { "invocation_logs": false } },
   "routes": [{ "pattern": "relay.tegami.chat", "custom_domain": true }]
 }

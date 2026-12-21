@@ -67,6 +67,7 @@ import { verifyEvent, type NostrEvent } from 'nostr-tools/pure';
 
 import { AI_PER_MINUTE, AiKeys, HELD_OWNER_BANNED, HELD_OWNER_DELETED, checkAiCard } from './ai';
 import { Members, turnstileOk, type Member } from './members';
+import { Apns, type ApnsEnv } from './apns';
 import { MAX_DEVICES, Vapid, allowedEndpoint, nip98, nip98Header, validKeys, type PushKeys } from './push';
 import { Reports, parseReport } from './reports';
 import { STATS_DESCRIPTION, Stats } from './stats';
@@ -87,6 +88,7 @@ type TestOpts = {
 };
 type Attachment = { challenge: string; ip: string; pubkey?: string; subs: Record<string, Filter[]>; authTries?: number; testLimit?: number; testPushCap?: number; t?: TestOpts };
 
+// APNS_KEY, APNS_KEY_ID, APNS_TEAM_ID (Worker secrets), APNS_TOPIC: notifications to iPhones through Apple (apns.ts).
 // VAPID_JWK: the relay's Web Push key (Worker secret). DEV_PUSH=1 lets tests push to localhost
 // (and sign requests for localhost). DEV_LOCAL=1 only lets tests sign requests for localhost.
 // TURNSTILE_SECRET: checks the web app's proof of a person when registering without an invite.
@@ -94,7 +96,7 @@ type Attachment = { challenge: string; ip: string; pubkey?: string; subs: Record
 // COMMIT: the Git commit being deployed (scripts/deploy.mjs sets it), shown in /stats and NIP-11.
 // TURN_KEY_ID, TURN_KEY_API_TOKEN: the Cloudflare Realtime TURN key (Worker secrets) for POST /turn (turn.ts).
 // TURN_API: tests only (with DEV_LOCAL=1), a local stand-in for the Cloudflare API.
-type Env = TurnEnv & {
+type Env = TurnEnv & ApnsEnv & {
   RELAY: DurableObjectNamespace<Relay>;
   FILES: R2Bucket;
   STAMPS: R2Bucket;
@@ -107,6 +109,10 @@ type Env = TurnEnv & {
 };
 
 const ALLOWED_KINDS = new Set([1059]);
+// iPhone push: the device token (hex) and the tag the device chose for one account (128 bits, hex).
+const APNS_TOKEN = /^[0-9a-f]{64,200}$/;
+const APNS_TAG = /^[0-9a-f]{32}$/;
+const apnsPair = (b: { apns?: unknown; tag?: unknown }) => typeof b.apns === 'string' && APNS_TOKEN.test(b.apns) && typeof b.tag === 'string' && APNS_TAG.test(b.tag);
 const MAX_EVENT_BYTES = 128 * 1024;
 const MAX_SUBS = 20;
 const RETENTION_SECONDS = 30 * 24 * 60 * 60;
@@ -391,7 +397,7 @@ const INFO = {
     files: 'Encrypted photos and files, deleted after 30 days. Nothing about the uploader.',
     members:
       'Registered keys: the key, whether it registered with an invite or without one, when, and whether it is stopped. Who invited whom is forgotten after 90 days; a mark that the key joined with an invite stays. Each inviting key has one invite code.',
-    push: 'For notifications: a device push address and the key it belongs to, until turned off. In memory only: when a key that the person has not written to today last rang them, so a stranger cannot keep a phone ringing.',
+    push: 'For notifications: a device push address and the key it belongs to, until turned off. On an iPhone, the address is the device token Apple gave it, with a random tag the device chose (the tag stands in for the account; the key is never sent to Apple). In memory only: when a key that the person has not written to today last rang them, so a stranger cannot keep a phone ringing.',
     backups:
       'Recovery backups: an id derived from the recovery code, the ciphertext, a signing key also derived from the code (not the account key), when it was first and last uploaded. Kept until the person deletes it. A new backup also carries a second signature by the account key, checked when it is made and not kept.',
     wraps:
@@ -601,6 +607,7 @@ export class Relay extends DurableObject<Env> {
     this.reports = new Reports(this.sql);
     this.vapid = env.VAPID_JWK ? new Vapid(env.VAPID_JWK) : null;
     this.devPush = env.DEV_PUSH === '1';
+    this.apns = Apns.from(env, ctx.storage, this.devPush);
     this.devLocal = this.devPush || env.DEV_LOCAL === '1';
     this.stats = new Stats(this.sql);
   }
@@ -1034,6 +1041,7 @@ export class Relay extends DurableObject<Env> {
   }
 
   vapid: Vapid | null;
+  apns: Apns | null;
   devPush: boolean;
   devLocal: boolean;
   backupWriteRate = new IpBuckets(60, 0.1); // per address: 60 at once, then one every 10 seconds
@@ -1159,16 +1167,40 @@ export class Relay extends DurableObject<Env> {
     if (!this.pushRate.take(ip)) return fail(429, 'rate-limited');
     const body = await req.text();
     if (body.length > 4096) return fail(413, 'too large');
+    let parsed: { endpoint?: unknown; keys?: unknown; apns?: unknown; tag?: unknown } | null = null;
+    try {
+      parsed = JSON.parse(body) ?? {};
+    } catch {
+      parsed = null;
+    }
+    const isApns = parsed !== null && typeof parsed === 'object' && parsed.apns !== undefined;
+    // iPhone: the device token and a tag it made. Removing needs no signature, because an account
+    // that is not open on the device has no key there; the token and tag together are the proof.
+    // Always 204, so it does not say whether a row matched.
+    if (isApns && req.method === 'DELETE') {
+      if (!apnsPair(parsed!)) return fail(400, 'invalid: apns token or tag');
+      this.sql.exec("DELETE FROM push_devices WHERE endpoint = ? AND json_extract(keys, '$.tag') = ?", `apns:${parsed!.apns}`, parsed!.tag);
+      return new Response(null, { status: 204, headers: CORS });
+    }
     // The signed URL: the public address (wrangler dev rewrites the host, so tests sign localhost).
     const pubkey = await nip98(req, body, (u) => u === 'https://relay.tegami.chat/push' || (this.devPush && /^http:\/\/(localhost|127\.0\.0\.1):\d+\/push$/.test(u)));
     if (!pubkey) return fail(401, 'auth-required: sign the request (NIP-98)');
-    let endpoint: unknown;
-    let keys: unknown;
-    try {
-      ({ endpoint, keys } = JSON.parse(body) ?? {});
-    } catch {
-      return fail(400, 'invalid json');
+    if (!parsed || typeof parsed !== 'object') return fail(400, 'invalid json');
+    if (isApns) {
+      if (!this.apns) return fail(503, 'apns is not set up');
+      if (this.members.deleted(pubkey)) return fail(403, 'deleted: this account was deleted');
+      if (!apnsPair(parsed)) return fail(400, 'invalid: apns token or tag');
+      this.sql.exec(
+        'INSERT OR REPLACE INTO push_devices (endpoint, pubkey, created_at, keys) VALUES (?, ?, ?, ?)',
+        `apns:${parsed.apns}`,
+        pubkey,
+        now(),
+        JSON.stringify({ tag: parsed.tag }),
+      );
+      this.trimDevices(pubkey);
+      return new Response(null, { status: 204, headers: CORS });
     }
+    const { endpoint, keys } = parsed;
     if (!allowedEndpoint(endpoint, this.devPush)) return fail(400, 'invalid: not a push service address');
     if (req.method === 'DELETE') {
       this.sql.exec('DELETE FROM push_devices WHERE endpoint = ? AND pubkey = ?', endpoint, pubkey);
@@ -1183,14 +1215,18 @@ export class Relay extends DurableObject<Env> {
       now(),
       keys ? JSON.stringify({ p256dh: (keys as PushKeys).p256dh, auth: (keys as PushKeys).auth }) : null,
     );
-    // Keep the newest MAX_DEVICES for this key.
+    this.trimDevices(pubkey);
+    return new Response(null, { status: 204, headers: CORS });
+  }
+
+  /** Keeps the newest MAX_DEVICES for this key. */
+  trimDevices(pubkey: string) {
     this.sql.exec(
       'DELETE FROM push_devices WHERE pubkey = ? AND endpoint NOT IN (SELECT endpoint FROM push_devices WHERE pubkey = ? ORDER BY created_at DESC LIMIT ?)',
       pubkey,
       pubkey,
       MAX_DEVICES,
     );
-    return new Response(null, { status: 204, headers: CORS });
   }
 
   /** Last push per sender, recipient and kind, and pushes per recipient this hour, from senders the recipient has not written to (memory only). */
@@ -1252,7 +1288,7 @@ export class Relay extends DurableObject<Env> {
    * wait carries their number, so a device can show how many arrived (n).
    */
   async notify(pubkey: string, kind: 'message' | 'call') {
-    if (!this.vapid) return;
+    if (!this.vapid && !this.apns) return;
     if (kind === 'message') this.pendingMessages.set(pubkey, (this.pendingMessages.get(pubkey) ?? 0) + 1);
     const wait = 3000 - (Date.now() - (this.lastPush.get(`${pubkey}:${kind}`) ?? 0));
     if (wait <= 0) return this.push(pubkey, kind);
@@ -1278,8 +1314,17 @@ export class Relay extends DurableObject<Env> {
       rows.map(async (r) => {
         const endpoint = r.endpoint as string;
         try {
+          if (endpoint.startsWith('apns:')) {
+            if (!this.apns) return;
+            const tag = (JSON.parse(r.keys as string) as { tag: string }).tag;
+            const { status, reason } = await this.apns.send(endpoint.slice(5), tag, kind);
+            if (status === 410) this.sql.exec('DELETE FROM push_devices WHERE endpoint = ?', endpoint);
+            else if (status !== 200) console.warn(`apns ${status} ${reason ?? ''}`); // never the token, tag or key
+            return;
+          }
+          if (!this.vapid) return;
           const keys = r.keys ? (JSON.parse(r.keys as string) as PushKeys) : null;
-          const status = await this.vapid!.send(endpoint, payload, keys);
+          const status = await this.vapid.send(endpoint, payload, keys);
           if (status === 404 || status === 410) this.sql.exec('DELETE FROM push_devices WHERE endpoint = ?', endpoint);
         } catch {
           // The push service is unreachable; try again with the next message.
