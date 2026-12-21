@@ -1301,8 +1301,13 @@ export class Relay extends DurableObject<Env> {
   }
 
   async push(pubkey: string, kind: 'message' | 'call') {
+    // In memory only. Times older than the 3 seconds go at the next push, and the daily alarm clears the rest.
+    this.lastPush.delete(`${pubkey}:${kind}`);
     this.lastPush.set(`${pubkey}:${kind}`, Date.now());
-    if (this.lastPush.size > 50_000) this.lastPush.clear();
+    for (const [k, at] of this.lastPush) {
+      if (Date.now() - at <= 3000) break; // oldest first
+      this.lastPush.delete(k);
+    }
     if (this.pendingMessages.size > 50_000) this.pendingMessages.clear();
     const n = kind === 'message' ? (this.pendingMessages.get(pubkey) ?? 1) : 0;
     if (kind === 'message') this.pendingMessages.delete(pubkey);
@@ -1344,6 +1349,7 @@ export class Relay extends DurableObject<Env> {
     this.members.forgetOldInvites();
     this.reports.forgetOld();
     this.ai.forgetOld();
+    this.lastPush.clear();
     await this.ctx.storage.setAlarm(Date.now() + 24 * 60 * 60 * 1000);
   }
 
