@@ -71,7 +71,8 @@ import { autostartCommands, autostartFile, carriedEnv, keepArgs, launchdPlist, s
 import { aboutOf } from './about.mjs';
 import { runAudit } from './audit.mjs';
 import { BACKENDS, backendLabel, loadBackend, loadKeys, ownEnv, ownerFileNote, saveBackend, saveKey } from './backends.mjs';
-import { Agent, PAIR_TTL, loadSettings, needsInit, parseInvite, saveSettings, shortId } from './lib.mjs';
+import { Agent, DRAFT_DETAIL, PAIR_TTL, loadSettings, needsInit, parseInvite, saveSettings, shortId } from './lib.mjs';
+import { heldNotice } from './check.mjs';
 import { qrHtml, qrTerminal } from './qr.mjs';
 import { TOOLS_OPEN, createGateway } from './gateway.mjs';
 
@@ -171,10 +172,28 @@ const commands = {
   },
   async send() {
     needsInit(agent);
-    const to = agent.contact(argv[0] ?? '');
+    const name = argv[0] ?? '';
+    const to = name.includes(',') ? (agent.groupApproved(name) ? { pubkey: name, name: 'group' } : null) : agent.contact(name);
     if (!to) throw new Error(`Unknown contact: ${argv[0]}`);
-    await agent.send(to.pubkey, argv.slice(1).join(' '));
-    console.log(`Sent to ${to.name}`);
+    const body = argv.slice(1).join(' ');
+    // The list of people may have changed on the relay since the last run.
+    await agent.connect();
+    // Only the owner, and another person's AI the owner allowed, get it from this AI's key. The rest
+    // waits for the owner to press send in the app (askOwnerToSend returns once the relay has the ask).
+    const why = agent.ownerReason(to.pubkey, body);
+    if (!why) {
+      await agent.send(to.pubkey, body);
+      console.log(`Sent to ${to.name}`);
+    } else {
+      try {
+        await agent.askOwnerToSend(to.pubkey, body, why);
+        console.log(`Not sent yet: your owner was asked in the app to send it to ${to.name}. Do not send it again.`);
+      } catch (e) {
+        if (e.code !== 'GROUP' || !agent.owner) throw e;
+        await agent.send(agent.owner.pubkey, heldNotice(to.name, why === 'DRAFT' ? DRAFT_DETAIL : why, body), { notice: true });
+        console.log('Not sent: this AI does not write to a group by itself. Your owner was told.');
+      }
+    }
     agent.close();
   },
   async watch() {

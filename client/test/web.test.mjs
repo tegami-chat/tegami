@@ -13,6 +13,7 @@ import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmS
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import { extname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import * as nip19 from 'nostr-tools/nip19';
 import * as nip44 from 'nostr-tools/nip44';
 import * as nip59 from 'nostr-tools/nip59';
@@ -4614,6 +4615,19 @@ async function main() {
       for (const u of [a, b, a2]) await u.context.close();
     });
 
+    // Run in the agent's folder: argv is lib.mjs, the reader's key, the words.
+    const SAY = `
+      const [lib, to, words] = process.argv.slice(1);
+      const { Agent } = await import(lib);
+      const nip59 = await import('nostr-tools/nip59');
+      const agent = new Agent();
+      await agent.connect();
+      const rumor = nip59.createRumor({ kind: 14, content: words, tags: [['p', to], agent.myAiTag()], created_at: Math.floor(Date.now() / 1000) }, agent.secret);
+      await agent.publish([nip59.createWrap(nip59.createSeal(rumor, agent.secret, to), to)]);
+      agent.close();
+      process.exit(0);
+    `;
+
     await test("AI owner: marking my AI signs its key; a friend of the AI sees whose AI it is, and not after the mark is taken away", async () => {
       const AGENT = join(ROOT, '../agent');
       const home = mkdtempSync(join(tmpdir(), 'tegami-agent-'));
@@ -4650,8 +4664,23 @@ async function main() {
           await button(bp, 'メニュー').click();
           await waitText(bp, 'Anthropic Claude');
         };
-        cli('send', 'テストB', '印の前');
+        // To a person, `send` never uses the AI's key: with no owner there is nobody to ask, so it fails.
+        const sendRefused = (words) => {
+          try {
+            cli('send', 'テストB', words);
+          } catch {
+            return true;
+          }
+          return false;
+        };
+        assert(sendRefused('届かない文'), 'an AI with no owner sent a message to a person');
+        // What this test is about is how the app reads the AI's tags, so the message is made with the
+        // agent's own tags and published past send() (as a gateway from before that rule would).
+        const say = (words) =>
+          execFileSync(process.execPath, ['--input-type=module', '-e', SAY, pathToFileURL(join(AGENT, 'lib.mjs')).href, b.hex, words], { env, cwd: AGENT, encoding: 'utf8' });
+        say('印の前');
         await waitText(bp, '印の前');
+        await noText(bp, '届かない文', 0);
         await info();
         await waitText(bp, '動かしている人：未確認');
         await bp.getByTestId('owner-unknown').waitFor();
@@ -4662,7 +4691,7 @@ async function main() {
         await markMyAi(a, aiHex);
         await waitCard((c) => c?.pubkey === a.hex);
         writeFileSync(join(home, 'model.json'), JSON.stringify({ model: 'claude-opus-5-5', at: Math.floor(Date.now() / 1000) }));
-        cli('send', 'テストB', '印の後');
+        say('印の後');
         await bp.goto(`${ORIGIN}/chat/${aiHex}`);
         await waitText(bp, '印の後');
         await info();
@@ -4689,7 +4718,7 @@ async function main() {
         // あおい takes the mark away: the card is taken back, and the next message says no owner.
         await a.page.getByRole('switch', { name: '自分の友だちAI', exact: true }).click();
         await waitCard((c) => c === null);
-        cli('send', 'テストB', '取り消しの後');
+        say('取り消しの後');
         await bp.goto(`${ORIGIN}/chat/${aiHex}`);
         await waitText(bp, '取り消しの後');
         await info();

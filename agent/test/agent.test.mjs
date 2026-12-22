@@ -394,7 +394,8 @@ try {
   check('after every member says yes, the group shows, marked as others\' words', !!inGroup?.group && !!inGroup.warning);
   check('what the group wrote before everyone said yes is not kept', !seen.messages.some((m) => m.text === 'まだ全員ではない'));
   const groupReply = await mcp.callTool({ name: 'tegami_send', arguments: { to: inGroup?.group ?? '', text: 'グループにAIです' } });
-  check('the AI may write in that group', groupReply.content[0].text.startsWith('Sent') && !!(await memberB.waitFor((t) => t === 'グループにAIです')));
+  check("the AI does not write in that group by itself: its owner is told", groupReply.content[0].text.includes('Your owner was told') && !!(await owner.waitFor((t) => t.includes('グループにAIです'))));
+  check('and the group gets nothing', !(await memberB.waitFor((t) => t.includes('グループにAIです'), 1500)));
   await groupNote(memberB, { t: 'answer', yes: false });
   await new Promise((r) => setTimeout(r, 1000));
   const afterNo = await mcp.callTool({ name: 'tegami_send', arguments: { to: inGroup?.group ?? '', text: 'もう書けない' } });
@@ -413,7 +414,7 @@ try {
   await pairNote(friend, { t: 'answer', yes: true });
   await new Promise((r) => setTimeout(r, 800));
   const inPair = await mcp.callTool({ name: 'tegami_send', arguments: { to: pairRoom, text: '呼ばれました' } });
-  check('after the other person says yes, the AI may write in the 1:1 chat', inPair.content[0].text.startsWith('Sent') && !!(await friend.waitFor((t) => t === '呼ばれました')));
+  check('after the other person says yes, a 1:1 chat is open, but the owner is told instead of it being sent', inPair.content[0].text.includes('Your owner was told') && !!(await owner.waitFor((t) => t.includes('呼ばれました'))) && !(await friend.waitFor((t) => t.includes('呼ばれました'), 1500)));
   for (const u of [otherAi, memberB]) u.pool.destroy();
 
   await mcp.close();

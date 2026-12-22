@@ -20,7 +20,7 @@ const ROOT = resolve(import.meta.dirname, '..');
 const PORT = Number(process.env.RELAY_PORT || 7481);
 const RELAY = `ws://localhost:${PORT}`;
 const HTTP = `http://localhost:${PORT}`;
-const NOTICE = '返事をしない相手が書いた文か、「AIに読ませない」が付いた文なので、読みませんでした。';
+const NOTICE = 'AIに読ませない相手の文か、「AIに読ませない」が付いた文なので、読みませんでした。';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let failures = 0;

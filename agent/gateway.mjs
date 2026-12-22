@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { loadBackend, makeResponder, commandSpec, ownerFileNote } from './backends.mjs';
 import { CHECK_SYSTEM, heldNotice, modelCheck } from './check.mjs';
 import { buildSystem, systemFor } from './instructions.mjs';
-import { DRAFT_TTL, parseAsk, shortId } from './lib.mjs';
+import { DRAFT_DETAIL, DRAFT_TTL, parseAsk, shortId } from './lib.mjs';
 import { cleanForAi } from './screen.mjs';
 
 const DAY = 86400;
@@ -17,7 +17,7 @@ export const TOOLS_OPEN = 'Tools are open: this AI can use its tools while it re
 export const TOOLS_NO_EFFECT = 'The tools setting is on, but this backend has no tool-open line: it has no effect (backend command --run-with-tools "<line>" adds one).';
 // What the AI's owner gets for a message of theirs that is kept from AIs (a forward, most often):
 // silence would look like a broken AI.
-const NOT_READ_NOTICE = '返事をしない相手が書いた文か、「AIに読ませない」が付いた文なので、読みませんでした。';
+const NOT_READ_NOTICE = 'AIに読ませない相手の文か、「AIに読ませない」が付いた文なので、読みませんでした。';
 // What the AI's owner gets, once a day per chat, when the daily limit stops the replies.
 const limitNotice = (name, n) =>
   `今日は${name}への返事が上限の${n}通に達したので、明日まで返事を止めます。上限は tegami-agent setting dailyReplies <数> で変えられます。`;
@@ -183,17 +183,22 @@ export function createGateway(agent) {
       // `pair` or `add` may have trusted someone since this watcher started.
       agent.reloadContacts();
       // Only the owner, and the people on the owner's list while that copy and the owner's card are good.
-      if (m.from === agent.pubkey || m.at < started || !agent.mayReply(m.from)) return;
+      if (m.from === agent.pubkey || m.at < started || m.stranger) return;
+      // Stopped by the owner, now or when this was written: not answered now, and not later either
+      // (no flood after resume, no reply after a restart).
+      if (agent.stopped || agent.wasStopped(m.at)) {
+        if (!agent.state.replied.includes(m.id)) markReplied([m]);
+        return;
+      }
+      if (!agent.mayReply(m.from)) return;
       // Groups: an AI joins a group only when every member agrees (not built yet), so no replies there.
       if (m.peer.includes(',')) return;
       // From the owner but kept from AIs: not read, and the owner is told so.
       if (m.noai && !m.stranger && agent.isOwner(m.from)) return void tellOwnerNotRead(m);
-      // Kept from AIs by its writer, or a stranger's: never handed to the AI.
-      if (m.noai || m.stranger || typeof m.text !== 'string') return;
+      // Kept from AIs by its writer: never handed to the AI (strangers' were left above).
+      if (m.noai || typeof m.text !== 'string') return;
       if (agent.state.replied.includes(m.id) || seen.has(m.id)) return;
       seen.add(m.id);
-      // Stopped by the owner: not answered now, and not later either (no flood after resume).
-      if (agent.stopped) return markReplied([m]);
       queue.push(m);
       void drain();
     };
@@ -289,6 +294,17 @@ export function createGateway(agent) {
       if (agent.stopped) throw new Error('stopped by the owner');
       if (!agent.mayReply(peer)) throw new Error("the owner's card for this AI ran out, or this person is not on the owner's list");
     }
+    /**
+     * The stop may reach this computer after the messages written during it (it was off). True when
+     * some of the batch were: those are done with, the rest go back to be answered without them.
+     */
+    function cutStopped(batch) {
+      const cut = batch.filter((m) => agent.wasStopped(m.at));
+      if (!cut.length) return false;
+      markReplied(cut);
+      queue.unshift(...batch.filter((m) => !cut.includes(m)));
+      return true;
+    }
     async function drain() {
       if (busy) return;
       busy = true;
@@ -300,6 +316,7 @@ export function createGateway(agent) {
         const who = shortId(peer);
         const prompt = batch.map((m) => `${name}: ${m.text}`).join('\n');
         try {
+          if (cutStopped(batch)) continue;
           assertMayReply(peer);
           // The relay's AI limit holds this AI back: do not ask the AI for a reply that cannot go.
           if (agent.aiPaused()) throw new Error("held back by the relay's AI limit");
@@ -308,12 +325,14 @@ export function createGateway(agent) {
           const text = await reply(prompt, { peer });
           // Writing takes seconds to minutes: the owner may have taken this person off the list, or pressed stop.
           assertMayReply(peer);
+          if (cutStopped(batch)) continue;
           // AIの検査, stage 2: a reply to anyone but the owner is checked first; it waits otherwise.
           if (text.trim() && peer !== agent.owner?.pubkey) {
             // Fixed rules first (no model): money, a file, a link and a first reply to someone never
             // go out with this AI's key; the owner's app decides (press 送る, sent in the owner's name).
+            // DRAFT (nothing of that, but to a person): checked like any reply, then the owner decides too.
             const why = agent.ownerReason(peer, text.trim());
-            if (why) {
+            if (why && why !== 'DRAFT') {
               await holdForOwner(peer, name, why, '', text.trim(), batch);
               markReplied(batch);
               continue;
@@ -321,8 +340,9 @@ export function createGateway(agent) {
             const c = await check({ text: text.trim(), context: prompt, to: 'trusted' });
             // The check takes time too: look once more, right before anything goes out (a hold as well).
             assertMayReply(peer);
-            if (c.verdict !== 'SAFE') {
-              await holdForOwner(peer, name, 'CHECK', c.reason, text.trim(), batch);
+            if (cutStopped(batch)) continue;
+            if (c.verdict !== 'SAFE' || why === 'DRAFT') {
+              await holdForOwner(peer, name, c.verdict !== 'SAFE' ? 'CHECK' : 'DRAFT', c.verdict !== 'SAFE' ? c.reason : '', text.trim(), batch);
               markReplied(batch);
               continue;
             }
@@ -339,15 +359,17 @@ export function createGateway(agent) {
     }
     /**
      * A reply this AI may not send with its own key: it is not sent, the log says so, and the owner's
-     * app gets it to send or not. A group has no such way yet: the owner is told in a plain message.
+     * app gets it to send or not (up to the day's limit of the chat). A group has no such way yet: the owner is told in a plain message.
      */
     async function holdForOwner(peer, name, reason, detail, text, batch) {
-      log(`AIの検査 held a reply to ${name}: ${reason}${detail ? ` (${detail})` : ''}`);
+      if (reason === 'DRAFT') log(`a reply to ${name} waits for your owner to press send`);
+      else log(`AIの検査 held a reply to ${name}: ${reason}${detail ? ` (${detail})` : ''}`);
       if (!agent.owner) return;
       try {
         await agent.askOwnerToSend(peer, text, reason, detail, batch.at(-1)?.id);
       } catch (e) {
-        if (e.code === 'GROUP') await agent.send(agent.owner.pubkey, heldNotice(name, detail || reason, text), { notice: true }).catch((x) => log(`could not tell the owner: ${x.message}`));
+        if (e.code === 'GROUP') await agent.send(agent.owner.pubkey, heldNotice(name, detail || (reason === 'DRAFT' ? DRAFT_DETAIL : reason), text), { notice: true }).catch((x) => log(`could not tell the owner: ${x.message}`));
+        else if (e.code === 'DAILY_LIMIT') await tellOwnerLimit(peer, name);
         else log(`could not ask the owner to send the reply to ${name}: ${e.message}`);
       }
     }

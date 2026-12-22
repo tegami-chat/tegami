@@ -178,6 +178,26 @@ test('an ask is fresh for a day, with a minute of clock skew allowed', () => {
   console.log(`ok  ${n} the list is saved encrypted, and what is older than a day is not loaded`);
 }
 
+test('why is read only as the string DRAFT, and it changes the heading of that reply', () => {
+  const held = (over) => H.receiveHold([], myAi, ask(ID1, { reason: 'CHECK', ...over }), live).holds[0];
+  const draft = held({ why: 'DRAFT' });
+  assert.equal(draft.why, 'DRAFT');
+  assert.equal(draft.reason, 'CHECK');
+  assert.equal(H.holdTitle(draft), 'AIが作った下書き');
+  // Saved and loaded again (another start of the app), why is still there.
+  assert.equal(H.holdTitle(JSON.parse(JSON.stringify(draft))), 'AIが作った下書き');
+  assert.equal(H.holdExplain('クロード', 'テストB', true, draft.why), 'クロードがテストBさんに送る文を書きました。「送る」を押すと、あなたの名前で届きます。');
+  assert.equal(H.holdExplain('クロード', 'npub1abc…wxyz', false, draft.why), 'クロードがnpub1abc…wxyzに送る文を書きました。「送る」を押すと、あなたの名前で届きます。');
+  const plain = held({});
+  assert.ok(!('why' in plain));
+  assert.equal(H.holdTitle(plain), '安全の確認で止めた返事');
+  for (const why of ['draft', 'OTHER', '', 1, true, null, ['DRAFT'], { DRAFT: 1 }]) {
+    const h = held({ why });
+    assert.ok(!('why' in h), JSON.stringify(why));
+    assert.equal(H.holdTitle(h), '安全の確認で止めた返事');
+  }
+});
+
 test('the list is one of the names kept encrypted on the device', () => {
   assert.ok(R.isSealedKey('tegami.ai.holds'));
   assert.ok(R.isSealedKey('tegami@ab12cd34.ai.holds'));
@@ -190,7 +210,7 @@ test('each reason has a heading, and the explanation names the AI and the person
   assert.equal(H.HOLD_TITLES.FIRST, '初めての相手への返事');
   assert.equal(H.holdExplain('クロード', 'テストB', true), 'あなたの名前で、クロードがテストBさんにメッセージを送ろうとしています。');
   assert.ok(!H.holdExplain('クロード', 'npub1abc…wxyz', false).includes('さん'));
-  for (const t of [...Object.values(H.HOLD_TITLES), H.holdExplain('a', 'b', true)]) assert.ok(!t.includes('・'));
+  for (const t of [...Object.values(H.HOLD_TITLES), H.HOLD_TITLE_DRAFT, H.holdExplain('a', 'b', true)]) assert.ok(!t.includes('・'));
 });
 
 console.log(`\n${n} passed`);

@@ -53,7 +53,7 @@ const Row = cardRow(function Row({ name, file, other, empty, side, onPress }: Ro
   );
 });
 
-/** Whom one of my AIs may answer, and whom it does not: a friend's row opens what AI may do in that chat. */
+/** Whom one of my AIs answers at once, whom it drafts for, and whom it leaves alone: a friend's row opens what AI may do in that chat. */
 export default function AiPeopleRoute() {
   const { id } = useLocalSearchParams<{ id: string }>();
   return <AiPeopleScreen id={id} />;
@@ -84,10 +84,12 @@ export function AiPeopleScreen({ id }: { id?: string }) {
   return (
     <SettingsPage>
       <PageTitle title={W.title} />
+      <SettingsSection title={W.nowHeading(displayName(ai))} headingRole>
+        {me ? self : <Row name={W.none} empty />}
+      </SettingsSection>
       <SettingsSection title={W.mayHeading(displayName(ai))} headingRole>
-        {me && self}
         {may.map(row)}
-        {!me && may.length === 0 && <Row name={W.none} empty />}
+        {may.length === 0 && <Row name={W.none} empty />}
       </SettingsSection>
       <SettingsSection title={W.notHeading(displayName(ai))} headingRole>
         {!me && self}

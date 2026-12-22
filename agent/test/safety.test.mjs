@@ -2,7 +2,7 @@
 // Claude Code without tools, what is kept and for how long, keys in the system's store,
 // the daily limit, limits between two AIs, "do not let an AI read this", and stop / resume.
 // Claude Code is replaced by test/fake-claude.mjs (put first on PATH), so nothing reaches an AI.
-import { giveCard } from './give-card.mjs';
+import { allow, giveCard } from './give-card.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -361,15 +361,18 @@ try {
   check('the owner is told only once a day', owner.inbox.filter((t) => t.includes('上限の1通に達した')).length === 1);
   watch3.kill();
   // The limit holds for every way of sending (tegami-agent send, the MCP server), not only the watcher.
-  check('send refuses past the daily limit too', (() => {
+  allow(HOME, [friend.pk]);
+  check('send past the daily limit is refused, asks to the owner counted', (() => {
+    let asked = '';
     try {
-      cli('send', 'ともだち', '1通目');
+      asked = cli('send', 'ともだち', '1通目');
       cli('send', 'ともだち', '2通目');
       return false;
     } catch (e) {
-      return String(e.stderr).includes("Today's limit of 1");
+      return asked.includes('Not sent yet') && String(e.stderr).includes("Today's limit of 1");
     }
   })());
+  check('and the friend got neither', !(await friend.waitFor((t) => t === '1通目' || t === '2通目', 1500)));
 
   // 1. Tools opened by the owner: the watcher says so.
   cli('setting', 'tools', 'on');

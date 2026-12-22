@@ -24,8 +24,9 @@ globalThis.localStorage = {
 process.env.EXPO_PUBLIC_TEGAMI_AI_STAGE = '3';
 const A = await import('../src/lib/at-rest.ts');
 await A.openAtRest('main', new Uint8Array(32).fill(1));
-const { peopleAiMayAnswer } = await import('../src/lib/ai-actions.ts');
-const { AI_PEOPLE_WORDS, splitAiPeople, aiPeopleSummary, aisThatMayAnswer } = await import('../src/lib/ai-people.ts');
+const { peopleAiMayAnswer, peopleAiMayRead } = await import('../src/lib/ai-actions.ts');
+const { forwardKeepsFromAi } = await import('../src/lib/forward.ts');
+const { AI_PEOPLE_WORDS, splitAiPeople, aiDraftSummary, aiPeopleSummary, aisThatMayAnswer } = await import('../src/lib/ai-people.ts');
 
 const key = (c) => c.repeat(64);
 const AI = key('a');
@@ -75,6 +76,27 @@ for (const all of [off, on]) {
 }
 ok(`the two sides agree with the list sent to the AI (${combos} combinations)`);
 
+const [B, C] = [key('b'), key('c')];
+const perms = (all, friends = {}) => ({ all, ais: {}, friends, peerAis: {} });
+assert.deepEqual(peopleAiMayAnswer(perms(on, { [B]: readOnly }), AI, [B, C]), [C]);
+assert.deepEqual(peopleAiMayAnswer(perms(readOnly), AI, [B, C]), []);
+ok('a person the AI may only read is not on the reply list');
+
+const draftOnly = { ...on, read: false };
+assert.deepEqual(peopleAiMayAnswer(perms(on, { [B]: draftOnly }), AI, [B, C]), [C]);
+assert.deepEqual(peopleAiMayAnswer(perms(draftOnly), AI, [B, C]), []);
+ok('drafting on with reading off does not put a person on the reply list');
+
+assert.deepEqual(peopleAiMayAnswer(perms(on), AI, [B, C]), [B, C]);
+ok('a person the AI may read and write for is on the reply list');
+
+assert.deepEqual(peopleAiMayRead(perms(on, { [B]: readOnly }), AI, [B, C]), [B, C]);
+const kept = (from, permissions) =>
+  forwardKeepsFromAi({ from, text: 'こんにちは' }, { me: key('9'), contacts, target: AI, blocked: [], permissions });
+assert.equal(kept(B, perms(on, { [B]: readOnly })), false);
+assert.equal(kept(B, perms(on, { [B]: off })), true);
+ok('forwarding still counts a person the AI may only read');
+
 assert.equal(aiPeopleSummary(true, []), '自分');
 assert.equal(aiPeopleSummary(true, ['テストB']), '自分、テストB');
 assert.equal(aiPeopleSummary(true, ['テストB', 'テストC', 'テストD']), '自分と友だち3人');
@@ -82,8 +104,12 @@ assert.equal(aiPeopleSummary(false, []), 'なし');
 // The "does not answer" row with nobody of mine on it still has strangers.
 assert.equal(aiPeopleSummary(false, [], AI_PEOPLE_WORDS.others), '友だちではない人');
 assert.equal(aiPeopleSummary(false, ['テストC'], AI_PEOPLE_WORDS.others), '友だち1人');
-assert.equal(AI_PEOPLE_WORDS.mayHeading('うちのAI'), 'うちのAIが返事をしてよい相手');
+assert.equal(AI_PEOPLE_WORDS.nowHeading('うちのAI'), 'うちのAIがすぐ返事をする相手');
+assert.equal(AI_PEOPLE_WORDS.mayHeading('うちのAI'), 'うちのAIが返事の下書きを作る相手');
 assert.equal(AI_PEOPLE_WORDS.notHeading('うちのAI'), 'うちのAIが返事をしない相手');
+assert.equal(aiDraftSummary([]), 'なし');
+assert.equal(aiDraftSummary(['テストB']), 'テストB');
+assert.equal(aiDraftSummary(['テストB', 'テストC']), '友だち2人');
 assert.equal(aiPeopleSummary(false, ['テストC', 'テストD']), '友だち2人');
 ok('a row says one side in a few words');
 

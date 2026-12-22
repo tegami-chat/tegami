@@ -44,8 +44,9 @@ export const CONTACTS_KIND = 25065;
 export const PEER_ASK_KIND = 25066;
 export const PEER_RESULT_KIND = 25067;
 export const AI_GROUP_KIND = 10104;
-// A reply the AI may not send with its own key (money, a file, contact details or an errand, a link,
-// a first reply to someone, or a check that stopped it) goes to the owner's app to be sent in the owner's name, or not:
+// A reply the AI may not send with its own key (every reply to a person besides the owner, and also
+// money, a file, contact details or an errand, a link or a check that stopped it, for another
+// person's AI) goes to the owner's app to be sent in the owner's name, or not:
 // HOLD_ASK_KIND from the AI, HOLD_RESULT_KIND {id, result} from the owner. Not like SEND_ASK_KIND:
 // nobody waits for the answer here, the ask stays on the relay for a day.
 export const HOLD_ASK_KIND = 25071;
@@ -62,18 +63,25 @@ const CONTACT_DETAILS = {
   relay: '誰かへの転送や伝言の頼みに見えます',
 };
 
+// The owner reads this under a reply that waits only because it goes to a person (reason DRAFT).
+export const DRAFT_DETAIL = '人への返事は、あなたが「送る」を押すまで送りません';
+
 /**
  * The reason and detail an ask carries to the owner's app. Published apps drop an ask with a reason
  * they do not know (client/src/lib/ai-hold.ts parseHoldAsk), so CONTACT never goes out as itself:
- * it travels as CHECK, with a detail that says what was seen.
+ * it travels as CHECK, with a detail that says what was seen. DRAFT travels as CHECK too; the ask
+ * then carries why: 'DRAFT' beside it (askOwnerToSend).
  */
 export function holdOnWire(reason, detail, text) {
+  if (reason === 'DRAFT') return { reason: 'CHECK', detail: detail || DRAFT_DETAIL };
   if (reason !== 'CONTACT') return { reason, detail };
   return { reason: 'CHECK', detail: detail || CONTACT_DETAILS[findContact(String(text))] || '連絡先か伝言の頼みが入っているように見えます' };
 }
 /** Messages a day with one other person's AI, both ways, unless the owner's app gave another limit. */
 export const PEER_DAILY_LIMIT = 20;
 const HEX = /^[0-9a-f]{64}$/;
+/** Stop and resume words kept, to tell later whether a message came while this AI was stopped. */
+const STOP_LOG_MAX = 50;
 
 // The owner's app says "stop" (client: the AI permissions' すべてオフにする): content
 // {"v":1,"stop":true,"at":unix}, in a quiet envelope with no expiry, from the owner's key.
@@ -597,14 +605,23 @@ export class Agent {
 
   /**
    * Stops or resumes this AI. `by`: 'owner' (the app) or 'this computer'; each keeps its own word,
-   * so resuming here never ends the app's stop. `at`: when it was said; an older word of the same side does not undo a newer one.
+   * so resuming here never ends the app's stop. `at`: when it was said (unix seconds); an older word of
+   * the same side does not undo a newer one, but it is still logged (wasStopped needs both ends).
    */
   setStopped(stopped, at = Math.floor(Date.now() / 1000), by = 'owner') {
     const r = this.stopRecord();
     const side = by === 'owner' ? 'app' : 'pc';
-    if (r[side].at > at) return false;
+    const cur = read(this.dir, 'stop.json', null);
+    // A file without a log: start it from the words it has.
+    const before = cur?.log ?? ['app', 'pc'].filter((s) => r[s].at > 0).map((s) => ({ side: s, stopped: r[s].stopped, at: r[s].at }));
+    const seen = before.some((e) => e.side === side && e.stopped === stopped && e.at === at);
+    const log = (seen ? before : [...before, { side, stopped, at }]).sort((a, b) => a.at - b.at).slice(-STOP_LOG_MAX);
+    if (r[side].at > at) {
+      if (!seen) write(this.dir, 'stop.json', { ...cur, log });
+      return false;
+    }
     r[side] = { stopped, at };
-    write(this.dir, 'stop.json', { stopped: r.app.stopped || r.pc.stopped, at, by, app: r.app, pc: r.pc });
+    write(this.dir, 'stop.json', { stopped: r.app.stopped || r.pc.stopped, at, by, app: r.app, pc: r.pc, log });
     if (!this.stopped) {
       // A person stepped in: two AIs may talk again from zero.
       this.refreshState();
@@ -612,6 +629,29 @@ export class Agent {
       this.saveState();
     }
     return true;
+  }
+
+  /**
+   * Whether the time `t` (unix seconds) falls in a span this AI was stopped, by either side. Both ends
+   * count as stopped. The words may have arrived in any order: they are put in the order of `at`.
+   */
+  wasStopped(t) {
+    const r = this.stopRecord();
+    const log = read(this.dir, 'stop.json', null)?.log ?? [];
+    return ['app', 'pc'].some((side) => {
+      // Same second: the stop first, so the span closes; the side's current stop keeps it open.
+      const words = log.filter((e) => e.side === side).sort((a, b) => a.at - b.at || Number(b.stopped) - Number(a.stopped));
+      if (r[side].stopped) words.push(r[side]);
+      let from = null;
+      for (const w of words) {
+        if (w.stopped) from ??= w.at;
+        else if (from !== null) {
+          if (t >= from && t <= w.at) return true;
+          from = null;
+        }
+      }
+      return from !== null && t >= from;
+    });
   }
 
   // ---------- limits ----------
@@ -632,9 +672,21 @@ export class Agent {
   }
 
   /**
+   * Whether a message to this chat has to be sent by the owner (they press 送る): every chat with a
+   * person besides the owner, and every group. Only another person's AI the owner allowed to talk to,
+   * and not on the owner's list of people, is answered by this AI itself. The "an AI wrote it" marks
+   * are not asked: a person can set them.
+   */
+  needsOwner(peer) {
+    if (peer === this.owner?.pubkey) return false;
+    if (peer.includes(',')) return true;
+    return !(this.peerGrant(peer) && !this.allowed.includes(peer));
+  }
+
+  /**
    * Why a reply to this chat does not go out with this AI's own key but to the owner's app first:
-   * 'MONEY', 'FILE', 'CONTACT', 'LINK' or 'FIRST' (this AI never replied to this person before),
-   * else null.
+   * 'MONEY', 'FILE', 'CONTACT', 'LINK', 'FIRST' (this AI never replied to this person before)
+   * or 'DRAFT' (nothing of the above, but it goes to a person or a group), else null.
    * Never for the owner. A person the owner allowed (another person's AI) is not a first reply.
    */
   ownerReason(peer, text) {
@@ -645,7 +697,7 @@ export class Agent {
     if (findLink(String(text))) return 'LINK';
     this.refreshState();
     if (!this.state.sentTo[peer] && this.contacts.some((c) => c.pubkey === peer)) return 'FIRST';
-    return null;
+    return this.needsOwner(peer) ? 'DRAFT' : null;
   }
 
   /** Counts one message this AI sends to a chat today. False when the daily limit is reached. */
@@ -1046,8 +1098,9 @@ export class Agent {
   }
 
   /**
-   * Sends a message as this AI: to a contact, to another person's AI the owner allowed (within
-   * the daily limit), or to a group every member said yes to (`peer` is the members, joined by ',').
+   * Sends a message with this AI's key: to the owner, or to another person's AI the owner allowed
+   * (within the daily limit). Anyone else (a person, a group) is refused with code OWNER: the owner's
+   * app sends those (askOwnerToSend). `notice` counts for the owner only.
    */
   async send(peer, text, { notice = false } = {}) {
     if (this.stopped) throw new Error('Stopped by your owner. Nothing is sent until they resume you.');
@@ -1055,10 +1108,14 @@ export class Agent {
     const secret = findSecret(String(text));
     if (secret) throw Object.assign(new Error(`Not sent: the text looks like it carries a secret (${secret}).`), { code: 'SECRET' });
     // Money talk, contact details, errands and links go to the owner's look first: to anyone but the owner, this AI's key never sends them.
-    if (!notice && peer !== this.owner?.pubkey) {
+    const toOwner = !!this.owner && peer === this.owner.pubkey;
+    if (!toOwner) notice = false;
+    if (!toOwner) {
       const hold = findHold(String(text)) ?? (findFile(String(text)) ? 'FILE' : null);
       if (hold)
         throw Object.assign(new Error(`Not sent: the text looks like ${{ MONEY: 'money talk', FILE: 'a file', CONTACT: 'contact details or a request to pass something on', LINK: 'a link' }[hold]}; your owner has to see it first.`), { code: hold });
+      // The last guard: nothing leaves this AI's key for a person, whoever called.
+      if (this.needsOwner(peer)) throw Object.assign(new Error('Not sent: your owner has to press send for this one in the app.'), { code: 'OWNER' });
     }
     const toAi = this.isAiChat(peer);
     const why = toAi ? this.aiTalkCheck(peer, { count: false }) : '';
@@ -1267,6 +1324,8 @@ export class Agent {
    * answer; the ask lives for a day (HOLD_TTL). One chat has one open ask: a newer one replaces it.
    * `reason`: CHECK (the model check stopped it, `detail` is why), MONEY, FILE, CONTACT, LINK or FIRST.
    * CONTACT reaches the app as CHECK (holdOnWire).
+   * A person the owner has not allowed is refused (NOT_ALLOWED). Each ask counts toward the day's
+   * limit of this chat (DAILY_LIMIT). A group has no ask (GROUP, counted as well).
    * Returns the ask's id. A secret is never handed over (code SECRET).
    */
   async askOwnerToSend(peer, text, why, note = '', inReplyTo = '') {
@@ -1275,13 +1334,17 @@ export class Agent {
     if (this.stopped) throw new Error('Stopped by your owner. Nothing is asked until they resume you.');
     const { reason, detail } = holdOnWire(why, note, text);
     if (!HOLD_REASONS.includes(reason)) throw new Error(`Unknown reason: ${why}`);
-    if (!HEX.test(peer)) throw Object.assign(new Error('The owner can send to one person only, not to a group.'), { code: 'GROUP' });
+    const group = !HEX.test(peer);
+    if (!group && this.needsOwner(peer) && !this.mayReply(peer))
+      throw Object.assign(new Error('Not asked: your owner has not allowed you to answer this person.'), { code: 'NOT_ALLOWED' });
     const body = String(text).slice(0, HOLD_TEXT_MAX);
     if (findSecret(body)) throw Object.assign(new Error('Not asked: the text looks like it carries a secret.'), { code: 'SECRET' });
-    await this.connect();
+    if (!group) await this.connect();
+    if (!this.countSend(peer)) throw Object.assign(new Error(`Today's limit of ${this.settings.dailyReplies} messages to this chat is used up.`), { code: 'DAILY_LIMIT' });
+    if (group) throw Object.assign(new Error('The owner can send to one person only, not to a group.'), { code: 'GROUP' });
     const id = randomBytes(16).toString('hex');
     const toName = this.contacts.find((c) => c.pubkey === peer)?.name;
-    const data = { v: 1, id, to: peer, ...(toName ? { toName: toName.slice(0, 60) } : {}), text: body, reason, ...(detail ? { detail: String(detail).slice(0, 200) } : {}), ...(HEX.test(inReplyTo) ? { inReplyTo } : {}) };
+    const data = { v: 1, id, to: peer, ...(toName ? { toName: toName.slice(0, 60) } : {}), text: body, reason, ...(why === 'DRAFT' ? { why } : {}), ...(detail ? { detail: String(detail).slice(0, 200) } : {}), ...(HEX.test(inReplyTo) ? { inReplyTo } : {}) };
     const now = Math.floor(Date.now() / 1000);
     const rumor = nip59.createRumor({ kind: HOLD_ASK_KIND, content: JSON.stringify(data), tags: [['p', owner.pubkey]], created_at: now }, this.secret);
     await this.publish([wrapExpiring(rumor, this.secret, owner.pubkey, HOLD_TTL)]);
@@ -1305,8 +1368,8 @@ export class Agent {
     const h = typeof d?.id === 'string' ? this.state.holds[d.id] : null;
     if (!h) return;
     delete this.state.holds[d.id];
+    // The day's count went up when the ask was made.
     if (d.result === 'sent') {
-      this.countSend(h.peer);
       this.markSentTo(h.peer, rumor.created_at);
     }
     this.saveState();

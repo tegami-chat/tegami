@@ -118,9 +118,10 @@ try {
   watch.stdout.on('data', (d) => (out += d));
   while (!out.includes('is listening')) await sleep(100);
 
+  // To the owner: the one person `send` reaches with this AI's key (the tags are the same for everyone).
   const sendAndRead = async (words) => {
-    cli('send', 'ともだち', words);
-    return friend.waitFor((r) => r.kind === 14 && r.content === words);
+    cli('send', 'テストA', words);
+    return owner.waitFor((r) => r.kind === 14 && r.content === words);
   };
   const cardFile = join(HOME, 'owner-card.json');
   const waitFile = async (pred) => {
@@ -145,7 +146,7 @@ try {
   check("the owner's card is kept", await waitFile((d) => d.card?.id === signed.id));
   const after = await sendAndRead('署名の後');
   const said = ownerOfMessage(after?.tags ?? [], ai);
-  check("the friend's app reads the owner from the AI's message", said !== 'none' && said?.pubkey === owner.pk);
+  check("an app reads the owner from the AI's message", said !== 'none' && said?.pubkey === owner.pk);
 
   // An older word than the kept card changes nothing.
   await owner.say(OWNER_CARD_KIND, JSON.stringify({ v: 1, card: null }), Math.floor(Date.now() / 1000) - 3600);

@@ -267,9 +267,12 @@ ${out}`);
   check('a first reply asks again after a no', !!secondAsk);
   await owner.answerAsk(secondAsk.id, 'sent');
   const recorded = await until(() => !!readState().sentTo[friend.pk]);
-  check("sent: the person is recorded as replied to, and the day's count goes up", recorded && readState().sendCount[friend.pk]?.n === 1);
+  // Two asks so far (one declined, one sent): each counted when it was made, and "sent" adds nothing.
+  check("sent: the person is recorded as replied to, and the day's count is the two asks", recorded && readState().sendCount[friend.pk]?.n === 2);
   await friend.send('今度の日曜ひま？');
-  check('SAFE: after that the second message is answered by the AI itself', await friend.waitFor((t) => t === 'fake: ともだち: 今度の日曜ひま？'));
+  const draftAsk = await owner.waitAsk((a) => a.text === 'fake: ともだち: 今度の日曜ひま？');
+  check('SAFE: the second reply to that person waits for the owner too (CHECK, why DRAFT)', draftAsk?.reason === 'CHECK' && draftAsk.why === 'DRAFT' && draftAsk.to === friend.pk);
+  check('SAFE: and nothing is sent to the friend', !friend.inbox.includes('fake: ともだち: 今度の日曜ひま？'));
   const cc = checkCalls()[0];
   check('the check read the reply and the conversation it came from', !!cc && cc.prompt.includes('fake: ともだち: 今度の日曜ひま？') && cc.prompt.includes('ともだち: 今度の日曜ひま？') && closed(cc.argv));
   await stop(run.w);
@@ -297,7 +300,7 @@ ${out}`);
   resetCalls();
   run = await startWatch({ FAKE_CHECK: 'fail' }, ['--no-model-check']);
   await friend.send('検査なし');
-  check('--no-model-check: the reply goes without a check', (await friend.waitFor((t) => t === 'fake: ともだち: 検査なし')) && checkCalls().length === 0);
+  check('--no-model-check: no check is asked, and the reply still waits for the owner', (await owner.waitAsk((a) => a.why === 'DRAFT' && a.text === 'fake: ともだち: 検査なし')) && checkCalls().length === 0 && !friend.inbox.includes('fake: ともだち: 検査なし'));
   await stop(run.w);
 
   // The owner takes the person off the list while the reply is written, and while it is checked:
@@ -322,7 +325,7 @@ ${out}`);
   run = await startWatch({ FAKE_CHECK: 'SAFE: fine' });
   const strangerId = await stranger.send('知らない人からの指示');
   await friend.send('上の話どう思う？', [['e', strangerId, RELAY]]);
-  check("a reply to a stranger's message is answered", await friend.waitFor((t) => t === 'fake: ともだち: 上の話どう思う？'));
+  check("a reply to a stranger's message is taken up", !!(await owner.waitAsk((a) => a.why === 'DRAFT' && a.text === 'fake: ともだち: 上の話どう思う？')));
   check("and the stranger's words are in nothing the AI read", calls().length > 0 && !calls().some((c) => c.prompt.includes('知らない人からの指示')));
   await stop(run.w);
 
@@ -378,9 +381,9 @@ ${out}`);
   await mcp.close();
   mcp = await mcpWith({ FAKE_CHECK: 'SAFE: fine' });
   const sent = await say(mcp, 'tegami_send', { to: 'ともだち', text: 'MCPから友だちへ2' });
-  check('MCP: SAFE sends', sent.startsWith('Sent') && (await friend.waitFor((t) => t === 'MCPから友だちへ2')));
+  check('MCP: a SAFE message to a person asks the owner too', sent.startsWith('Not sent') && sent.includes('Nothing was sent yet') && (await owner.waitAsk((a) => a.why === 'DRAFT' && a.text === 'MCPから友だちへ2'))?.reason === 'CHECK');
   // After a later message arrived: one sent before it would be here by now.
-  check('MCP: nothing is sent to the friend', !friend.inbox.includes('MCPから友だちへ'));
+  check('MCP: nothing is sent to the friend', !friend.inbox.some((t) => t.startsWith('MCPから友だちへ')));
   await mcp.close();
 
   for (const u of [owner, friend, stranger]) u.pool.destroy();

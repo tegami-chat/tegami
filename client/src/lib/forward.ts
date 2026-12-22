@@ -2,7 +2,7 @@
 // them for mine. This decides whether the copy has to carry the ["noai"] tag (lib/ai-optout.ts).
 // Nothing else travels with it: no writer, and nothing that says it was forwarded.
 
-import { peopleAiMayAnswer } from './ai-actions';
+import { peopleAiMayRead } from './ai-actions';
 import { aiReadable } from './ai-optout';
 import type { AiPermissions } from './ai-permissions';
 
@@ -12,7 +12,7 @@ type Friend = { pubkey: string; model?: string; mine?: true; noai?: true };
 /**
  * Whether the forwarded copy of `m` is kept from AIs. `target` is the room it goes to (a friend's
  * key, or a group). It stays readable only for my own words and, when every receiver is
- * one of my own friend AIs, for words of those AIs and of a person each of them may answer anyway.
+ * one of my own friend AIs, for words of those AIs and of a person each of them may read anyway.
  */
 export function forwardKeepsFromAi(
   m: Forwarded,
@@ -26,5 +26,5 @@ export function forwardKeepsFromAi(
   // What one of my own AIs wrote: it was written to me, and my AIs work for me.
   if (contacts.some((c) => c.pubkey === m.from && c.mine === true && !blocked.includes(c.pubkey))) return false;
   const people = contacts.filter((c) => !c.model && !c.mine && !blocked.includes(c.pubkey)).map((c) => c.pubkey);
-  return !ais.every((ai) => peopleAiMayAnswer(permissions, ai, people).includes(m.from));
+  return !ais.every((ai) => peopleAiMayRead(permissions, ai, people).includes(m.from));
 }

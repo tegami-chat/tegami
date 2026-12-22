@@ -7,6 +7,7 @@
 //   EXPO_PUBLIC_TEGAMI_TEST_HOOKS=1 EXPO_PUBLIC_TEGAMI_AI_STAGE=3 EXPO_PUBLIC_TEGAMI_AI_FEATURES=1
 //   npx expo export --platform web --output-dir <dist>
 // --after also takes the list screen and the AI's screen while every AI is stopped.
+// Also takes, at the phone width, the window in which I send or drop a reply my AI wrote for テストB.
 // --long takes, at the phone width only, 20-letter names, two AIs of mine and a blocked friend.
 // Everything on screen is made up: テストA (me), テストB, テストC, テストD and the AI うちのAI.
 
@@ -15,8 +16,11 @@ import { createReadStream, existsSync, mkdirSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, resolve } from 'node:path';
 import * as nip19 from 'nostr-tools/nip19';
-import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
+import * as nip44 from 'nostr-tools/nip44';
+import * as nip59 from 'nostr-tools/nip59';
+import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import { chromium } from 'playwright-core';
+import WebSocket from 'ws';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const OUT = resolve(process.argv[2] || 'ai-people-shots');
@@ -92,8 +96,8 @@ async function befriend(u, link) {
   await button(u.page, '追加').click();
   await u.page.getByPlaceholder('メッセージ').waitFor();
 }
-async function befriendMyAi(u, name) {
-  const hex = getPublicKey(generateSecretKey());
+async function befriendMyAi(u, name, secret = generateSecretKey()) {
+  const hex = getPublicKey(secret);
   await befriend(u, `${ORIGIN}/i#${nip19.npubEncode(hex)}&n=${encodeURIComponent(name)}&m=${encodeURIComponent('Anthropic Claude')}`);
   await u.page.goto(`${ORIGIN}/chat/${hex}`);
   await button(u.page, 'メニュー').click();
@@ -102,6 +106,39 @@ async function befriendMyAi(u, name) {
   await button(u.page, '自分の友だちAIにする').click();
   await u.page.waitForFunction((h) => JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').some((c) => c.pubkey === h && c.mine), hex, { timeout: 10000 });
   return hex;
+}
+/** Publishes one event to the dev relay as `secret` (registers it as invited, then logs in with NIP-42). */
+async function relaySend(secret, event) {
+  await fetch(`http://localhost:${RELAY_PORT}/_trust`, { method: 'POST', body: JSON.stringify({ pubkey: getPublicKey(secret) }) });
+  return new Promise((ok, fail) => {
+    const ws = new WebSocket(`ws://localhost:${RELAY_PORT}`);
+    const timer = setTimeout(() => (ws.close(), fail(new Error('relay did not answer'))), 5000);
+    ws.on('message', (raw) => {
+      const m = JSON.parse(raw.toString());
+      if (m[0] === 'AUTH') {
+        const auth = finalizeEvent(
+          { kind: 22242, created_at: Math.floor(Date.now() / 1000), tags: [['relay', `ws://localhost:${RELAY_PORT}`], ['challenge', m[1]]], content: '' },
+          secret,
+        );
+        ws.send(JSON.stringify(['AUTH', auth]));
+      } else if (m[0] === 'OK' && m[1] !== event.id) {
+        ws.send(JSON.stringify(['EVENT', event]));
+      } else if (m[0] === 'OK') {
+        clearTimeout(timer);
+        ws.close();
+        m[2] ? ok() : fail(new Error(m[3]));
+      }
+    });
+  });
+}
+/** The AI asks its owner to send an ordinary reply it wrote (kind 25071, why 'DRAFT'), as agent/lib.mjs does. */
+async function askToSend(secret, owner, data) {
+  const now = Math.floor(Date.now() / 1000);
+  const id = 'a'.repeat(32);
+  const rumor = nip59.createRumor({ kind: 25071, content: JSON.stringify({ v: 1, id, ...data }), tags: [['p', owner]], created_at: now }, secret);
+  const key = generateSecretKey();
+  const content = nip44.encrypt(JSON.stringify(nip59.createSeal(rumor, secret, owner)), nip44.getConversationKey(key, owner));
+  await relaySend(secret, finalizeEvent({ kind: 1059, created_at: now, tags: [['p', owner], ['expiration', String(now + 86400)]], content }, key));
 }
 const setPerms = (page, value) =>
   page.evaluate((v) => {
@@ -118,7 +155,8 @@ try {
     await befriend(a, u.link);
     await u.context.close();
   }
-  const ai = await befriendMyAi(a, LONG ? 'とても長い名前をつけた自分の友だちAI一' : 'うちのAI');
+  const aiSecret = generateSecretKey();
+  const ai = await befriendMyAi(a, LONG ? 'とても長い名前をつけた自分の友だちAI一' : 'うちのAI', aiSecret);
   if (LONG) await befriendMyAi(a, 'とても長い名前をつけた自分の友だちAI二');
   const on = { contacts: true, read: true, draft: true, send: false };
   const off = { contacts: false, read: false, draft: false, send: false };
@@ -152,6 +190,17 @@ try {
     await shoot(`/ai/mine/${ai}`, 'この友だちAIの設定', '1-ai');
     await shoot(`/ai/chat?id=${friends['テストB']}`, '相手のAIに読ませない', '2-chat-B');
     await shoot(`/ai/chat?id=${friends['テストC']}`, '相手のAIに読ませない', '3-chat-C');
+    await a.page.setViewportSize(NARROW);
+    await a.page.goto(ORIGIN + '/');
+    await askToSend(aiSecret, a.hex, { to: friends['テストB'], toName: 'テストB', text: '土曜の十時で大丈夫です。駅前で待っています。', reason: 'CHECK', why: 'DRAFT' });
+    const held = a.page.getByTestId('ai-hold');
+    await held.waitFor({ timeout: 15000 });
+    await waitText(a.page, 'AIが作った下書き');
+    await a.page.waitForTimeout(800);
+    await a.page.screenshot({ path: join(OUT, '7-reply-to-send-narrow.png') });
+    console.log('shot', join(OUT, '7-reply-to-send-narrow.png'));
+    await held.getByRole('button', { name: '送らない', exact: true }).click();
+    await held.waitFor({ state: 'detached' });
     if (AFTER) {
       await shoot(`/ai/people?id=${ai}`, '友だちではない人', '4-people');
       await a.page.setViewportSize(NARROW);

@@ -246,14 +246,23 @@ export function myAiMayRead(p: AiPermissions, ai: { pubkey: string; model?: stri
 }
 
 /**
- * The people one of my AIs may answer with its own key besides me (AI_ALLOW_KIND): friends who are people
- * and not blocked, for whom the permission check (decideAi) does not refuse reading: the account's step, this
- * AI's step and the friend's own step, where a friend nobody picked for follows the account.
- * A friend left at 何もさせない (the chat's このトークでは使わない) is not on the list.
- * The check is the one the AI's own requests go through, so the two never disagree.
+ * The people whose messages one of my AIs may read: friends who are people and not blocked, for whom the
+ * permission check (decideAi) does not refuse reading: the account's step, this AI's step and the friend's
+ * own step, where a friend nobody picked for follows the account.
  */
-export function peopleAiMayAnswer(p: AiPermissions, ai: string, friends: string[]): string[] {
+export function peopleAiMayRead(p: AiPermissions, ai: string, friends: string[]): string[] {
   return friends
     .filter((f) => HEX.test(f) && f !== ai && decideAi(p, { ai, action: 'read', friend: f }, () => true).verdict !== 'deny')
     .sort();
+}
+
+/**
+ * The people one of my AIs may write replies for besides me (AI_ALLOW_KIND): those it may read whose
+ * step also lets it write a reply (返事の下書きを作る or wider). Both are asked, so a switch for drafting
+ * alone never widens the list. A friend left at トークを読むだけ or 何もさせない is not on it, and nothing
+ * is sent to a friend until I press 送る. The check is the one the AI's own requests go through, so the
+ * two never disagree.
+ */
+export function peopleAiMayAnswer(p: AiPermissions, ai: string, friends: string[]): string[] {
+  return peopleAiMayRead(p, ai, friends).filter((f) => decideAi(p, { ai, action: 'draft', friend: f }, () => true).verdict !== 'deny');
 }

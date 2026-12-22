@@ -21,7 +21,7 @@ const DIST = resolve(process.env.DIST || join(ROOT, 'dist-test', 'forward'));
 const RELAY_PORT = Number(process.env.RELAY_PORT || 7481);
 const WEB_PORT = Number(process.env.WEB_PORT || 8797);
 const ORIGIN = `http://localhost:${WEB_PORT}`;
-const NOTICE = '返事をしない相手が書いた文か、「AIに読ませない」が付いた文なので、読みませんでした。';
+const NOTICE = 'AIに読ませない相手の文か、「AIに読ませない」が付いた文なので、読みませんでした。';
 
 if (!process.env.SKIP_BUILD) {
   await new Promise((ok, fail) => {
@@ -252,7 +252,8 @@ try {
     await a.page.goto(ORIGIN + '/');
     // A save before the account is open is dropped.
     await a.page.waitForFunction(() => globalThis.__tegamiStore?.open());
-    await setPerms(a.page, { all: { read: true }, friends: { [b.hex]: { read: true } } });
+    // Reading and drafting: what puts B on the list the AI is sent (peopleAiMayAnswer).
+    await setPerms(a.page, { all: { read: true, draft: true }, friends: { [b.hex]: { read: true, draft: true } } });
     await a.page.evaluate(() => __tegamiStore.flush());
     await a.page.goto(ORIGIN + '/');
     const listed = () => existsSync(join(home, 'allowed.json')) && homeHas(b.hex);
