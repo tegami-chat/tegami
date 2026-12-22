@@ -2375,7 +2375,7 @@ const styles = (c: Palette) =>
     aiGroupBtn: { minHeight: 36, borderRadius: 18, paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: c.line },
     aiGroupBtnMain: { backgroundColor: c.accent, borderColor: c.accent },
     aiGroupBtnText: { fontSize: 13, fontWeight: '600', color: c.text },
-    aiGroupBtnTextMain: { color: '#ffffff' },
+    aiGroupBtnTextMain: { color: c.onAccent },
     waiting: { opacity: 0.6 },
     theirsWrap: { width: '100%' },
     offer: { flexDirection: 'row', justifyContent: 'flex-end', gap: 4, marginRight: 6 },

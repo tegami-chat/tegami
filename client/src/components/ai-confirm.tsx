@@ -167,5 +167,5 @@ const styles = (c: Palette) =>
     buttonMain: { backgroundColor: c.accent },
     buttonOutlined: { borderWidth: 1, borderColor: c.line },
     buttonText: { fontSize: 15, fontWeight: '600', color: c.text },
-    buttonTextMain: { color: '#ffffff' },
+    buttonTextMain: { color: c.onAccent },
   });
