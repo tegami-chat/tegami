@@ -26,7 +26,7 @@ const done = new Set<string>();
  * When the messages arriving started to be news (see lib/in-app-banner.ts Front). Kept by the screen that is
  * there from the start, so the relay's first answer is not missed while another screen stands in front.
  */
-export function useLiveFrom(): number | null {
+export function useFront(): Front {
   const { syncedAt } = useTegami();
   const [front, setFront] = useState<Front>(() => ({ since: AppState.currentState === 'background' ? null : Date.now(), liveFrom: null }));
   useEffect(() => {
@@ -43,11 +43,12 @@ export function useLiveFrom(): number | null {
       return liveFrom === f.liveFrom ? f : { ...f, liveFrom };
     });
   }, [syncedAt, front.since]);
-  return front.liveFrom;
+  return front;
 }
 
 /** `quiet`: another screen is in front (the name screen). */
-export function InAppBanner({ liveFrom, quiet }: { liveFrom: number | null; quiet: boolean }) {
+export function InAppBanner({ front, quiet }: { front: Front; quiet: boolean }) {
+  const { since, liveFrom } = front;
   const c = usePalette();
   const s = styles(c);
   const insets = useInsets();
@@ -73,12 +74,12 @@ export function InAppBanner({ liveFrom, quiet }: { liveFrom: number | null; quie
   // New messages: show the newest one the screen does not already show. The rest is let pass.
   useEffect(() => {
     if (liveFrom === null) return;
-    const next = pickBanner(messages, { me, blocked, liveFrom, now: Date.now(), done, screen: { path, wide, phoneList: phoneList() } });
+    const next = pickBanner(messages, { me, blocked, since, liveFrom, now: Date.now(), done, screen: { path, wide, phoneList: phoneList() } });
     for (const m of messages) if (m.got !== undefined && m.got > liveFrom) done.add(m.id);
     if (next && !quiet && pushState() === 'on') setShownId(next.id);
     // Only the messages are news; a change of screen alone shows nothing.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [messages, liveFrom]);
+  }, [messages, since, liveFrom]);
 
   // Gone once the person is in that chat by themselves, or the layout or the screen in front changes.
   useEffect(() => {

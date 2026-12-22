@@ -11,7 +11,7 @@ import { CallScreen } from '@/components/call-screen';
 import { CodeScreen } from '@/components/code-screen';
 import { AddingShell, DesktopShell, LockedShell } from '@/components/desktop-shell';
 import { Gate } from '@/components/gate';
-import { InAppBanner, useLiveFrom } from '@/components/in-app-banner';
+import { InAppBanner, useFront } from '@/components/in-app-banner';
 import { NameGate, useNameAsked } from '@/components/name-gate';
 import { NotificationOpener } from '@/components/notification-opener';
 import { RegisterGate } from '@/components/register-gate';
@@ -19,7 +19,7 @@ import { usePalette } from '@/constants/theme';
 import { goToAccount } from '@/components/account-list';
 import { accountByKey, accounts, adding, readyAccounts, useAccounts } from '@/lib/accounts';
 import { desktopBridge } from '@/lib/desktop-bridge';
-import { aiFeaturesShown, isAiPage } from '@/lib/features';
+import { aiFeaturesShown, inAppBannerShown, isAiPage } from '@/lib/features';
 import { k, load } from '@/lib/storage';
 import { takeOpenRequest } from '@/lib/sw-store';
 import { setPendingOpen } from '@/lib/notification-open';
@@ -69,7 +69,7 @@ function Shell() {
   const wide = useWide();
   const [nameAsked, markNameAsked] = useNameAsked();
   const path = usePathname();
-  const liveFrom = useLiveFrom();
+  const front = useFront();
   // Where the AI screens are hidden, their addresses lead back to the chat list.
   const aiPageHidden = !aiFeaturesShown && isAiPage(path);
   useEffect(() => {
@@ -187,7 +187,7 @@ function Shell() {
       {/* The iPhone: the chat of a tapped notification opens once its message is here. */}
       <NotificationOpener ready={!askName} />
       {/* While the app is open: a message from another chat, for a few seconds at the top. */}
-      <InAppBanner liveFrom={liveFrom} quiet={askName} />
+      {inAppBannerShown && <InAppBanner front={front} quiet={askName} />}
       {/* Over every screen: an incoming call shows wherever the person is. */}
       <CallScreen />
       {/* Over every screen: an AI waiting for the user's answer. */}

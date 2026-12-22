@@ -8,6 +8,9 @@ export type BannerMessage = { id: string; from: string; peer: string; at: number
 /** How far (ms) a message's own time may be from now: older letters and another device's sync stay quiet. */
 export const BANNER_WINDOW_MS = 10 * 60_000;
 
+/** How far (ms) the sender's clock may be behind: a message written before the app came to the front stays quiet. */
+export const CLOCK_SLACK_MS = 60_000;
+
 /**
  * `since`: when the app came to the front (ms), null while it is away. `liveFrom`: the first time the relay
  * had answered after that; only what arrives later is new to the person.
@@ -47,18 +50,20 @@ export function bannerHidden(peer: string, s: BannerScreen): boolean {
 
 /**
  * The one message to show: the newest that is from someone else, not blocked, not a notice or a call, received
- * after `liveFrom`, written within ten minutes of now, not dealt with before, and not on the screen already.
+ * after `liveFrom`, not written before `since` (on a bad connection the backlog can come after `liveFrom`),
+ * within ten minutes of now, not dealt with before, and not on the screen already.
  */
 export function pickBanner<M extends BannerMessage>(
   messages: M[],
-  o: { me: string | null; blocked: string[]; liveFrom: number | null; now: number; done: ReadonlySet<string>; screen: BannerScreen },
+  o: { me: string | null; blocked: string[]; since: number | null; liveFrom: number | null; now: number; done: ReadonlySet<string>; screen: BannerScreen },
 ): M | null {
-  if (!o.me || o.liveFrom === null) return null;
+  if (!o.me || o.since === null || o.liveFrom === null) return null;
   const skip = new Set(o.blocked);
   let best: M | null = null;
   for (const m of messages) {
     if (m.got === undefined || m.got <= o.liveFrom || o.done.has(m.id)) continue;
     if (m.from === o.me || m.notice || m.call || skip.has(m.peer) || skip.has(m.from)) continue;
+    if (m.at * 1000 < o.since - CLOCK_SLACK_MS) continue;
     if (Math.abs(o.now - m.at * 1000) > BANNER_WINDOW_MS || bannerHidden(m.peer, o.screen)) continue;
     // Message times are whole seconds: among equals, the one received later.
     if (!best || m.at > best.at || (m.at === best.at && m.got >= best.got!)) best = m;

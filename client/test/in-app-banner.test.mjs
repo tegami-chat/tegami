@@ -11,7 +11,7 @@ const sec = (ms) => Math.floor(ms / 1000);
 const msg = (id, over = {}) => ({ id, from: 'aoi', peer: 'aoi', at: sec(NOW), got: NOW - 1000, ...over });
 const screen = (over = {}) => ({ path: '/chat/budo', wide: false, phoneList: 'chats', ...over });
 const pick = (messages, over = {}) =>
-  B.pickBanner(messages, { me: 'me', blocked: [], liveFrom: LIVE, now: NOW, done: new Set(), screen: screen(), ...over })?.id ?? null;
+  B.pickBanner(messages, { me: 'me', blocked: [], since: LIVE - 3_600_000, liveFrom: LIVE, now: NOW, done: new Set(), screen: screen(), ...over })?.id ?? null;
 
 // From someone else, just now: shown.
 assert.equal(pick([msg('1')]), '1');
@@ -42,6 +42,11 @@ assert.equal(pick([msg('1', { at: sec(NOW) - 600 })]), '1');
 assert.equal(pick([msg('1', { at: sec(NOW) - 601 })]), null);
 assert.equal(pick([msg('1', { at: sec(NOW) + 600 })]), '1');
 assert.equal(pick([msg('1', { at: sec(NOW) + 601 })]), null);
+
+// Written while the app was away: quiet, but for a minute of clock difference.
+assert.equal(pick([msg('1', { at: sec(LIVE) - 61 })], { since: LIVE }), null);
+assert.equal(pick([msg('1', { at: sec(LIVE) - 60 })], { since: LIVE }), '1');
+assert.equal(pick([msg('1')], { since: null }), null);
 
 // Once shown or let pass, never again.
 assert.equal(pick([msg('1')], { done: new Set(['1']) }), null);
