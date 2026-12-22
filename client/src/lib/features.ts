@@ -22,6 +22,9 @@ function decide(): boolean {
 
 export const aiFeaturesShown: boolean = decide();
 
+/** The in-app banner is the apps': a browser shows its own notification while the page is open too (public/sw.js). */
+export const inAppBannerShown = Platform.OS !== 'web' || process.env.EXPO_PUBLIC_TEGAMI_TEST_HOOKS === '1';
+
 /** Pages that exist only to use AI: opened by their address while hidden, they go back to the chat list. */
 export function isAiPage(path: string): boolean {
   return path === '/ai' || path.startsWith('/ai/') || path.startsWith('/ai-about') || path === '/connect-ai';

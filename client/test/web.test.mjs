@@ -4938,6 +4938,13 @@ async function main() {
       await waitOpen(a2.page);
       await a2.page.waitForFunction((h) => JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').some((c) => c.pubkey === h && c.mine), ai.hex, { timeout: 15000 });
 
+      // The new device does not make the one-time move of the chats' AI settings again (lib/ai-chat-defaults.ts):
+      // it would tag its messages differently from A's, and turn the AI off in the chats of both.
+      await a2.page.waitForFunction(() => localStorage.getItem('tegami.ai.chatDefaults') === 'true', null, { timeout: 10000 });
+      await a2.page.waitForTimeout(500);
+      const chatOf = (u) => u.page.evaluate((h) => [JSON.parse(__tegamiStore.getItem('tegami.noaiChats') || '{}')[h], JSON.parse(__tegamiStore.getItem('tegami.ai.permissions') || '{}').friends?.[h]].map((v) => v ?? null), b.hex);
+      assert(JSON.stringify(await chatOf(a2)) === '[null,null]', `the new device wrote AI settings into the chat: ${JSON.stringify(await chatOf(a2))}`);
+
       // A turns a switch on: A2 says so in one line on the list, until the AI screen is opened.
       await a.page.goto(ORIGIN + '/ai/level?layer=all');
       await a.page.getByRole('radio', { name: 'トークを読むだけ', exact: true }).click();
@@ -7589,6 +7596,194 @@ async function main() {
       await waitText(p, 'AIが書いたと表示する');
       await shot(p, 'ai-mark-friend-layer', '友だち1人のAIマークの画面');
       for (const w of [a, b]) await w.context.close();
+    });
+
+    await test('In-app banner: a message from another chat shows at the top while the app is open; not for the chat on screen, the chat list, notifications off, or the desktop layout', async () => {
+      const u = await newUser(browser, { prf: false });
+      const p = u.page;
+      // The banner is the phone layout's (the last step widens the window).
+      await p.setViewportSize({ width: 390, height: 760 });
+      await u.context.grantPermissions(['notifications'], { origin: ORIGIN });
+      await p.addInitScript(() => {
+        PushManager.prototype.subscribe = async () => ({
+          endpoint: 'https://fcm.googleapis.com/fcm/send/banner-device',
+          toJSON: () => ({ endpoint: 'https://fcm.googleapis.com/fcm/send/banner-device', keys: { p256dh: 'BTESTp256dh', auth: 'TESTauth' } }),
+          unsubscribe: async () => true,
+        });
+        PushManager.prototype.getSubscription = async () => null;
+      });
+      await p.reload();
+      await button(p, 'アカウントを作成').click();
+      await button(p, 'パスキーを使わずに始める').click();
+      await waitOpen(p);
+      await p.goto(ORIGIN + '/add');
+      await waitText(p, 'マイQRコード');
+      const me = nip19.decode((await text(p)).match(/npub1[0-9a-z]+/)[0]).data;
+      const friend = async (name) => {
+        const secret = generateSecretKey();
+        const hex = getPublicKey(secret);
+        await befriend(u, `https://app.tegami.chat/i#${nip19.npubEncode(hex)}&n=${encodeURIComponent(name)}`);
+        return { secret, hex };
+      };
+      const aoi = await friend('あおい');
+      const budo = await friend('ぶどう');
+      const send = (from, words) => relaySend(from.secret, wrapTo(from.secret, me, rumorTo(from.secret, me, words)));
+      const banner = p.getByTestId('in-app-banner');
+      // Loads a page and lets the relay answer first: only what comes after that is news.
+      const at = async (path) => {
+        await p.goto(ORIGIN + path);
+        await p.waitForTimeout(2000);
+      };
+      const shows = async (words) => {
+        await banner.filter({ hasText: words }).waitFor({ timeout: 10000 });
+      };
+      // The message has arrived (it is in the store) and no banner came with it.
+      const quiet = async (words, why) => {
+        await p.waitForFunction((w) => (__tegamiStore.getItem('tegami.messages') || '').includes(w), words, { timeout: 10000 });
+        await p.waitForTimeout(700);
+        assert((await banner.count()) === 0, `a banner ${why}`);
+      };
+      const path = () => new URL(p.url()).pathname;
+
+      // Notifications off: nothing.
+      await at(`/chat/${budo.hex}`);
+      await send(aoi, 'つうちがオフ');
+      await quiet('つうちがオフ', 'with notifications off');
+
+      await at('/settings');
+      const sw = p.getByRole('switch', { name: '通知', exact: true });
+      await sw.click();
+      await p.waitForFunction(() => document.querySelector('[role="switch"][aria-label="通知"]')?.checked !== false);
+      await p.waitForTimeout(500);
+      assert(await sw.isChecked(), 'notifications did not turn on');
+
+      // On another chat: shown, and a tap opens the chat; 戻る leads back.
+      await at(`/chat/${budo.hex}`);
+      await send(aoi, 'べつのひとから');
+      await shows('べつのひとから');
+      assert((await banner.innerText()).includes('あおい'), 'the banner does not name the sender');
+      await banner.click();
+      await p.waitForURL(`**/chat/${aoi.hex}`);
+      await banner.waitFor({ state: 'detached' });
+      // While it is shown, going to that chat by oneself takes it away.
+      await send(budo, 'もどるとわかる');
+      await shows('もどるとわかる');
+      await p.goBack();
+      await p.waitForURL(`**/chat/${budo.hex}`);
+      await banner.waitFor({ state: 'detached', timeout: 2000 });
+
+      // The chat on screen: nothing.
+      await send(budo, 'みているあいて');
+      await quiet('みているあいて', 'for the chat on screen');
+
+      // It goes by itself after a few seconds, and an upward swipe takes it away sooner.
+      await send(aoi, 'よんびょう');
+      await shows('よんびょう');
+      const from = Date.now();
+      await banner.waitFor({ state: 'detached', timeout: 8000 });
+      assert(Date.now() - from > 2500, 'the banner went too soon');
+      await send(aoi, 'うえへはらう');
+      await shows('うえへはらう');
+      await p.waitForTimeout(400);
+      const box = await banner.boundingBox();
+      const swiped = Date.now();
+      await p.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await p.mouse.down();
+      await p.mouse.move(box.x + box.width / 2, box.y - 60, { steps: 6 });
+      await p.mouse.up();
+      await banner.waitFor({ state: 'detached', timeout: 2000 });
+      assert(Date.now() - swiped < 2000 && path() === `/chat/${budo.hex}`, 'the swipe opened the chat');
+
+      // The chat's details: a tap goes back to the chat under them.
+      await at('/');
+      await p.getByText('あおい').click();
+      await p.waitForURL(`**/chat/${aoi.hex}`);
+      await button(p, 'メニュー').click();
+      await p.waitForURL('**/info');
+      await send(aoi, 'じょうほうのがめん');
+      await shows('じょうほうのがめん');
+      await banner.click();
+      await p.waitForURL((url) => url.pathname === `/chat/${aoi.hex}`);
+      // 戻る from there leads to the list: the chat is not on the stack twice, nor the details.
+      await p.goBack();
+      await p.waitForURL((url) => url.pathname === '/');
+
+      // The chat list: nothing. The friends list in the same tab hides the chats: shown.
+      await at('/');
+      await send(aoi, 'いちらん');
+      await quiet('いちらん', 'over the chat list');
+      await listBtn(p, '友だち').click();
+      await send(aoi, 'ともだちいちらん');
+      await shows('ともだちいちらん');
+
+      // A stranger: neither the name nor the words, and a tap opens 知らない人から.
+      await at(`/chat/${budo.hex}`);
+      await send({ secret: generateSecretKey() }, 'ないしょのなかみ');
+      await shows('知らない人から');
+      const shown = await banner.innerText();
+      assert(shown.includes('新しいメッセージがあります') && !shown.includes('ないしょ') && !shown.includes('npub'), `a stranger's banner says: ${shown}`);
+      await banner.click();
+      await p.waitForURL('**/strangers');
+
+      // The desktop layout: the list is always there, so nothing.
+      await p.setViewportSize({ width: 1280, height: 800 });
+      await at(`/chat/${budo.hex}`);
+      await send(aoi, 'ひろいがめん');
+      await quiet('ひろいがめん', 'in the desktop layout');
+      await u.context.close();
+    });
+
+    // On a phone each chat covers the list, so every extra tap used to put one more screen on top.
+    if (NARROW) await test('Tapping a chat again and again opens it once: one step back is the list, and the next chat opens at once', async () => {
+      const a = await person(browser, 'テストA');
+      const b = await person(browser, 'テストB');
+      const c = await person(browser, 'テストC');
+      await befriend(a, b);
+      await befriend(a, c);
+      for (const u of [b, c]) {
+        await befriend(u, a);
+        await u.page.getByPlaceholder('メッセージ').fill(`${u === b ? 'びー' : 'しー'}から`);
+        await button(u.page, '送る').click();
+      }
+      const p = a.page;
+      const list = async () => {
+        await p.waitForFunction(() => location.pathname === '/', null, { timeout: 5000 });
+        await p.waitForFunction(() => ['びーから', 'しーから'].every((w) => document.body.innerText.includes(w)), null, { timeout: 10000 });
+      };
+      await p.goto(ORIGIN + '/');
+      await waitOpen(p);
+      await list();
+      // Taps that were held up arrive together; impatient ones come 100 ms apart.
+      const tap = (word, times, gap) =>
+        p.evaluate(
+          async ({ word, times, gap }) => {
+            const row = [...document.querySelectorAll('[role="button"], [tabindex="0"]')].filter((e) => e.innerText?.includes(word)).at(-1);
+            for (let i = 0; i < times; i++) {
+              row.click();
+              if (gap) await new Promise((r) => setTimeout(r, gap));
+            }
+          },
+          { word, times, gap },
+        );
+      const at = (hex) => p.waitForFunction((h) => location.pathname === `/chat/${h}`, hex, { timeout: 5000 });
+      const depth = () => p.evaluate(() => history.length);
+      const before = await depth();
+      for (const [word, hex, gap] of [['びーから', b.hex, 0], ['しーから', c.hex, 0], ['びーから', b.hex, 100]]) {
+        await tap(word, 6, gap);
+        await at(hex);
+        await p.waitForTimeout(500);
+        assert((await depth()) === before + 1, `${(await depth()) - before} screens were opened, not 1`);
+        await p.goBack();
+        await list();
+      }
+      // Opened again after a restart, with the envelopes it has already read: nothing is lost, and a new message comes in.
+      await p.reload();
+      await waitOpen(p);
+      await list();
+      await b.page.getByPlaceholder('メッセージ').fill('起動の後');
+      await button(b.page, '送る').click();
+      await waitText(p, '起動の後');
+      for (const u of [a, b, c]) await u.context.close();
     });
 
   } finally {

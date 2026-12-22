@@ -3,6 +3,7 @@ import { router } from 'expo-router';
 import { Platform, useWindowDimensions } from 'react-native';
 
 import type { To } from '@/lib/page-nav';
+import { claimMove } from '@/lib/one-move';
 import { closeSettingsWindow } from '@/lib/settings-window';
 
 /**
@@ -38,6 +39,13 @@ export function useListTab(): ListTab {
   );
 }
 
+// Which list the phone's トーク tab shows (its switch is the screen's own state): the in-app banner asks.
+let phone: ListTab = 'chats';
+export function setPhoneList(next: ListTab) {
+  phone = next;
+}
+export const phoneList = () => phone;
+
 // Ctrl+K and the rail ask the list column to put the cursor in its search field.
 const searchListeners = new Set<() => void>();
 export function focusSearch() {
@@ -66,6 +74,12 @@ export function openChat(peer: string, m?: string) {
   const fromChat = Platform.OS === 'web' && (g.innerWidth ?? 0) >= WIDE_MIN && !!g.location?.pathname?.startsWith('/chat/');
   if (fromChat) router.replace({ pathname: '/chat/[peer]', params });
   else router.push({ pathname: '/chat/[peer]', params });
+}
+
+/** Opens a chat from a tap on a list: on a phone, tapping again and again opens it once (lib/one-move.ts). */
+export function tapChat(peer: string, m?: string) {
+  const beside = Platform.OS === 'web' && ((globalThis as { innerWidth?: number }).innerWidth ?? 0) >= WIDE_MIN;
+  if (beside || claimMove('list')) openChat(peer, m);
 }
 
 // The chat whose details should open beside it once it is on screen (set by openChatInfo, read by the chat screen).

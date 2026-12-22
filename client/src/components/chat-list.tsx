@@ -14,7 +14,8 @@ import { useCall } from '@/lib/calls';
 import { FEEDBACK_NAME, FEEDBACK_PUBKEY, closeFeedback, isFeedback, useFeedbackOpened } from '@/lib/feedback';
 import { aiFeaturesShown } from '@/lib/features';
 import { usePhoneAiRow } from '@/lib/phone-ai/ask';
-import { focusSearch, onFocusSearch, openChat, setListTab, useListTab, type ListTab, type PressState } from '@/lib/layout';
+import { focusSearch, onFocusSearch, setListTab, tapChat, useListTab, type ListTab, type PressState } from '@/lib/layout';
+import { claimMove } from '@/lib/one-move';
 import { openSettingsWindow } from '@/lib/settings-window';
 import { excerpt, matchesName, searchMessages } from '@/lib/search';
 import { chatName, displayName, isGroup, isMyAi, strangers, useTegami, type Contact, type Message } from '@/lib/tegami';
@@ -36,8 +37,8 @@ function openPeer(pathname: string): string | undefined {
 const PHONE_ROOM = 'phone-ai';
 
 function openRoom(room: string) {
-  if (room === PHONE_ROOM) router.push('/ai/phone-chat' as Href);
-  else openChat(room);
+  if (room !== PHONE_ROOM) tapChat(room);
+  else if (claimMove('list')) router.push('/ai/phone-chat' as Href);
 }
 
 /**
@@ -73,7 +74,9 @@ export function ChatList({
   const [confirmChat, setConfirmChat] = useState<string | null>(null);
 
   const friends = useMemo(() => contacts.filter((x) => !blocked.includes(x.pubkey)), [contacts, blocked]);
-  const lastOf = (room: string) => [...messages].reverse().find((m) => m.peer === room);
+  // The newest message of each chat (`messages` is sorted by time, so the last one written wins).
+  const lastByRoom = useMemo(() => new Map(messages.map((m) => [m.peer, m])), [messages]);
+  const lastOf = (room: string) => lastByRoom.get(room);
   // "Tegamiへの意見": in the list once opened from the settings, or when it has messages.
   const feedbackOpen = useFeedbackOpened();
   const feedback =
@@ -193,7 +196,7 @@ export function ChatList({
                 key={contact.pubkey}
                 style={({ hovered }: PressState) => [s.friendRow, hovered && s.hovered, wide && selected === contact.pubkey && s.selectedRow]}
                 role="button"
-                onPress={() => openChat(contact.pubkey)}
+                onPress={() => tapChat(contact.pubkey)}
                 onLongPress={() => setFriendMenu(contact)}
                 {...webMenu}>
                 <Avatar name={displayName(contact)} file={contact.avatar} size={40} />
@@ -237,7 +240,7 @@ export function ChatList({
               key={g.id}
               style={({ hovered }: PressState) => [s.friendRow, hovered && s.hovered, wide && selected === g.id && s.selectedRow]}
               role="button"
-              onPress={() => openChat(g.id)}>
+              onPress={() => tapChat(g.id)}>
               <Avatar name="◎" file={g.avatar} size={40} />
               <View style={s.friendBody}>
                 <Text style={s.friendName} numberOfLines={1}>
@@ -299,7 +302,7 @@ export function ChatList({
                   <Pressable
                     style={s.result}
                     role="button"
-                    onPress={() => openChat(m.peer, m.id)}>
+                    onPress={() => tapChat(m.peer, m.id)}>
                     <View style={s.resultTop}>
                       <Text style={s.resultName} numberOfLines={1}>
                         {chatName(m.peer, contacts, groups)}
@@ -367,7 +370,7 @@ export function ChatList({
               onPress: () => {
                 const peer = friendMenu.pubkey;
                 setFriendMenu(null);
-                openChat(peer);
+                tapChat(peer);
               },
             },
             {
