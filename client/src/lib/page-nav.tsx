@@ -2,7 +2,9 @@
 // chat info column of the desktop layout (components/page-stack.tsx). The same screens are routes on a phone and in a
 // narrow window, so each screen asks here whether it sits in such a stack and falls back to the router when it does not.
 import { Stack, router, useFocusEffect, type Href } from 'expo-router';
-import { createContext, useCallback, useContext, useEffect } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId } from 'react';
+
+import { claimMove } from '@/lib/one-move';
 
 /** Where to go: an address with an optional query ('/ai/level?layer=all'), or a pathname with parameters. */
 export type To = string | { pathname: string; params?: Record<string, string | undefined> };
@@ -32,7 +34,14 @@ export function parseTo(to: To): { path: string; params: Record<string, string> 
 /** Opens a screen: in the stack when there is one, over the others by the router otherwise. */
 export function useGo(): (to: To) => void {
   const nav = useContext(PageNavContext);
-  return useCallback((to: To) => (nav ? nav.push(to) : router.push(to as unknown as Href)), [nav]);
+  const id = useId();
+  return useCallback(
+    (to: To) => {
+      if (nav) nav.push(to);
+      else if (claimMove(id)) router.push(to as unknown as Href);
+    },
+    [nav, id],
+  );
 }
 
 /** Back one screen: in the stack when there is one, by the router otherwise. */

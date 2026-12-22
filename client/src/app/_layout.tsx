@@ -25,6 +25,7 @@ import { takeOpenRequest } from '@/lib/sw-store';
 import { setPendingOpen } from '@/lib/notification-open';
 import { CallProvider } from '@/lib/calls';
 import { openChatInfo, useWide } from '@/lib/layout';
+import { screenArrived } from '@/lib/one-move';
 import { openSettingsWindow, settingsTarget } from '@/lib/settings-window';
 import { report } from '@/lib/crash';
 import { TegamiProvider, useTegami } from '@/lib/tegami';
@@ -70,6 +71,7 @@ function Shell() {
   const [nameAsked, markNameAsked] = useNameAsked();
   const path = usePathname();
   const front = useFront();
+  useEffect(() => screenArrived(), [path]);
   // Where the AI screens are hidden, their addresses lead back to the chat list.
   const aiPageHidden = !aiFeaturesShown && isAiPage(path);
   useEffect(() => {

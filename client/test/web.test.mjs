@@ -7726,6 +7726,59 @@ async function main() {
       await u.context.close();
     });
 
+    // On a phone each chat covers the list, so every extra tap used to put one more screen on top.
+    if (NARROW) await test('Tapping a chat again and again opens it once: one step back is the list, and the next chat opens at once', async () => {
+      const a = await person(browser, 'テストA');
+      const b = await person(browser, 'テストB');
+      const c = await person(browser, 'テストC');
+      await befriend(a, b);
+      await befriend(a, c);
+      for (const u of [b, c]) {
+        await befriend(u, a);
+        await u.page.getByPlaceholder('メッセージ').fill(`${u === b ? 'びー' : 'しー'}から`);
+        await button(u.page, '送る').click();
+      }
+      const p = a.page;
+      const list = async () => {
+        await p.waitForFunction(() => location.pathname === '/', null, { timeout: 5000 });
+        await p.waitForFunction(() => ['びーから', 'しーから'].every((w) => document.body.innerText.includes(w)), null, { timeout: 10000 });
+      };
+      await p.goto(ORIGIN + '/');
+      await waitOpen(p);
+      await list();
+      // Taps that were held up arrive together; impatient ones come 100 ms apart.
+      const tap = (word, times, gap) =>
+        p.evaluate(
+          async ({ word, times, gap }) => {
+            const row = [...document.querySelectorAll('[role="button"], [tabindex="0"]')].filter((e) => e.innerText?.includes(word)).at(-1);
+            for (let i = 0; i < times; i++) {
+              row.click();
+              if (gap) await new Promise((r) => setTimeout(r, gap));
+            }
+          },
+          { word, times, gap },
+        );
+      const at = (hex) => p.waitForFunction((h) => location.pathname === `/chat/${h}`, hex, { timeout: 5000 });
+      const depth = () => p.evaluate(() => history.length);
+      const before = await depth();
+      for (const [word, hex, gap] of [['びーから', b.hex, 0], ['しーから', c.hex, 0], ['びーから', b.hex, 100]]) {
+        await tap(word, 6, gap);
+        await at(hex);
+        await p.waitForTimeout(500);
+        assert((await depth()) === before + 1, `${(await depth()) - before} screens were opened, not 1`);
+        await p.goBack();
+        await list();
+      }
+      // Opened again after a restart, with the envelopes it has already read: nothing is lost, and a new message comes in.
+      await p.reload();
+      await waitOpen(p);
+      await list();
+      await b.page.getByPlaceholder('メッセージ').fill('起動の後');
+      await button(b.page, '送る').click();
+      await waitText(p, '起動の後');
+      for (const u of [a, b, c]) await u.context.close();
+    });
+
   } finally {
     await browser.close();
     server.close();

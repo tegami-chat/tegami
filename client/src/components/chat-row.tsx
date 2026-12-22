@@ -1,5 +1,5 @@
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
-import { openChat, type PressState } from '@/lib/layout';
+import { tapChat, type PressState } from '@/lib/layout';
 import type { ReactNode } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
@@ -65,7 +65,7 @@ export function ChatRow({
     <Pressable
       style={({ hovered }: PressState) => [s.row, inset && s.rowInset, hovered && s.hovered, selected && s.selected]}
       aria-current={selected ? 'page' : undefined}
-      onPress={onPress ?? (() => openChat(peer))}
+      onPress={onPress ?? (() => tapChat(peer))}
       onLongPress={onLongPress}
       {...webMenu}>
       <Avatar name={mark ?? name} file={avatar} size={inset ? 40 : 36} />

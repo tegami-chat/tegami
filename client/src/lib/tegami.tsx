@@ -2,7 +2,9 @@ import * as nip17 from 'nostr-tools/nip17';
 import * as nip19 from 'nostr-tools/nip19';
 import * as nip59 from 'nostr-tools/nip59';
 import { SimplePool } from 'nostr-tools/pool';
-import { finalizeEvent, generateSecretKey, getPublicKey, type EventTemplate } from 'nostr-tools/pure';
+import { finalizeEvent, generateSecretKey, getPublicKey, verifyEvent, type EventTemplate, type NostrEvent } from 'nostr-tools/pure';
+
+import { alreadyOpened, createInbox, rememberOpened, shortIds, type Opened } from '@/lib/inbox';
 import { bytesToHex, hexToBytes } from 'nostr-tools/utils';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, Platform } from 'react-native';
@@ -1088,7 +1090,27 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     // The Tegami relay asks every connection to log in (NIP-42) with its key.
     const onauth = async (t: EventTemplate) => finalizeEvent(t, secret);
     authRef.current = onauth;
-    const p = new SimplePool({ enableReconnect: true });
+    // Envelopes are opened in their turn (lib/inbox.ts), and that is also when their signature is checked:
+    // checking a whole mailbox as it arrives would keep the app from answering taps.
+    const options = { enableReconnect: true, verifyEvent: (ev: NostrEvent) => ev.kind === 1059 || verifyEvent(ev) };
+    const p = new SimplePool(options);
+    const inbox = createInbox({ hidden: () => globalThis.document?.visibilityState === 'hidden' });
+    const opened = new Map(Object.entries(load<Opened>(k('opened'), {})));
+    let openedNew = false;
+    let here: { of: Message[]; ids: Set<string> } | null = null;
+    /** Opens an envelope in its turn, unless its message is already here. */
+    const take = (wrap: NostrEvent) =>
+      inbox.add(() => {
+        if (here?.of !== messagesRef.current) here = { of: messagesRef.current, ids: shortIds(messagesRef.current) };
+        if (!alreadyOpened(opened, wrap.id, here.ids) && verifyEvent(wrap)) onevent(wrap);
+      });
+    /** Runs after the envelopes that came before it have been opened. */
+    const afterThese = (then: () => void) =>
+      inbox.add(() => {
+        if (openedNew) save(k('opened'), Object.fromEntries(opened));
+        openedNew = false;
+        then();
+      });
     p.automaticallyAuth = () => onauth;
     pool.current = p;
     const onevent = (wrap: Parameters<typeof nip17.unwrapEvent>[0]) => {
@@ -1292,6 +1314,11 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
             }
           }
           addMessage(m);
+          // Next time this envelope can be skipped. One from an AI also says which AI runs, so it is read every time.
+          if (!byAi) {
+            rememberOpened(opened, wrap.id, rumor.id);
+            openedNew = true;
+          }
           // My AI wrote just now: it is running.
           if (rumor.pubkey !== me && byAi?.pubkey === rumor.pubkey && contactsRef.current.some((c) => c.pubkey === rumor.pubkey && isMyAi(c))) takeMessageFrom(rumor.pubkey, rumor.created_at);
         } catch {
@@ -1326,13 +1353,14 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         onevent: (ev) => {
           seen.add(ev.id);
           if (ev.created_at < oldest) oldest = ev.created_at;
-          onevent(ev);
+          take(ev);
         },
         // Connected (again): send what is waiting, and read the older envelopes.
         oneose: () => {
           void flushRef.current();
-          // The envelopes before this were handled one by one as they came, so `messages` has them by the next render.
-          setSyncedAt(Date.now());
+          // Answered now, but `messages` has the envelopes only once they are opened.
+          const answered = Date.now();
+          afterThese(() => setSyncedAt(answered));
           if (!seen.size) return;
           void catchUp({
             seen,
@@ -1341,17 +1369,20 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
             page: (until) =>
               new Promise<Page>((resolve) => {
                 const events: Page['events'] = [];
+                let answered = false;
                 const q = p.subscribe(RELAYS, { ...filter, until }, {
                   onauth,
                   onevent: (ev) => {
                     events.push({ id: ev.id, created_at: ev.created_at });
-                    onevent(ev);
+                    take(ev);
                   },
                   oneose: () => {
-                    resolve({ events, closed: null });
+                    // The next page is asked for once this one is opened (closing below calls onclose before that).
+                    answered = true;
+                    afterThese(() => resolve({ events, closed: null }));
                     q.close();
                   },
-                  onclose: (reasons) => resolve({ events, closed: reasons.map((r) => r.reason).join(' ') || 'closed' }),
+                  onclose: (reasons) => !answered && resolve({ events, closed: reasons.map((r) => r.reason).join(' ') || 'closed' }),
                 });
               }),
           });
@@ -1392,6 +1423,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
           });
     return () => {
       disposed = true;
+      inbox.close();
       app?.remove();
       clearTimeout(retry);
       globalThis.document?.removeEventListener?.('visibilitychange', onVisible);

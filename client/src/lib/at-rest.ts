@@ -61,6 +61,7 @@ export const SEALED_NAMES: readonly string[] = [
   'stampsUsed',
   'avatar',
   'historyPending',
+  'opened',
 ];
 const SEALED = new Set(SEALED_NAMES);
 
