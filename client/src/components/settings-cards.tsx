@@ -108,12 +108,15 @@ export const LinkRow = cardRow(function LinkRow({ label, value, onPress, testID,
   return (
     <Pressable style={({ pressed }) => [s.groupRow, pressed && { backgroundColor: c.hover }]} onPress={onPress} role="button" aria-label={label}>
       {icon ? <MaterialIcons name={icon} size={22} color={c.muted} /> : null}
-      <Text style={s.label}>{label}</Text>
-      {value ? (
-        <Text style={s.rowValue} numberOfLines={1} testID={testID}>
-          {value}
-        </Text>
-      ) : null}
+      {/* A value that does not fit beside the name goes under it: neither is squeezed into a column or cut. */}
+      <View style={{ flex: 1, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 12, rowGap: 4 }}>
+        <Text style={[s.label, { flexBasis: 'auto', flexShrink: 1 }]}>{label}</Text>
+        {value ? (
+          <Text style={[s.rowValue, { marginLeft: 'auto' }]} numberOfLines={1} testID={testID}>
+            {value}
+          </Text>
+        ) : null}
+      </View>
       <MaterialIcons name="chevron-right" size={22} color={c.muted} />
     </Pressable>
   );
@@ -158,8 +161,10 @@ export const ValueRow = cardRow(function ValueRow({ label, value, icon }: ValueR
   return (
     <View style={s.groupRow}>
       {icon ? <MaterialIcons name={icon} size={22} color={c.muted} /> : null}
-      <Text style={s.label}>{label}</Text>
-      <Text style={s.rowValue}>{value}</Text>
+      <View style={{ flex: 1, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 12, rowGap: 4 }}>
+        <Text style={[s.label, { flexBasis: 'auto', flexShrink: 1 }]}>{label}</Text>
+        <Text style={[s.rowValue, { marginLeft: 'auto' }]}>{value}</Text>
+      </View>
     </View>
   );
 });
