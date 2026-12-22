@@ -1,7 +1,9 @@
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
-import { useEffect, useRef, useState } from 'react';
-import { Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image as ExpoImage } from 'expo-image';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { VideoFullscreen, VideoPosterLoader, type VideoPosterProps } from '@/components/video-player';
 import { createVoicePlayer, type VoicePlayer } from '@/components/voice-player';
 import { usePalette } from '@/constants/theme';
 import { useInsets } from '@/lib/insets';
@@ -9,6 +11,8 @@ import { keptFile, openFile, openFileUri, releaseFileUri, type FileRef } from '@
 
 const WIDTH = 240;
 const STAMP_SIDE = 160;
+// A tall phone video is cropped to this in the bubble (the full-screen player shows all of it).
+const MAX_VIDEO_HEIGHT = 320;
 const FILE_TTL_SEC = 30 * 24 * 60 * 60;
 const WAVE_BARS = 30;
 const FALLBACK_WAVE: number[] = Array.from({ length: WAVE_BARS }, (_, i) => 0.3 + 0.35 * Math.abs(Math.sin((i + 1) * 0.7)));
@@ -254,7 +258,7 @@ export function PhotoViewer({ uri, onClose }: { uri: string; onClose: () => void
   );
 }
 
-/** Shows a decrypted video full screen with native controls and sound. */
+/** Shows a decrypted video full screen with native controls and sound (on the phone, iOS's own player). */
 export function VideoViewer({ uri, onClose }: { uri: string; onClose: () => void }) {
   const insets = useInsets();
   useEffect(() => {
@@ -268,6 +272,7 @@ export function VideoViewer({ uri, onClose }: { uri: string; onClose: () => void
 
   return (
     <View style={styles.viewer} testID="video-viewer">
+      {Platform.OS !== 'web' && <VideoFullscreen uri={uri} onClose={onClose} />}
       <Pressable onPress={onClose} role="button" aria-label="閉じる" style={[styles.viewerClose, { top: 12 + insets.top }]}>
         <MaterialIcons name="close" size={24} color="#ffffff" />
       </Pressable>
@@ -284,13 +289,28 @@ export function VideoViewer({ uri, onClose }: { uri: string; onClose: () => void
   );
 }
 
-/** A video in the chat: plays muted and looped while on screen; tapping opens the full-screen player. */
-export function Video({ id, file, onOpen }: { id: string; file: FileRef; onOpen?: (uri: string) => void }) {
+/**
+ * A video in the chat; tapping opens the full-screen player. In the browser it plays muted and
+ * looped while on screen; on the phone it is a still picture with a play button.
+ */
+export function Video({
+  id,
+  file,
+  onOpen,
+  onLongPress,
+}: {
+  id: string;
+  file: FileRef;
+  onOpen?: (uri: string) => void;
+  /** The phone only: the message's menu (in the browser the row takes the long press itself). */
+  onLongPress?: () => void;
+}) {
   const c = usePalette();
   const [uri, setUri] = useState<string | null>(null);
   const [duration, setDuration] = useState<number>(file.duration ?? 0);
   const [muted, setMuted] = useState(true);
   const [error, setError] = useState<'gone' | 'failed' | null>(null);
+  const [poster, setPoster] = useState<Parameters<VideoPosterProps['onPoster']>[0] | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const inViewRef = useRef(true);
 
@@ -358,6 +378,12 @@ export function Video({ id, file, onOpen }: { id: string; file: FileRef; onOpen?
     };
   }, [uri]);
 
+  const onPoster = useCallback<VideoPosterProps['onPoster']>((made, seconds) => {
+    setPoster(made);
+    if (Number.isFinite(seconds) && seconds > 0) setDuration(Math.round(seconds));
+  }, []);
+  const onPlayerError = useCallback(() => setError('failed'), []);
+
   if (error) {
     return (
       <Text style={[styles.note, { color: c.muted }]}>
@@ -365,12 +391,38 @@ export function Video({ id, file, onOpen }: { id: string; file: FileRef; onOpen?
       </Text>
     );
   }
-  if (!uri || Platform.OS !== 'web') {
+  if (Platform.OS !== 'web') {
+    // A still with a play button, as iOS shows videos; tapping opens the full-screen player.
+    const height = poster?.width ? Math.min(MAX_VIDEO_HEIGHT, Math.round((WIDTH * poster.height) / poster.width)) : 150;
     return (
-      <View style={[styles.videoFrame, { backgroundColor: c.line }, uri && styles.videoNote]} testID={uri ? 'video-message' : undefined}>
-        {uri && <Text style={[styles.note, { color: c.muted }]}>この動画は、iPhoneのアプリではまだ再生できません</Text>}
-      </View>
+      <Pressable
+        style={[styles.videoFrame, { height, backgroundColor: c.line }]}
+        testID={poster ? 'video-message' : undefined}
+        role="button"
+        aria-label="動画を再生"
+        onPress={() => uri && poster && onOpen?.(uri)}
+        onLongPress={onLongPress}>
+        {uri && !poster && <VideoPosterLoader uri={uri} onPoster={onPoster} onError={onPlayerError} />}
+        {poster?.image && <ExpoImage source={poster.image} style={styles.image} contentFit="cover" />}
+        <View style={styles.videoCenter} pointerEvents="none">
+          {poster ? (
+            <View style={styles.videoPlay}>
+              <MaterialIcons name="play-arrow" size={32} color="#ffffff" />
+            </View>
+          ) : (
+            <ActivityIndicator color={c.muted} />
+          )}
+        </View>
+        {poster && duration > 0 && (
+          <View style={styles.videoCorner} pointerEvents="none">
+            <Text style={styles.videoCornerText}>{formatClock(duration)}</Text>
+          </View>
+        )}
+      </Pressable>
     );
+  }
+  if (!uri) {
+    return <View style={[styles.videoFrame, { backgroundColor: c.line }]} />;
   }
   return (
     <Pressable
@@ -691,7 +743,15 @@ export function Voice({ id, file }: { id: string; file: FileRef }) {
 const styles = StyleSheet.create({
   frame: { borderRadius: 12, overflow: 'hidden', maxWidth: '100%' },
   videoWrap: { width: WIDTH, maxWidth: '100%', borderRadius: 12, overflow: 'hidden', position: 'relative' },
-  videoNote: { alignItems: 'center', justifyContent: 'center', padding: 12 },
+  videoCenter: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
+  videoPlay: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: 'rgba(0, 0, 0, 0.56)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   videoFrame: { width: WIDTH, height: 150, borderRadius: 12, overflow: 'hidden', maxWidth: '100%' },
   videoCorner: {
     position: 'absolute',

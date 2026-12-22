@@ -70,7 +70,8 @@
           "microphonePermission": "トークに送る動画を撮る時に、音を録るためにマイクを使います。",
           "recordAudioAndroid": false
         }
-      ]
+      ],
+      "expo-video"
     ],
     "experiments": {
       "typedRoutes": true,

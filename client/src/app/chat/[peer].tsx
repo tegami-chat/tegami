@@ -1302,7 +1302,7 @@ ${text}` : text));
                       !item.file.type.startsWith('audio/')) ? (
                     <FileAttachment id={item.id} file={item.file} at={item.at} />
                   ) : item.file.type.startsWith('video/') ? (
-                    <Video id={item.id} file={item.file} onOpen={setViewingVideo} />
+                    <Video id={item.id} file={item.file} onOpen={setViewingVideo} onLongPress={() => setPressed(item.id)} />
                   ) : item.file.type.startsWith('audio/') ? (
                     <Voice id={item.id} file={item.file} />
                   ) : (
