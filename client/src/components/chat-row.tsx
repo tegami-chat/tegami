@@ -86,23 +86,32 @@ export function ChatRow({
           {last && <Text style={s.time}>{time(last.at)}</Text>}
         </View>
         <View style={s.bottom}>
-          {last?.ai ? (
-            <View style={s.aiMark} aria-label="AIマーク" testID="ai-written">
-              <MaterialIcons name="smart-toy" size={14} color={c.muted} />
-              <Text style={s.aiMarkText}>AI</Text>
-            </View>
-          ) : null}
+          {last?.ai ? <AiMark /> : null}
           <Text style={s.preview} numberOfLines={1}>
-            {last
-              ? last.file
-                ? last.file.name || (last.file.type.startsWith('video/') ? '動画' : last.file.type.startsWith('audio/') ? '音声メッセージ' : '写真')
-                : last.text
-              : ''}
+            {last ? previewText(last) : ''}
           </Text>
           {unread > 0 && <Badge count={unread} />}
         </View>
       </View>
     </Pressable>
+  );
+}
+
+/** A message in one line: its words, or what kind of file it is. */
+export function previewText({ text, file }: Pick<Message, 'text' | 'file'>) {
+  if (!file) return text;
+  return file.name || (file.type.startsWith('video/') ? '動画' : file.type.startsWith('audio/') ? '音声メッセージ' : '写真');
+}
+
+/** The mark before a message an AI wrote. */
+export function AiMark() {
+  const c = usePalette();
+  const s = styles(c);
+  return (
+    <View style={s.aiMark} aria-label="AIマーク" testID="ai-written">
+      <MaterialIcons name="smart-toy" size={14} color={c.muted} />
+      <Text style={s.aiMarkText}>AI</Text>
+    </View>
   );
 }
 

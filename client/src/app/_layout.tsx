@@ -11,6 +11,7 @@ import { CallScreen } from '@/components/call-screen';
 import { CodeScreen } from '@/components/code-screen';
 import { AddingShell, DesktopShell, LockedShell } from '@/components/desktop-shell';
 import { Gate } from '@/components/gate';
+import { InAppBanner, useLiveFrom } from '@/components/in-app-banner';
 import { NameGate, useNameAsked } from '@/components/name-gate';
 import { NotificationOpener } from '@/components/notification-opener';
 import { RegisterGate } from '@/components/register-gate';
@@ -68,6 +69,7 @@ function Shell() {
   const wide = useWide();
   const [nameAsked, markNameAsked] = useNameAsked();
   const path = usePathname();
+  const liveFrom = useLiveFrom();
   // Where the AI screens are hidden, their addresses lead back to the chat list.
   const aiPageHidden = !aiFeaturesShown && isAiPage(path);
   useEffect(() => {
@@ -184,6 +186,8 @@ function Shell() {
       )}
       {/* The iPhone: the chat of a tapped notification opens once its message is here. */}
       <NotificationOpener ready={!askName} />
+      {/* While the app is open: a message from another chat, for a few seconds at the top. */}
+      <InAppBanner liveFrom={liveFrom} quiet={askName} />
       {/* Over every screen: an incoming call shows wherever the person is. */}
       <CallScreen />
       {/* Over every screen: an AI waiting for the user's answer. */}

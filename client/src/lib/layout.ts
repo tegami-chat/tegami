@@ -38,6 +38,13 @@ export function useListTab(): ListTab {
   );
 }
 
+// Which list the phone's トーク tab shows (its switch is the screen's own state): the in-app banner asks.
+let phone: ListTab = 'chats';
+export function setPhoneList(next: ListTab) {
+  phone = next;
+}
+export const phoneList = () => phone;
+
 // Ctrl+K and the rail ask the list column to put the cursor in its search field.
 const searchListeners = new Set<() => void>();
 export function focusSearch() {

@@ -1,6 +1,6 @@
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { router, Stack, type Href } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Platform, Pressable, StyleSheet, View } from 'react-native';
 
 import { ListSwitch } from '@/components/list-switch';
@@ -9,7 +9,7 @@ import { Badge } from '@/components/chat-row';
 import { ChatList } from '@/components/chat-list';
 import { Palette, usePalette } from '@/constants/theme';
 import { readyAccounts, useAccounts, useNewMarks } from '@/lib/accounts';
-import { useWide } from '@/lib/layout';
+import { setPhoneList, useWide } from '@/lib/layout';
 
 export default function Home() {
   const c = usePalette();
@@ -20,6 +20,7 @@ export default function Home() {
   const [query, setQuery] = useState('');
   // The tab holds both lists, switched at its top left like LINE (the browser too; the desktop column has its own switch).
   const [which, setWhich] = useState<'chats' | 'friends'>('chats');
+  useEffect(() => setPhoneList(which), [which]);
 
   // With more than one account here, a header button switches (its badge counts what came for the others).
   const index = useAccounts();
