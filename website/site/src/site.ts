@@ -45,7 +45,7 @@ export const t = (key: string, lang: Lang): string => {
 
 // The /compare page was taken off on 2026-11-19. To bring it back: add 'compare' to PAGES, restore PATH and META entries (compare: '/compare'), the Footer link and the Compare entry in PageView.astro. Compare.astro and its dict keys are kept.
 // The /roadmap page was taken off on 2026-11-20. To bring it back: add 'roadmap' to PAGES, restore the PATH and META entries (roadmap: '/roadmap'), the 'Tegamiのロードマップ案_2026-11-14.html' link entry, the Footer link and the Roadmap entry in PageView.astro. Roadmap.astro and its dict keys are kept.
-export const PAGES = ['index', 'how', 'faq', 'about', 'status', 'privacy', 'terms', 'donate', 'blog'] as const;
+export const PAGES = ['index', 'how', 'faq', 'about', 'support', 'status', 'privacy', 'terms', 'donate', 'blog'] as const;
 export type PageName = (typeof PAGES)[number];
 
 const PATH: Record<PageName, string> = {
@@ -53,6 +53,7 @@ const PATH: Record<PageName, string> = {
   how: '/how',
   faq: '/faq',
   about: '/about',
+  support: '/support',
   status: '/status',
   privacy: '/privacy',
   terms: '/terms',
@@ -86,6 +87,10 @@ export const META: Record<PageName, Record<Lang, { title: string; desc: string }
   about: {
     en: { title: 'About us | Tegami', desc: 'Who runs Tegami, and how to contact us.' },
     ja: { title: '運営者情報 | Tegami', desc: 'Tegamiの運営者と連絡先。' },
+  },
+  support: {
+    en: { title: 'Support | Tegami', desc: 'How to contact us, and help with using Tegami.' },
+    ja: { title: 'サポート | Tegami', desc: 'Tegamiのお問い合わせ先と、使い方。' },
   },
   donate: {
     en: { title: 'Donate | Tegami', desc: 'Support Tegami with a Lightning donation.' },
