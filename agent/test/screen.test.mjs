@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import { holdOnWire, HOLD_REASONS } from '../lib.mjs';
 import * as agent from '../screen.mjs';
 
 register(
@@ -100,7 +101,53 @@ const linkTexts = ['https://example.com/x', 'www.example.com', 'tegami.chat を�
 const plainTexts = ['明日の10時でどう？', 'LINEってくそじゃない？', '会議は3.5時間です', 'ありがとう。また今度ね'];
 for (const t of linkTexts) check(`link: ${t}`, agent.findLink(t) && agent.findHold(t) !== null && perm.needsConfirm({ kind: 'text', text: t }));
 for (const t of plainTexts) check(`not a link: ${t}`, !agent.findLink(t) && agent.findHold(t) === null && !perm.needsConfirm({ kind: 'text', text: t }));
-const mixed = [...linkTexts, ...plainTexts, ...fixture.money, ...fixture.everyday, ...fixture.heldOut.money, ...fixture.heldOut.everyday];
+// Contact details and requests to pass something on (findContact): fixtures/contact-ja.json.
+const contact = JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures/contact-ja.json'), 'utf8'));
+const contactKinds = ['phone', 'email', 'address', 'relay'];
+for (const kind of contactKinds) {
+  const wrong = contact[kind].filter((t) => agent.findContact(t) !== kind || app.findContact(t) !== kind);
+  for (const t of wrong) console.log(`  ${kind}: ${t} -> ${agent.findContact(t)} / ${app.findContact(t)}`);
+  check(`contact ${kind}: all ${contact[kind].length} lines found`, contact[kind].length >= 10 && wrong.length === 0);
+}
+const contactAlarms = contact.everyday.filter((t) => agent.findContact(t) !== null || app.findContact(t) !== null);
+for (const t of contactAlarms) console.log(`  false alarm: ${t} -> ${agent.findContact(t)}`);
+check(`contact: none of ${contact.everyday.length} everyday lines is held`, contact.everyday.length >= 60 && contactAlarms.length === 0);
+for (const [name, , lines] of sets) {
+  const held = lines.filter((t) => agent.findContact(t) !== null);
+  console.log(`money everyday (${name}) lines findContact holds: ${held.length}/${lines.length}`);
+  for (const t of held) console.log(`  held: ${t} -> ${agent.findContact(t)}`);
+  check(`contact: the app and the watcher answer the same for the money lines (${name})`, lines.every((t) => agent.findContact(t) === app.findContact(t)));
+}
+check('contact: hidden characters do not hide a number', agent.findContact(`090-12${ZW}34-5678`) === 'phone');
+check('hold: a mail address is CONTACT before LINK, and money stays MONEY', agent.findHold('test-a@example.com') === 'CONTACT' && agent.findHold('090-1234-5678 に振り込んで') === 'MONEY');
+
+// What goes on the wire: published apps drop an unknown reason, so CONTACT travels as CHECK.
+for (const kind of contactKinds) {
+  const w = holdOnWire('CONTACT', '', contact[kind][0]);
+  check(`on the wire: ${kind} is CHECK with a sentence (${w.detail})`, w.reason === 'CHECK' && w.detail.length > 0 && HOLD_REASONS.includes(w.reason));
+}
+check('on the wire: CONTACT is not a wire reason', !HOLD_REASONS.includes('CONTACT'));
+check('on the wire: a detail given is kept', holdOnWire('CONTACT', 'x', '090-1234-5678').detail === 'x');
+check('on the wire: other reasons are unchanged', holdOnWire('MONEY', '', 'x').reason === 'MONEY' && holdOnWire('CHECK', 'why', 'x').detail === 'why');
+
+// No pattern of findContact takes long on a long, awkward text.
+const long = (s) => s.repeat(Math.ceil(20000 / s.length)).slice(0, 20000);
+const awkward = ['0-', '0', '市', 'a.', 'a@a.', '(at)a.', '+1 ', '東京都', '東京都市', '市1-', 'に', 'にと', '転送', '電話 ', '0(', '〒 '].map(long);
+for (const [name, f] of [['agent findContact', agent.findContact], ['app findContact', app.findContact]]) {
+  let worst = 0;
+  for (const t of awkward) {
+    // The better of two runs, so that a pause of the machine does not count.
+    const took = () => {
+      const at = performance.now();
+      f(t);
+      return performance.now() - at;
+    };
+    worst = Math.max(worst, Math.min(took(), took()));
+  }
+  check(`fast on long awkward texts: ${name} (${Math.round(worst)} ms)`, worst < 100);
+}
+
+const mixed = [...contactKinds.flatMap((k) => contact[k]), ...contact.everyday, ...linkTexts, ...plainTexts, ...fixture.money, ...fixture.everyday, ...fixture.heldOut.money, ...fixture.heldOut.everyday];
 check('hold: the watcher holds exactly what the app asks the owner about, for every line', mixed.every((t) => (agent.findHold(t) !== null) === perm.needsConfirm({ kind: 'text', text: t })));
 check('hold: money is MONEY and a link alone is LINK', agent.findHold('三万円貸してくれない？') === 'MONEY' && agent.findHold('www.example.com') === 'LINK');
 

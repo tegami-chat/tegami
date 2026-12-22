@@ -140,7 +140,7 @@ export async function startMcp(agent, { check = async () => ({ verdict: 'ASK_OWN
         // The owner's app sends it in the owner's name, or not (press 送る); this AI's key does not.
         const hold = agent.ownerReason(c.pubkey, body);
         if (hold) {
-          const reason = { MONEY: 'it looks like money talk', FILE: 'it has a file', LINK: 'it has a link', FIRST: 'this is the first message to this person' }[hold];
+          const reason = { MONEY: 'it looks like money talk', FILE: 'it has a file', CONTACT: 'it has contact details or a request to pass something on', LINK: 'it has a link', FIRST: 'this is the first message to this person' }[hold];
           return text(await askOwner(c, body, hold, '', `Not sent: ${reason}, so your owner has to see it first (code ${hold}).`));
         }
         const kind = c.pubkey.includes(',') ? 'group' : agent.isTrusted(c.pubkey) ? 'trusted' : agent.contacts.some((x) => x.pubkey === c.pubkey) ? 'contact' : 'peerAi';

@@ -10,7 +10,7 @@ import { createCipheriv, createHash, randomBytes, timingSafeEqual } from 'node:c
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, existsSync, chmodSync } from 'node:fs';
 import { accountFor, forget, protect, refusePlain, storeKind, unprotect, warnPlain } from './secrets.mjs';
 import { Vault, recordsKey, replaceFile } from './vault.mjs';
-import { cleanForAi, findFile, findHold, findLink, findMoney, findSecret } from './screen.mjs';
+import { cleanForAi, findContact, findFile, findHold, findLink, findMoney, findSecret } from './screen.mjs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import * as nip17 from 'nostr-tools/nip17';
@@ -44,8 +44,8 @@ export const CONTACTS_KIND = 25065;
 export const PEER_ASK_KIND = 25066;
 export const PEER_RESULT_KIND = 25067;
 export const AI_GROUP_KIND = 10104;
-// A reply the AI may not send with its own key (money, a file, a link, a first reply to someone, or
-// a check that stopped it) goes to the owner's app to be sent in the owner's name, or not:
+// A reply the AI may not send with its own key (money, a file, contact details or an errand, a link,
+// a first reply to someone, or a check that stopped it) goes to the owner's app to be sent in the owner's name, or not:
 // HOLD_ASK_KIND from the AI, HOLD_RESULT_KIND {id, result} from the owner. Not like SEND_ASK_KIND:
 // nobody waits for the answer here, the ask stays on the relay for a day.
 export const HOLD_ASK_KIND = 25071;
@@ -53,6 +53,24 @@ export const HOLD_RESULT_KIND = 25072;
 export const HOLD_TTL = 86400;
 const HOLD_TEXT_MAX = 5000;
 export const HOLD_REASONS = ['CHECK', 'MONEY', 'FILE', 'LINK', 'FIRST'];
+
+// The owner reads this under a reply held for contact details or an errand.
+const CONTACT_DETAILS = {
+  phone: '電話番号が入っているように見えます',
+  email: 'メールアドレスが入っているように見えます',
+  address: '住所が入っているように見えます',
+  relay: '誰かへの転送や伝言の頼みに見えます',
+};
+
+/**
+ * The reason and detail an ask carries to the owner's app. Published apps drop an ask with a reason
+ * they do not know (client/src/lib/ai-hold.ts parseHoldAsk), so CONTACT never goes out as itself:
+ * it travels as CHECK, with a detail that says what was seen.
+ */
+export function holdOnWire(reason, detail, text) {
+  if (reason !== 'CONTACT') return { reason, detail };
+  return { reason: 'CHECK', detail: detail || CONTACT_DETAILS[findContact(String(text))] || '連絡先か伝言の頼みが入っているように見えます' };
+}
 /** Messages a day with one other person's AI, both ways, unless the owner's app gave another limit. */
 export const PEER_DAILY_LIMIT = 20;
 const HEX = /^[0-9a-f]{64}$/;
@@ -615,13 +633,15 @@ export class Agent {
 
   /**
    * Why a reply to this chat does not go out with this AI's own key but to the owner's app first:
-   * 'MONEY', 'FILE', 'LINK' or 'FIRST' (this AI never replied to this person before), else null.
+   * 'MONEY', 'FILE', 'CONTACT', 'LINK' or 'FIRST' (this AI never replied to this person before),
+   * else null.
    * Never for the owner. A person the owner allowed (another person's AI) is not a first reply.
    */
   ownerReason(peer, text) {
     if (peer === this.owner?.pubkey) return null;
     if (findMoney(String(text)) !== null) return 'MONEY';
     if (findFile(String(text))) return 'FILE';
+    if (findContact(String(text)) !== null) return 'CONTACT';
     if (findLink(String(text))) return 'LINK';
     this.refreshState();
     if (!this.state.sentTo[peer] && this.contacts.some((c) => c.pubkey === peer)) return 'FIRST';
@@ -1034,11 +1054,11 @@ export class Agent {
     // AIの検査: a key, a recovery code, an API key or a card number never leaves as this AI's message.
     const secret = findSecret(String(text));
     if (secret) throw Object.assign(new Error(`Not sent: the text looks like it carries a secret (${secret}).`), { code: 'SECRET' });
-    // Money talk and links go to the owner's look first: to anyone but the owner, this AI's key never sends them.
+    // Money talk, contact details, errands and links go to the owner's look first: to anyone but the owner, this AI's key never sends them.
     if (!notice && peer !== this.owner?.pubkey) {
       const hold = findHold(String(text)) ?? (findFile(String(text)) ? 'FILE' : null);
       if (hold)
-        throw Object.assign(new Error(`Not sent: the text looks like ${hold === 'MONEY' ? 'money talk' : hold === 'FILE' ? 'a file' : 'a link'}; your owner has to see it first.`), { code: hold });
+        throw Object.assign(new Error(`Not sent: the text looks like ${{ MONEY: 'money talk', FILE: 'a file', CONTACT: 'contact details or a request to pass something on', LINK: 'a link' }[hold]}; your owner has to see it first.`), { code: hold });
     }
     const toAi = this.isAiChat(peer);
     const why = toAi ? this.aiTalkCheck(peer, { count: false }) : '';
@@ -1245,14 +1265,16 @@ export class Agent {
    * Hands a reply the AI may not send itself to the owner's app: the owner presses 送る (it is sent
    * in the owner's name, with the mark that an AI wrote it) or 送らない. Nothing waits for the
    * answer; the ask lives for a day (HOLD_TTL). One chat has one open ask: a newer one replaces it.
-   * `reason`: CHECK (the model check stopped it, `detail` is why), MONEY, FILE, LINK or FIRST.
+   * `reason`: CHECK (the model check stopped it, `detail` is why), MONEY, FILE, CONTACT, LINK or FIRST.
+   * CONTACT reaches the app as CHECK (holdOnWire).
    * Returns the ask's id. A secret is never handed over (code SECRET).
    */
-  async askOwnerToSend(peer, text, reason, detail = '', inReplyTo = '') {
+  async askOwnerToSend(peer, text, why, note = '', inReplyTo = '') {
     const owner = this.owner;
     if (!owner) throw new Error('No owner yet. Run: tegami-agent add "<your invite link>" --trust');
     if (this.stopped) throw new Error('Stopped by your owner. Nothing is asked until they resume you.');
-    if (!HOLD_REASONS.includes(reason)) throw new Error(`Unknown reason: ${reason}`);
+    const { reason, detail } = holdOnWire(why, note, text);
+    if (!HOLD_REASONS.includes(reason)) throw new Error(`Unknown reason: ${why}`);
     if (!HEX.test(peer)) throw Object.assign(new Error('The owner can send to one person only, not to a group.'), { code: 'GROUP' });
     const body = String(text).slice(0, HOLD_TEXT_MAX);
     if (findSecret(body)) throw Object.assign(new Error('Not asked: the text looks like it carries a secret.'), { code: 'SECRET' });

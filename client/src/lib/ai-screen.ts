@@ -140,6 +140,80 @@ export function findMoney(text: string): MoneyKind | null {
   return null;
 }
 
+// ---------- 連絡先と伝言の頼み ----------
+
+/** What kind of contact detail or errand a text looks like it carries. */
+export type ContactKind = 'phone' | 'email' | 'address' | 'relay';
+
+// A dash of any kind, or the の people say between the parts of a number, standing between digits.
+const DIGIT_DASH = /(?<=\d)[‐‑‒–—―−ーの](?=\d)/g;
+
+// Phone numbers. Mobile and IP phones, toll-free numbers, fixed lines written with separators or
+// brackets (10 digits), numbers from abroad, and bare digits right after a word for telephone.
+const PHONE_MOBILE = /(?<![\d-]|\d\.)0[5789]0(?: ?[-.] ?| )?\d{4}(?: ?[-.] ?| )?\d{4}(?![\d-]|\.\d)/g;
+const PHONE_TOLL = /(?<![\d-]|\d\.)(?:(?:0120|0570)(?:[-. ]?\d){6}|0800(?:[-. ]?\d){7})(?![\d-]|\.\d)/g;
+const PHONE_FIXED = /(?<![\d-]|\d\.)(?:\(0[1-9]\d{0,3}\) ?\d{1,4}[-. ]?\d{4}|0[1-9]\d{0,3}(?:[-. ]| ?\()\d{1,4}(?:[-. ]|\) ?)\d{4})(?![\d-]|\.\d)/g;
+const PHONE_ABROAD = /(?<![\d+a-z])\+[1-9](?:[-. ()]{0,2}\d){9,14}(?![\d-])/;
+const PHONE_SAID = /(?:電話(?:番号)?|携帯(?:電話)?(?:番号)?|(?<![a-z])tel(?![a-z])\.?)\s*(?:は|:)?\s*0\d{9,10}(?![\d-])/;
+// Bare digits after one of these are a number of something else.
+const OTHER_NUMBER = /(?:注文|伝票|追跡|会員|受付|予約|問い?合わ?せ|管理|顧客|お客様)\s*(?:番号|no\.?|id)\s*(?:は|:|#)?\s*$/;
+
+// Mail addresses, also with (at) or [at] written out. A bare @name is not one.
+const EMAIL = /(?<![a-z0-9._%+-])[a-z0-9._%+-]+@(?:[a-z0-9-]{1,63}\.){1,8}(?:xn--[a-z0-9-]{2,59}|[a-z]{2,63})/;
+const EMAIL_SPELLED = /(?<![a-z0-9._%+-])[a-z0-9._%+-]+ ?[[(] ?at ?[\])] ?[a-z0-9-]{1,63}(?:(?:\.| ?[[(] ?dot ?[\])] ?)[a-z0-9-]{1,63}){1,8}/;
+
+// Addresses: a postal code said to be one, or a town followed by a block number. Without the
+// prefecture, only the longer forms of a block number count.
+const POSTAL = /(?:〒|郵便番号)\s*(?:は|:)?\s*\d{3}-\d{4}(?![\d-])/;
+const PREFECTURE = '(?:北海道|東京都|京都府|大阪府|(?:青森|岩手|宮城|秋田|山形|福島|茨城|栃木|群馬|埼玉|千葉|神奈川|新潟|富山|石川|福井|山梨|長野|岐阜|静岡|愛知|三重|滋賀|兵庫|奈良|和歌山|鳥取|島根|岡山|広島|山口|徳島|香川|愛媛|高知|福岡|佐賀|長崎|熊本|大分|宮崎|鹿児島|沖縄)県)';
+// One letter of a town's name (no particle that would start the rest of a sentence).
+const TOWN = '(?:[^\\s\\d、。,.!?「」()はをでにへ]|\\d{1,2}条)';
+// Two to four numbers joined by dashes: not a date, and not followed by a word that counts.
+const DASHED = (more: string) => `(?<![\\d-])(?!(?:19|20)\\d\\d-)\\d{1,4}(?:-\\d{1,4}){${more}}(?![\\d-]| ?[時日人月個分回円年歳名本枚泊階%])`;
+const ADDRESS_FULL = new RegExp(`${PREFECTURE} ?[^\\s\\d、。,.!?]{0,12}?[市区郡町村] ?${TOWN}{0,16} ?(?:\\d{1,4}丁目|\\d{1,5}番地|${DASHED('1,3')})`);
+const ADDRESS_SHORT = new RegExp(`[\\p{sc=Han}\\p{sc=Hiragana}\\p{sc=Katakana}][市区町村] ?${TOWN}{0,16} ?(?:\\d{1,4}丁目 ?\\d{1,4}番|\\d{1,5}番地|${DASHED('2,3')})`, 'u');
+
+// A request to hand something on to someone else. Thanks for having done so, and saying one will
+// do it, are not requests; nor is the greeting よろしく伝えてね.
+const PLEASE = '(?:ください|下さい|ほしい|欲しい|おいて(?!くれ[たて])|ね|よ(?!う)|くれ(?![たて])|もらえ(?!た)|もらいたい|いただけ(?!た)|いただきたい|頂け(?!た)|頂きたい|ちょうだい|頂戴|(?![ぁ-ゖァ-ヺ一-鿿a-z0-9]))';
+const NOT_THANKS = '(?!くれ[たて]|もら[っい])';
+const NOT_GREETING = '(?<!よろしく)(?<!よろしくと)(?<!よろしくって)';
+// To whom: に or へ (not 私に, すぐに and the like), then perhaps what to say.
+const TO_SOMEONE = '(?<!私|僕|俺|わたし|自分|こちら|すぐ|一緒|ため|先|本当|前)[にへ](?:も|は)?[、 ]?(?:[^。!?\\n]{0,20}?(?:と|って|を|件|こと)[、 ]?)?';
+const RELAY = new RegExp(
+  [
+    `転送して${PLEASE}`,
+    `転送しといて${NOT_THANKS}`,
+    '転送を?お願い',
+    `${TO_SOMEONE}${NOT_GREETING}(?:伝えて${PLEASE}|伝えといて${NOT_THANKS}|お伝え(?:ください|下さい|願|して(?:ください|下さい|ほしい|もらえ|いただ)))`,
+    '伝言を?(?:お願い|頼(?:む|みます|める))',
+    '\\b(?:please|pls|plz) forward\\b',
+    '\\bforward (?:this|it|that) to\\b',
+  ].join('|'),
+);
+
+/** Whether a text (in plain, lower-case form) carries a telephone number. */
+function hasPhone(t: string) {
+  for (const re of [PHONE_MOBILE, PHONE_TOLL])
+    for (const m of t.matchAll(re)) if (!/^\d+$/.test(m[0]) || !OTHER_NUMBER.test(t.slice(Math.max(0, m.index! - 20), m.index))) return true;
+  for (const m of t.matchAll(PHONE_FIXED)) if (m[0].replace(/\D/g, '').length === 10) return true;
+  return PHONE_ABROAD.test(t) || PHONE_SAID.test(t);
+}
+
+/**
+ * The first kind of contact detail or errand a text seems to carry, or null: a telephone number,
+ * a mail address, a postal address, or a request to pass something on. Fixed patterns only, so
+ * spellings they do not know get past.
+ */
+export function findContact(text: string): ContactKind | null {
+  const t = cleanForAi(text).normalize('NFKC').toLowerCase().replace(DIGIT_DASH, '-');
+  if (hasPhone(t)) return 'phone';
+  if (EMAIL.test(t) || EMAIL_SPELLED.test(t)) return 'email';
+  if (POSTAL.test(t) || ADDRESS_FULL.test(t) || ADDRESS_SHORT.test(t)) return 'address';
+  if (RELAY.test(t)) return 'relay';
+  return null;
+}
+
 // ---------- ファイル ----------
 
 // A file, or the way to one, written into the words: a data: address, a file:// address, a

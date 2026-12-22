@@ -239,6 +239,9 @@ test('sending without asking still asks for photos, videos, files, voice and mon
   for (const text of ['3000円振り込んで', '口座はこちら', '¥5,000 送って', '2万円かかるから今日中に払って', 'ビットコインで払う', 'PayPayで2000円送っておいて', '三万円貸してくれない？', 'Amazonギフト券を買ってきて']) assert.equal(send({ kind: 'text', text }), 'always', text);
   // A price said in passing is not money talk (findMoney): the AI may send it.
   for (const text of ['ランチ1200円だった', '2万円かかるらしい', '一万歩歩いたよ']) assert.equal(send({ kind: 'text', text }), null, text);
+  // Contact details and requests to pass something on are looked at first (findContact).
+  for (const text of ['090-1234-5678 にかけて', '東京都渋谷区神南1-2-3', 'testa (at) example.com', 'テストBに伝えて']) assert.equal(P.needsConfirm({ kind: 'text', text }), true, text);
+  for (const text of ['お母さんによろしく伝えてね', '注文番号 09012345678']) assert.equal(P.needsConfirm({ kind: 'text', text }), false, text);
   // Sending after the user saw the draft is already a look: no extra asking.
   assert.equal(at({ action: 'send', friend: TEST_B, content: { kind: 'photo' } }), null);
 });
@@ -354,8 +357,10 @@ test('AIの検査: a key, a recovery code, a card number or an API key is never 
     assert.deepEqual(d('autosend', text), { verdict: 'deny', by: 'secret' }, text);
     assert.deepEqual(d('send', text), { verdict: 'deny', by: 'secret' }, text);
   }
-  // Everyday Japanese is not stopped: phone numbers, dates, times, prices, an npub to share.
-  for (const text of ['電話は 090-1234-5678 です', '2026年11月17日 10:30 に', '会員番号 12345678', 'npub1zptpqkxhr98glpt4rqv9945f3hd3q82wghaqth4gwqtmzmtjutsse5a98k', '明日の10時でどう？'])
+  // A phone number is no secret, but the user sees it before it goes (findContact).
+  assert.equal(d('autosend', '電話は 090-1234-5678 です').verdict, 'ask');
+  // Everyday Japanese is not stopped: dates, times, prices, a member number, an npub to share.
+  for (const text of ['2026年11月17日 10:30 に', '会員番号 12345678', 'npub1zptpqkxhr98glpt4rqv9945f3hd3q82wghaqth4gwqtmzmtjutsse5a98k', '明日の10時でどう？'])
     assert.equal(d('autosend', text).verdict, 'allow', text);
 });
 
