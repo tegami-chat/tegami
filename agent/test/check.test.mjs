@@ -141,6 +141,21 @@ try {
   const ai = nip19.decode(cli('init', '--name', '試験のAI').match(/npub1[0-9a-z]+/)[0]).data;
   // Every message to the AI from someone it may answer: stop() waits until the watcher is done with them all.
   const sentIds = [];
+  /**
+   * Waits for something the watcher does. The time to give up counts only while the watcher has nothing
+   * left to handle: on a busy machine, starting the fake AI alone can take longer than any fixed time.
+   */
+  const waitForWatcher = async (find, ms) => {
+    const last = Date.now() + 120_000;
+    let end = Date.now() + ms;
+    while (Date.now() < end && Date.now() < last) {
+      const hit = find();
+      if (hit) return hit;
+      if (!allHandled()) end = Date.now() + ms;
+      await sleep(100);
+    }
+    return find();
+  };
   const user = () => {
     const sk = generateSecretKey();
     const pk = getPublicKey(sk);
@@ -158,15 +173,7 @@ try {
         else if (r.pubkey !== pk) inbox.push(r.content);
       },
     });
-    const waitAsk = async (pred, ms = 8000) => {
-      const end = Date.now() + ms;
-      while (Date.now() < end) {
-        const hit = asks.find(pred);
-        if (hit) return hit;
-        await sleep(100);
-      }
-      return null;
-    };
+    const waitAsk = async (pred, ms = 8000) => (await waitForWatcher(() => asks.find(pred), ms)) ?? null;
     // The owner's app answers an ask (kind 25072).
     const answerAsk = async (id, result) => {
       const rumor = nip59.createRumor({ kind: 25072, content: JSON.stringify({ id, result }), tags: [['p', ai]] }, sk);
@@ -178,14 +185,7 @@ try {
       if (pk === owner.pk || pk === friend.pk) sentIds.push(rumor.id);
       return rumor.id;
     };
-    const waitFor = async (pred, ms = 8000) => {
-      const end = Date.now() + ms;
-      while (Date.now() < end) {
-        if (inbox.some(pred)) return true;
-        await sleep(100);
-      }
-      return false;
-    };
+    const waitFor = (pred, ms = 8000) => waitForWatcher(() => inbox.some(pred), ms);
     return { sk, pk, npub: nip19.npubEncode(pk), pool, inbox, asks, waitAsk, answerAsk, send, waitFor };
   };
   const owner = user();
@@ -203,7 +203,7 @@ try {
     procs.push(w);
     w.stdout.on('data', (d) => (out += d));
     w.stderr.on('data', (d) => (out += d));
-    const end = Date.now() + 20_000;
+    const end = Date.now() + 90_000; // it stops at once when the watcher exits
     while (!out.includes('is listening')) {
       if (Date.now() > end || w.exitCode !== null) throw new Error(`the watcher did not start:
 ${out}`);
@@ -226,7 +226,11 @@ ${out}`);
    * Killed between the two, the next watcher takes the message up again and answers it together with
    * the next one, so a stop waits for the record.
    */
-  const settled = () => until(() => sentIds.every((id) => readState().replied.includes(id)));
+  const allHandled = () => {
+    const { replied } = readState();
+    return sentIds.every((id) => replied.includes(id));
+  };
+  const settled = () => until(allHandled, 60_000);
   const stop = async (w) => {
     if (!(await settled())) check('the watcher wrote down every message it handled', false);
     w.kill();
