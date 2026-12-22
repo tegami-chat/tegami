@@ -5,7 +5,7 @@
 import { appendFileSync, existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { uptime } from 'node:os';
 import { join } from 'node:path';
-import { loadBackend, makeResponder, commandSpec } from './backends.mjs';
+import { loadBackend, makeResponder, commandSpec, ownerFileNote } from './backends.mjs';
 import { CHECK_SYSTEM, heldNotice, modelCheck } from './check.mjs';
 import { buildSystem, systemFor } from './instructions.mjs';
 import { DRAFT_TTL, parseAsk, shortId } from './lib.mjs';
@@ -354,6 +354,8 @@ export function createGateway(agent) {
       if (spec?.runWithTools && typeof command !== 'string') log(TOOLS_OPEN);
       else log(TOOLS_NO_EFFECT);
     }
+    const ownerFile = ownerFileNote(loadBackend(agent.dir), command);
+    if (ownerFile) log(ownerFile);
     log(agent.recordsLine());
     if (agent.stopped) log('stopped by the owner: no replies until resumed (tegami-agent resume, or the app)');
     if (!agent.owner) log('no owner yet: pair with the app (tegami-agent pair), and this AI answers no one until then');

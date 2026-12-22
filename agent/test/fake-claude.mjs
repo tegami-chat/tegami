@@ -9,7 +9,11 @@ import { appendFileSync, readFileSync } from 'node:fs';
 
 const prompt = readFileSync(0, 'utf8');
 const argv = process.argv.slice(2);
-if (process.env.FAKE_CLAUDE_LOG) appendFileSync(process.env.FAKE_CLAUDE_LOG, JSON.stringify({ argv, prompt }) + '\n');
+if (process.env.FAKE_CLAUDE_LOG) appendFileSync(process.env.FAKE_CLAUDE_LOG, JSON.stringify({ argv, prompt, cwd: process.cwd(), noClaudeMd: process.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS ?? '' }) + '\n');
+if (process.env.FAKE_CLAUDE_OLD && argv.includes('--safe-mode')) {
+  process.stderr.write("error: unknown option '--safe-mode'\n");
+  process.exit(1);
+}
 if (process.env.FAKE_CLAUDE_DELAY) await new Promise((r) => setTimeout(r, Number(process.env.FAKE_CLAUDE_DELAY)));
 const instructions = prompt.split('\n--- ')[0];
 const isCheck = instructions.includes('Tegami AI check');

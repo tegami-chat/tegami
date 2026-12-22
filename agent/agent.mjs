@@ -70,7 +70,7 @@ import { fileURLToPath } from 'node:url';
 import { autostartCommands, autostartFile, carriedEnv, keepArgs, launchdPlist, systemdUnit } from './autostart.mjs';
 import { aboutOf } from './about.mjs';
 import { runAudit } from './audit.mjs';
-import { BACKENDS, backendLabel, loadBackend, loadKeys, ownEnv, saveBackend, saveKey } from './backends.mjs';
+import { BACKENDS, backendLabel, loadBackend, loadKeys, ownEnv, ownerFileNote, saveBackend, saveKey } from './backends.mjs';
 import { Agent, PAIR_TTL, loadSettings, needsInit, parseInvite, saveSettings, shortId } from './lib.mjs';
 import { qrHtml, qrTerminal } from './qr.mjs';
 import { TOOLS_OPEN, createGateway } from './gateway.mjs';
@@ -252,6 +252,8 @@ const commands = {
     // The model people see (philosophy #93) follows the backend, unless --label says otherwise.
     agent.init({ model: typeof label === 'string' ? label : backendLabel(b) || agent.profile.model, about: aboutOf(b) });
     console.log(`Backend: ${b.type}${b.model ? ` (${b.model})` : ''}. Shown as: ${agent.profile.model}`);
+    const note = ownerFileNote(b);
+    if (note) console.log(note);
     if (BACKENDS[type].key === true && !loadKeys(agent.dir)[type]) console.log(`Now save the API key: tegami-agent key ${type}`);
     console.log('People who added this AI before see the new model after they read a new QR code (tegami-agent pair).');
     console.log('A watcher that is running uses the new backend after it starts again.');

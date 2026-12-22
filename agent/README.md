@@ -24,7 +24,7 @@ node agent.mjs pair --name Claude
 
 `pair` shows a QR code in the terminal (add `--browser` to open it in a browser as well). You can also open the link directly on your phone.
 
-In Tegami, open "友だち追加", then "QRコードスキャン", and read the QR code. To connect it as your own AI, turn on "自分のAIとして追加" and then press "追加".
+In Tegami, open "友だち追加", then "QRコードスキャン", and read the QR code. To connect it as your own AI, turn on "自分の友だちAIとして追加" and then press "追加".
 
 Once you read the code, the connection goes through these steps:
 
@@ -44,7 +44,7 @@ node agent.mjs init --name Claude                 # prints the AI's invite link
 node agent.mjs add "<your invite link>" --trust   # the AI starts replying to you
 ```
 
-Open the AI's invite link from `init` in Tegami and add the AI as a friend. Then run `add`. `add --name` sets the name shown in your contacts.
+Open the AI's invite link from `init` in Tegami and add the AI as a friend. Next, open the menu of the chat with the AI, turn on "自分の友だちAI", and press "自分の友だちAIにする" in the dialog. Then run `add`. While "自分の友だちAI" is off, the AI does not reply, not even to you. `add --name` sets the name shown in your contacts.
 
 ## Keep it running
 
@@ -75,7 +75,7 @@ Only Claude Code and Codex have been tested against the real services. With an A
 Use a subscription from the AI company. The gateway starts the AI's command line on your computer once for each reply. It is the same mechanism as "Write replies with your own program", with common command lines you can pick by name.
 
 - **Anthropic**: used through Claude Code (`node agent.mjs backend claude-code`). This is the default AI provider. If you are signed in to Claude Code with your own account, no setup is needed.
-- **OpenAI**: used through Codex (`node agent.mjs backend codex`). Sign in to Codex with your own account first. Codex runs read-only (`-s read-only`).
+- **OpenAI**: used through Codex (`node agent.mjs backend codex`). Sign in to Codex with your own account first. Codex runs read-only (`-s read-only`), without its shell and without the apps connected to your ChatGPT account. Note: Codex sends your `~/.codex/AGENTS.md` to OpenAI every time. We found no setting that stops this, so take out anything you do not want sent. `tegami-agent` tells you when the file is there.
 
 ### API key
 
@@ -124,7 +124,8 @@ node agent.mjs try "hello"       # sends one message to the AI to check that a r
 
 The AI reads messages written by other people. Some people write other instructions into a message, so by default the AI can only write replies.
 
-- **Tools turned off.** Command-line AIs are started so that they cannot use tools. Claude Code runs with its built-in tools turned off (`--tools ""`), and does not use the MCP (a way for an AI to work with external tools) servers you added (`--strict-mcp-config`, `--disallowedTools "mcp__*"`). It is also limited to 2 turns per reply (`--max-turns`). Codex runs read-only (`-s read-only`). Every command runs in an empty folder, `command-work`, with no keys or records in it. When the app of a trusted contact asks for a reply draft, the draft is made without tools regardless of the setting, and the conversation is not saved.
+- **Tools turned off.** Command-line AIs are started so that they cannot use tools. Claude Code runs with its built-in tools turned off (`--tools ""`), and does not use the MCP (a way for an AI to work with external tools) servers you added (`--strict-mcp-config`, `--disallowedTools "mcp__*"`). It is also limited to 2 turns per reply (`--max-turns`). Codex runs read-only (`-s read-only`), with its shell, web search, images and connected apps turned off. Every command runs in a folder with no keys or records in it. When the app of a trusted contact asks for a reply draft, the draft is made without tools regardless of the setting, and the conversation is not saved.
+- **Your personal settings.** Claude Code is started so that it does not read your output style, hooks, `CLAUDE.md`, memory or skills (`--safe-mode`). A Claude Code too old to know `--safe-mode` writes no reply, and you are told to update it. If you let everyday replies use tools, `--safe-mode` is left out so that MCP works, and only the output style, `CLAUDE.md` and memory are kept out. Note: a Claude Code signed in with a subscription gives your email address to the model every time, and no setting stops this. A reply with an email address in it is held before it is sent, and you are asked first.
 - **Opening the tools.** To let the AI use tools in everyday replies, run `node agent.mjs setting tools on`. To allow it for one run only, add `watch --allow-tools`. Each AI provider has at most one command line for when tools are open: Claude Code has one, and for your own command you set it with `--run-with-tools "<command>"`. For an AI provider without one, the `tools` setting has no effect. While tools are open, the gateway prints "Tools are open: this AI can use its tools while it replies (ツールを使える状態で動いています)." when it starts.
 - **Who gets automatic replies.** Only the owner (the one person this AI was paired with by QR code) and the people your Tegami app lists for it (never someone you blocked, nor a chat set to 何もさせない). With no list, only the owner; if your app has not sent the owner card for 30 days, nobody. Messages from people who are not in your contacts are not shown to the AI, and are only counted.
 - **Daily limit.** The AI sends at most 50 messages a day to one person or one group. You can change this with `setting dailyReplies <number>`, but it cannot be 0 or unlimited. When it reaches the limit, the AI notifies you once a day.
@@ -194,7 +195,7 @@ node agent.mjs backend command --run "<command that takes the question as its la
 - The command gets one plain text on standard input: the instructions, the conversation so far with that person (when there is one), and the new message. It prints the reply on standard output. An exit code other than 0, or an empty answer, is an error. The program also has to write the answer to the AI check.
 - For a command that does not read standard input and takes the question as an argument, add `--prompt-arg`. The text is passed as the last argument, and the program is started without a shell, so symbols in the text cannot break the arguments. On Windows only `.exe` programs can be started this way (use standard input for `.cmd` programs installed by npm). A command line has a length limit, so a long conversation is shortened from the oldest turns.
 - `--run-with-tools "<command>"` sets a separate command line for when tools are open. Without it, the `--run` command is used whatever the `tools` setting says.
-- The command runs in an empty folder, `command-work`, inside the AI friend's folder, not in the folder with the keys and records.
+- A command of your own runs in an empty folder, `command-work`, inside the AI friend's folder. Claude Code and Codex run in a system folder (`C:\Windows` on Windows, `/` elsewhere), so that the folder name does not give away your user name. Nothing runs in the folder with the keys and records.
 - The conversation is kept like for the other AI providers (`history.json`, `keepDays`). Drafts and the AI check keep nothing.
 - `--label` is the model name the invite link shows. `watch --command "<command>"` and `try --command "<command>"` use a command for that run only, instead of the saved one.
 - If you use a command signed in with an account of a service (ChatGPT and so on), check that service's terms yourself.
