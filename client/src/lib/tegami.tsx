@@ -395,8 +395,8 @@ type TegamiState = {
   removeContact: (pubkey: string) => void;
   /** Removes every message of this chat (and the group entry for a group) from this device. */
   deleteChat: (room: string) => void;
-  /** Sends a text message, as a reply to the message with id replyTo when given. */
-  send: (peer: string, text: string, replyTo?: string) => Promise<void>;
+  /** Sends a text message, as a reply to the message with id replyTo when given. keep: marked "not for AIs" (a forward). */
+  send: (peer: string, text: string, replyTo?: string, keep?: boolean) => Promise<void>;
   /** Whether crash reports are sent (off unless the person turns it on). */
   crashReports: boolean;
   setCrashReportsOn: (on: boolean) => void;
@@ -409,7 +409,7 @@ type TegamiState = {
   /** Encrypts a recorded voice message on this device, uploads it with its duration, and sends it. */
   sendVoice: (peer: string, audio: Blob, duration: number, replyTo?: string) => Promise<void>;
   /** Sends an already-uploaded photo or file to another chat without uploading again. */
-  forwardFile: (peer: string, file: FileRef, stamp?: boolean) => Promise<void>;
+  forwardFile: (peer: string, file: FileRef, stamp?: boolean, keep?: boolean) => Promise<void>;
   /** My stamps, in my order. Kept per account, and the same on all my devices. */
   stamps: Stamp[];
   /** My stamps I sent most recently on this device, newest first. */
@@ -2047,7 +2047,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
    * devices last. The envelopes are kept as they are until the relay takes them (lib/outbox.ts).
    */
   const build = useCallback(
-    (peer: string, kind: 14 | 15, content: string, extra: string[][] = [], at = Math.floor(Date.now() / 1000)) => {
+    (peer: string, kind: 14 | 15, content: string, extra: string[][] = [], at = Math.floor(Date.now() / 1000), keep = false) => {
       if (!secret || !me) throw new Error('not open');
       // One rumor with a p tag for everyone in the chat, sealed and wrapped once
       // per person and once for myself, so my other devices see it too.
@@ -2060,9 +2060,10 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       if (isGroup(peer) && subject) tags.push(['subject', subject]);
       if (group?.gid) tags.push([GROUP_TAG, group.gid]);
       // 「AIに読ませない」(lib/ai-optout.ts): my setting, this chat's switch, or the caller's mark.
-      // Never in a chat with only my AI friends: those messages are written for the AI.
+      // Never in a chat with only my AI friends: those messages are written for the AI. `keep` wins
+      // over that: a forwarded message may carry someone else's words (lib/forward.ts).
       const toAiOnly = members.every((m) => contactsRef.current.some((c) => c.pubkey === m && c.model));
-      const noai = !toAiOnly && (chatKeepsFromAi(peer, myNoAiRef.current) || extra.some((t) => t[0] === 'noai'));
+      const noai = keep || (!toAiOnly && (chatKeepsFromAi(peer, myNoAiRef.current) || extra.some((t) => t[0] === 'noai')));
       const allow = !noai && !toAiOnly && chatReadChoice(peer) === 'allow';
       tags.push(...(noai ? withNoAi(extra) : allow ? withReadOk(extra.filter((t) => t[0] !== 'noai')) : extra.filter((t) => t[0] !== 'noai')));
       const rumor = nip59.createRumor({ kind, content, tags, created_at: at }, secret);
@@ -2183,9 +2184,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   }, [secret, me]);
 
   const send = useCallback(
-    async (peer: string, text: string, replyTo?: string) => {
+    async (peer: string, text: string, replyTo?: string, keep?: boolean) => {
       if (!isGroup(peer) && blockedRef.current.includes(peer)) return;
-      const { rumor, wraps } = build(peer, 14, text, replyTo ? replyTag(14, replyTo) : []);
+      const { rumor, wraps } = build(peer, 14, text, replyTo ? replyTag(14, replyTo) : [], undefined, keep);
       saveBox([...outbox.current, { id: rumor.id, peer, at: rumor.created_at, wraps, done: [] }]);
       addMessage({ id: rumor.id, from: me!, peer, text, at: rumor.created_at, pending: 'sending', ...(replyTo ? { replyTo } : {}) });
       void flush();
@@ -2457,10 +2458,10 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   );
 
   const forwardFile = useCallback(
-    async (peer: string, file: FileRef, stamp?: boolean) => {
+    async (peer: string, file: FileRef, stamp?: boolean, keep?: boolean) => {
       if (!secret || !me) throw new Error('not open');
       if (!isGroup(peer) && blockedRef.current.includes(peer)) return;
-      const { rumor, wraps } = build(peer, 15, file.url, fileTags(file, stamp));
+      const { rumor, wraps } = build(peer, 15, file.url, fileTags(file, stamp), undefined, keep);
       saveBox([...outbox.current, { id: rumor.id, peer, at: rumor.created_at, wraps, done: [] }]);
       addMessage({
         id: rumor.id,

@@ -15,6 +15,9 @@ const DAY = 86400;
 
 export const TOOLS_OPEN = 'Tools are open: this AI can use its tools while it replies (ツールを使える状態で動いています).';
 export const TOOLS_NO_EFFECT = 'The tools setting is on, but this backend has no tool-open line: it has no effect (backend command --run-with-tools "<line>" adds one).';
+// What the AI's owner gets for a message of theirs that is kept from AIs (a forward, most often):
+// silence would look like a broken AI.
+const NOT_READ_NOTICE = '返事をしない相手が書いた文か、「AIに読ませない」が付いた文なので、読みませんでした。';
 // What the AI's owner gets, once a day per chat, when the daily limit stops the replies.
 const limitNotice = (name, n) =>
   `今日は${name}への返事が上限の${n}通に達したので、明日まで返事を止めます。上限は tegami-agent setting dailyReplies <数> で変えられます。`;
@@ -183,6 +186,8 @@ export function createGateway(agent) {
       if (m.from === agent.pubkey || m.at < started || !agent.mayReply(m.from)) return;
       // Groups: an AI joins a group only when every member agrees (not built yet), so no replies there.
       if (m.peer.includes(',')) return;
+      // From the owner but kept from AIs: not read, and the owner is told so.
+      if (m.noai && !m.stranger && agent.isOwner(m.from)) return void tellOwnerNotRead(m);
       // Kept from AIs by its writer, or a stranger's: never handed to the AI.
       if (m.noai || m.stranger || typeof m.text !== 'string') return;
       if (agent.state.replied.includes(m.id) || seen.has(m.id)) return;
@@ -195,6 +200,13 @@ export function createGateway(agent) {
     const markReplied = (batch) => {
       agent.state.replied = [...agent.state.replied, ...batch.map((m) => m.id)].slice(-1000);
       agent.saveState();
+    };
+    /** Once per message, also across restarts. The notice carries none of the message. */
+    const tellOwnerNotRead = async (m) => {
+      if (agent.state.replied.includes(m.id) || agent.stopped) return;
+      markReplied([m]);
+      log('did not read a message from the owner: it is kept from AIs');
+      await agent.send(m.from, NOT_READ_NOTICE, { notice: true }).catch((e) => log(`could not tell the owner: ${e.message}`));
     };
     agent.stopListeners.add((stop) => {
       log(stop ? 'stopped by the owner: no replies and nothing sent until resumed' : 'resumed by the owner');

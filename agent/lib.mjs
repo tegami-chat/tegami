@@ -687,7 +687,7 @@ export class Agent {
 
   /** Whether the writer of this message kept it from AIs (the message's tag, or their profile card). */
   keptFromAi(rumor) {
-    return rumor.tags.some((t) => t[0] === NOAI_TAG) || !!this.state.noai[rumor.pubkey]?.on;
+    return rumor.tags.some((t) => t[0] === NOAI_TAG) || (!this.isOwner(rumor.pubkey) && !!this.state.noai[rumor.pubkey]?.on);
   }
   get npub() {
     return nip19.npubEncode(this.pubkey);

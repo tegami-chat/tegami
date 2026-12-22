@@ -32,6 +32,7 @@ import { createScrollBus, reportTopRow } from '@/lib/chat-scroll';
 import { chatRuns, clockText, spaceAbove } from '@/lib/chat-time';
 import { isFeedback } from '@/lib/feedback';
 import { MAX_FILE_BYTES } from '@/lib/files';
+import { forwardKeepsFromAi } from '@/lib/forward';
 import { tapLight } from '@/lib/haptics';
 import { useInsets } from '@/lib/insets';
 import { INFO_BESIDE_MIN, takeInfoWanted, useWide, type PressState } from '@/lib/layout';
@@ -589,8 +590,10 @@ ${text}` : text));
     if (!forwarding) return;
     const m = forwarding;
     setForwarding(null);
-    if (m.file) await forwardFile(target, m.file, m.stamp);
-    else await send(target, m.text);
+    // Someone else's words must not reach an AI as mine (lib/forward.ts).
+    const keep = !me || forwardKeepsFromAi(m, { me, contacts, target, blocked, permissions: aiPermissions });
+    if (m.file) await forwardFile(target, m.file, m.stamp, keep);
+    else await send(target, m.text, undefined, keep);
     if (target !== peer) router.replace({ pathname: '/chat/[peer]', params: { peer: target } });
   }
 
