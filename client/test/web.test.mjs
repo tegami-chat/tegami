@@ -1071,7 +1071,7 @@ async function main() {
       // A name is set: the passkey is renamed 1.5 s later.
       await u.page.goto(ORIGIN + '/add');
       await button(u.page, 'ロックを解除').click();
-      await waitOpen(u.page);
+      // The add screen shows only once unlocked (on a phone it has no tab bar for waitOpen to see).
       await waitText(u.page, 'マイQRコード');
       await u.page.getByPlaceholder('自分の名前').fill('なまえさん');
       await u.page.waitForFunction(() => window.__signals.some((s) => s.name === 'なまえさん'), null, { timeout: 15000 });
@@ -1085,7 +1085,7 @@ async function main() {
       });
       await u.page.reload();
       await button(u.page, 'ロックを解除').click();
-      await waitOpen(u.page);
+      await waitText(u.page, 'マイQRコード'); // still the add screen
       assert((await vault()).userId === handle, 'the handle was not learned on unlock');
       await u.page.waitForFunction(() => window.__signals.some((s) => s.name === 'なまえさん'), null, { timeout: 15000 });
       await u.context.close();
@@ -1449,12 +1449,12 @@ async function main() {
       const vault = await u.page.evaluate(() => localStorage.getItem('tegami.vault'));
       assert(!readFileSync(file, 'utf8').includes(JSON.parse(vault).ciphertext), 'export contains the vault');
 
-      // 戻る goes up one page at a time: the talk page, the settings list, then the home screen
-      // (on a desktop: the chat list's own page).
+      // 戻る goes up to the settings list; the chats are the トーク tab (on a desktop: the chat list's
+      // own page).
       if (NARROW) {
         await button(u.page, '戻る').click();
         await u.page.getByRole('button', { name: 'プライバシー', exact: true }).last().waitFor();
-        await button(u.page, '戻る').click();
+        await tabBtn(u.page, 'トーク').click(); // the settings list is a tab of the bottom bar, with no 戻る of its own
       } else {
         // The settings screen: the talk page is the item's own page (no arrow), and the close mark leaves it.
         await u.page.getByRole('button', { name: 'プライバシーとブロック', exact: true }).last().waitFor();
@@ -1733,12 +1733,16 @@ async function main() {
         delete window.PushManager;
         delete window.PublicKeyCredential; // start without a passkey, quickly
       });
+      // As in newUser: the name question is not what this is about, and coming late it covers the tabs.
+      await context.addInitScript(() => { try { localStorage.setItem('tegami.nameAsked', 'true'); } catch {} });
       const page = await context.newPage();
       await page.goto(ORIGIN + '/');
       await button(page, 'アカウントを作成').click();
       await button(page, 'パスキーを使わずに始める').click();
       await waitOpen(page);
-      await openItem(page, '通知');
+      await openItem(page, '通知').catch(async (e) => {
+        throw new Error(`${e.message} (page: ${(await text(page)).replace(/\s+/g, ' ').slice(0, 200)})`);
+      });
       await waitText(page, 'ホーム画面に追加');
       await context.close();
     });
@@ -2158,6 +2162,8 @@ async function main() {
       await waitText(a.page, '直接つながる通話では、相手にIPアドレス（ネット上の住所）が見えます。');
       await a.page.getByRole('switch', { name: '通話を常に中継する' }).click();
       await waitText(a.page, '相手にIPアドレス（ネット上の住所）が見えません。');
+      // The store writes a moment after the press (lib/at-rest.ts): written before the page is loaded again.
+      await a.page.evaluate(() => __tegamiStore.flush());
       await shot(a.page, 'call-network-relay', '設定の「通話の中継」：通話を常に中継するをオンにした画面');
 
       // Always relay, but the relay has no TURN: the call ends before it rings, and nothing goes direct.
@@ -2202,6 +2208,7 @@ async function main() {
       await waitText(a.page, 'つながりませんでした。');
       await button(a.page, '保存').click();
       await waitText(a.page, '保存しました');
+      await a.page.evaluate(() => __tegamiStore.flush());
       await shot(a.page, 'call-network-own', '設定の「通話の中継」：自分のサーバーを入れて保存した画面');
       await a.page.goto(ORIGIN + '/');
       await a.page.goto(`${ORIGIN}/chat/${b.hex}`);
@@ -2818,6 +2825,8 @@ async function main() {
         const u = await newUser(browser);
         await u.page.goto(aiLink.replace('https://app.tegami.chat', ORIGIN));
         await button(u.page, 'アカウントを作成').click();
+        // A new passkey account shows its recovery code first; the invite link waits behind it.
+        await button(u.page, '保管しました').click();
         await waitText(u.page, 'Anthropic Claude');
         // My link carries my invite code once the relay has answered: the AI registers with it.
         await u.page.waitForFunction(() => /&c=[a-z2-9]+/.test(document.body.innerText), null, { timeout: 10000 });
@@ -2827,12 +2836,27 @@ async function main() {
         await new Promise((r) => watch.stdout.once('data', r));
         await button(u.page, '追加').click();
         await waitText(u.page, 'クロード（Anthropic Claude）');
+        // An AI added by its invite link answers only once I mark it as my own: the app then sends it
+        // the owner card (lib/ai-owner.ts). Marked without a reload, which would lock the account.
+        const aiHex = nip19.decode(aiLink.match(/npub1[0-9a-z]+/)[0]).data;
+        await button(u.page, 'メニュー').click();
+        await u.page.getByRole('switch', { name: '自分の友だちAI', exact: true }).click();
+        await button(u.page, '自分の友だちAIにする').click();
+        await u.page.waitForFunction((h) => JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').some((c) => c.pubkey === h && c.mine), aiHex, { timeout: 10000 });
+        if (NARROW) await u.page.goBack(); // the info is its own screen on a phone, a side panel on a wide one
+        else await button(u.page, '閉じる').click();
         await u.page.getByPlaceholder('メッセージ').fill('はじめまして');
         await button(u.page, '送る').click();
         await waitText(u.page, 'echo: わたし: はじめまして');
         await u.page.goto(ORIGIN + '/');
         await button(u.page, 'ロックを解除').click();
-        await waitText(u.page, 'Anthropic Claude');
+        // In the list only my own AI shows whether it is running; its model is still kept.
+        await waitText(u.page, '動いている');
+        await waitText(u.page, 'echo: わたし: はじめまして');
+        assert(
+          await u.page.evaluate((h) => JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').some((c) => c.pubkey === h && c.model === 'Anthropic Claude'), aiHex),
+          'the model of the AI was not kept',
+        );
         await u.context.close();
       } finally {
         watch?.kill();
@@ -3736,7 +3760,7 @@ async function main() {
     });
 
     await test('Accounts: a notification says which account it is for, marks it in the list, and opens it', async () => {
-      const u = await newUser(browser, { prf: false });
+      const u = await newUser(browser, { prf: false, askName: true });
       await u.context.grantPermissions(['notifications'], { origin: ORIGIN });
       // A push straight to the service worker, as the relay would send it (DevTools).
       const sw = await u.context.newCDPSession(u.page);
@@ -3763,6 +3787,9 @@ async function main() {
       const begin = async (name) => {
         await button(u.page, 'アカウントを作成').click();
         await button(u.page, 'パスキーを使わずに始める').click();
+        // Both accounts are asked for a name on the first screen (askName above). Answer it here: left
+        // to waitOpen it can come a moment late, over /settings/profile, giving two 名前 fields.
+        await giveName(u.page, name);
         await waitOpen(u.page);
         await u.page.goto(ORIGIN + '/settings/profile');
         await u.page.getByPlaceholder('名前', { exact: true }).fill(name);
@@ -4139,6 +4166,7 @@ async function main() {
         const v = JSON.parse(__tegamiStore.getItem('tegami.ai.permissions'));
         v.all.contacts = { until: Math.floor(Date.now() / 1000) - 5 };
         __tegamiStore.setItem('tegami.ai.permissions', JSON.stringify(v));
+        return __tegamiStore.flush(); // written before the page is opened again, as above
       });
       // (A desktop layout leaves the address at / once the window is open, so the page is opened again by its address.)
       await p.goto(ORIGIN + '/ai/level?layer=all');
@@ -4175,11 +4203,16 @@ async function main() {
 
       // All AI may read; テストB is picked for reading; the AI itself may read.
       await p.goto(ORIGIN + '/ai/level?layer=all');
+      // The store writes a moment after the press (lib/at-rest.ts): written before the page is loaded again.
+      const written = () => p.evaluate(() => __tegamiStore.flush());
       await radio(p, 'トークを読むだけ').click();
+      await written();
       await p.goto(ORIGIN + `/ai/level?layer=friend&id=${b.hex}`);
       await radio(p, 'トークを読むだけ').click();
+      await written();
       await p.goto(ORIGIN + `/ai/level?layer=ai&id=${aiHex}`);
       await radio(p, 'トークを読むだけ').click();
+      await written();
       const want = await perms(p);
       assert(want.all.read === true && want.friends[b.hex].read === true && want.ais[aiHex].read === true, `settings were not saved: ${JSON.stringify(want)}`);
       // A decision log on this device: it must not move.
@@ -4246,7 +4279,7 @@ async function main() {
     await test('AI draft: only when allowed, the AI reads that chat and its draft lands in the composer, unsent', async () => {
       const AGENT = join(ROOT, '../agent');
       const home = mkdtempSync(join(tmpdir(), 'tegami-agent-'));
-      const env = { ...process.env, TEGAMI_AGENT_HOME: home, TEGAMI_RELAYS: `ws://localhost:${RELAY_PORT}` };
+      const env = { ...process.env, TEGAMI_AGENT_HOME: home, TEGAMI_RELAYS: `ws://localhost:${RELAY_PORT}`, TEGAMI_SECRET_STORE: 'plain' };
       const cli = (...a) => execFileSync(process.execPath, [join(AGENT, 'agent.mjs'), ...a], { env, encoding: 'utf8' });
       let watch;
       try {
@@ -4273,8 +4306,11 @@ async function main() {
         await waitText(b.page, 'いいね');
 
         const ASK = 'クロードに下書きを頼む';
-        // The 60 s "are you running" asks of the online dot (lib/ai-alive.ts) are not what these tests count.
-        const toAi = async () => (await envelopesFor(aiHex)).filter((w) => Number(w.tags.find((t) => t[0] === 'expiration')?.[1]) - w.created_at !== 60).length;
+        // Not counted: the 60 s "are you running" asks of the online dot (lib/ai-alive.ts), and the list
+        // of who may talk with my AI (kind 25075, agent/lib.mjs ALLOW_KIND), which goes to it whenever
+        // the permissions change and carries no message. The kind is read with the test AI's own key.
+        const aiSecret = Uint8Array.from(Buffer.from(JSON.parse(readFileSync(join(home, 'key.json'), 'utf8')).secretHex, 'hex'));
+        const toAi = async () => (await envelopesFor(aiHex)).filter((w) => Number(w.tags.find((t) => t[0] === 'expiration')?.[1]) - w.created_at !== 60 && nip59.unwrapEvent(w, aiSecret).kind !== 25075).length;
         const composer = () => p.getByPlaceholder('メッセージ');
         const openPlus = async () => {
           await button(p, 'その他').click();
@@ -4361,22 +4397,34 @@ async function main() {
         await p.waitForFunction(() => document.querySelector('textarea[placeholder="メッセージ"]')?.value.startsWith('echo:'), null, { timeout: 15000 });
         await composer().fill('');
 
-        // Turned off in another tab: the gate here stops it at once, and the button goes away.
-        const p2 = await a.context.newPage();
-        await p2.goto(ORIGIN + '/');
+        // Turned off and pressed in one go, before the screen has drawn it: the gate reads the switch
+        // again at the press, and nothing leaves.
         const sent = await toAi();
+        const switchRead = (page, on) => page.evaluate(([hex, on]) => {
+          const s = JSON.parse(__tegamiStore.getItem('tegami.ai.permissions'));
+          s.friends[hex].read = on;
+          __tegamiStore.setItem('tegami.ai.permissions', JSON.stringify(s));
+        }, [b.hex, on]);
         await openPlus();
-        await p2.evaluate((hex) => {
+        await button(p, ASK).evaluate((el, hex) => {
           const s = JSON.parse(__tegamiStore.getItem('tegami.ai.permissions'));
           s.friends[hex].read = false;
           __tegamiStore.setItem('tegami.ai.permissions', JSON.stringify(s));
+          el.click();
         }, b.hex);
-        await button(p, ASK).click();
-        await waitText(p, 'この返事は送れませんでした');
+        await waitText(p, 'AIの権限で止めました');
         await p.waitForTimeout(1000);
         assert((await toAi()) === sent, 'the AI got the chat after the switch was turned off');
+
+        // Turned off in another tab: the button goes away here without a reload (lib/at-rest.ts).
+        const p2 = await a.context.newPage();
+        await p2.goto(ORIGIN + '/');
+        await p2.waitForFunction(() => globalThis.__tegamiStore?.getItem('tegami.ai.permissions'), null, { timeout: 30000 });
+        await switchRead(p2, true);
         await openPlus();
-        assert((await button(p, ASK).count()) === 0, 'the ask button still shows after the switch was turned off');
+        await button(p, ASK).waitFor({ timeout: 10000 });
+        await switchRead(p2, false);
+        await button(p, ASK).waitFor({ state: 'detached', timeout: 10000 });
         await plusShut();
         await p2.close();
 
@@ -4446,6 +4494,7 @@ async function main() {
           else for (const [id, sw] of Object.entries(v)) s[layer][id] = { ...s[layer][id], ...sw };
         }
         __tegamiStore.setItem('tegami.ai.permissions', JSON.stringify(s));
+        return __tegamiStore.flush(); // the caller opens the page again: written first
       }, update);
     const storedTexts = (page) => page.evaluate(() => JSON.parse(__tegamiStore.getItem('tegami.messages') || '[]').map((m) => m.text));
 
@@ -4648,7 +4697,8 @@ async function main() {
         const info = async () => {
           await bp.goto(`${ORIGIN}/chat/${aiHex}`);
           await button(bp, 'メニュー').click();
-          await waitText(bp, 'Anthropic Claude');
+          // Not the service's name: once the AI reports its model, the info shows the model in its place.
+          await button(bp, 'AIの詳しい情報').waitFor();
         };
         cli('send', 'テストB', '印の前');
         await waitText(bp, '印の前');
@@ -4849,8 +4899,8 @@ async function main() {
       await markMyAi(a, ai.hex, 'ai-mark-mine');
       await shot(p, 'ai-mark-mine-on', 'トークの相手の画面：自分の友だちAIのスイッチ');
       const id = await ai.ask(25064, {});
-      const list = (await ai.answer(25065, id)).friends;
-      assert(JSON.stringify(list) === JSON.stringify([{ pubkey: b.hex, name: 'テストB' }]), `the friend list after marking: ${JSON.stringify(list)}`);
+      const reply = await ai.answer(25065, id);
+      assert(JSON.stringify(reply.friends) === JSON.stringify([{ pubkey: b.hex, name: 'テストB' }]), `the friend list after marking: ${JSON.stringify(reply)}`);
       await p.goto(ORIGIN + '/ai');
       await waitText(p, 'なのるAI');
       for (const u of [a, b]) await u.context.close();
@@ -5211,8 +5261,9 @@ async function main() {
         await button(a.page, '戻る').click();
         await button(a.page, '戻る').click();
         await a.page.getByRole('button', { name: 'プライバシー', exact: true }).last().waitFor();
-        await button(a.page, '戻る').click();
-      } else await openChats(a.page);
+      }
+      if (NARROW) await tabBtn(a.page, 'トーク').click();
+      else await openChats(a.page);
       await waitText(a.page, 'びー');
       await b.page.getByPlaceholder('メッセージ').fill('解除後の手紙');
       await button(b.page, '送る').click();
@@ -6838,6 +6889,8 @@ async function main() {
         if (!gone) await new Promise((r) => setTimeout(r, 200));
       }
       assert(gone, 'the old key was not deleted on the relay');
+      // The app forgets the old account here only once the relay's answer is back, a moment after the relay has it.
+      await a.page.waitForFunction(() => JSON.parse(localStorage.getItem('tegami.accounts')).list.length === 1, null, { timeout: 10000 }).catch(() => {});
       const list = JSON.parse((await storage(a.page))['tegami.accounts']).list;
       assert(list.length === 1 && list[0].pubkey !== a.hex, `accounts after the move: ${JSON.stringify(list)}`);
       // My side: the friend and the old messages came along.
