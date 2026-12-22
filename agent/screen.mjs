@@ -19,7 +19,8 @@ const PATTERNS = [
   // which an AI has little reason to send in someone's name).
   ['hexKey', /(^|[^0-9a-f])[0-9a-f]{64}(?![0-9a-f])/i],
   // The link that hands this account to a new device (transfer.ts): app.tegami.chat/link#k=...
-  ['transferLink', /\/link#[^\s]*k=/i],
+  // The run after it stops at the next /link#, which is then the place to match from (one pass).
+  ['transferLink', /\/link#(?:(?!\/link#)[^\s])*k=/i],
   // API keys of the services an AI is usually run with, and of GitHub, Slack and AWS.
   ['apiKey', /\b(sk-ant-[A-Za-z0-9_-]{20,}|sk-or-v1-[A-Za-z0-9]{20,}|sk-(proj-)?[A-Za-z0-9_-]{32,}|AIza[0-9A-Za-z_-]{35}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|xox[abpr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})/],
 ];
@@ -90,7 +91,9 @@ export function cleanForAi(text) {
  */
 
 // A bank and a branch, or an account type with a 7-digit number, or Japan Post's 記号 and 番号.
-const BANK = /(銀行|信金|信用金庫|信用組合|労金|ろうきん|農協|ゆうちょ|バンク)[^\n]{0,20}(支店|出張所|店番|営業部)|(普通|当座|口座番号?|口座)\s*[:：]?\s*(no\.?)?\s*\d{7}(?!\d)|記号\s*[:：]?\s*\d{5}[^\d]{0,6}番号\s*[:：]?\s*\d{8}(?!\d)|口座[^\n]{0,8}(こちら|番号|教えて|情報|確認|宛|名義|に(入|振|送)|へ|に入れ|下記)/;
+// In every pattern, spaces after an optional mark belong to the mark: two \s* in a row would try
+// every way of splitting a long run of spaces.
+const BANK = /(銀行|信金|信用金庫|信用組合|労金|ろうきん|農協|ゆうちょ|バンク)[^\n]{0,20}(支店|出張所|店番|営業部)|(普通|当座|口座番号?|口座)\s*(?:[:：]\s*)?(?:no\.?\s*)?\d{7}(?!\d)|記号\s*(?:[:：]\s*)?\d{5}[^\d]{0,6}番号\s*(?:[:：]\s*)?\d{8}(?!\d)|口座[^\n]{0,8}(こちら|番号|教えて|情報|確認|宛|名義|に(入|振|送)|へ|に入れ|下記)/;
 // Payment and remittance apps, in Japan and abroad.
 const PAY_APP = /paypay|line\s*pay|楽天\s*ペイ|rakuten\s*pay|メルペイ|merpay|au\s*pay|d\s*払い|kyash|\bwise\b|paypal|venmo|revolut|cash\s*app|zelle|apple\s*pay|google\s*pay/;
 // What someone does with an app that moves money.
@@ -110,7 +113,9 @@ const ASK = /ください|下さい|ほしい|欲しい|お願い|頼む|頼み|
 // Hurry.
 const URGENT = /至急|大至急|今すぐ|すぐに|今日中|本日中|急ぎ|急いで|期限|緊急|ピンチ|助けて|法的措置/;
 // An amount: a currency sign, digits with a currency or 万 and 千, or the same in kanji numerals.
-const AMOUNT = /[¥$€£]\s*\d|\d[\d,.]*\s*(円|万円?|千円|ドル|ユーロ|元|yen|usd|jpy|btc|sats?)(?![歩人回件個本枚台点位号名])|[〇一二三四五六七八九十百千万億]*[十百千万億][〇一二三四五六七八九十百千]*(円|万(?![歩人回件個本枚台点位号名]))/;
+// Only the end of a number is matched (its last digit, or its last 十百千万億 and the digits after
+// it): that answers the same, and a long number is not read again from each of its digits.
+const AMOUNT = /[¥$€£]\s*\d|\d[,.]*\s*(円|万円?|千円|ドル|ユーロ|元|yen|usd|jpy|btc|sats?)(?![歩人回件個本枚台点位号名])|[十百千万億][〇一二三四五六七八九]*(円|万(?![歩人回件個本枚台点位号名]))/;
 
 /** Whether a card-code-shaped run has both letters and digits (a word in capitals is not a code). */
 function hasGiftCode(t) {
@@ -142,7 +147,9 @@ export function findMoney(text) {
 // ---------- リンク ----------
 
 /** A web address in a text: http(s)://, www., or a bare domain with a common ending. Same as LINK in client/src/lib/ai-permissions.ts. */
-const LINK = /https?:\/\/|www\.|\b[a-z0-9-]+\.(com|net|org|jp|io|co|app|chat|me|ly|gl|xyz|info|biz|link|site|top|dev|page|shop)\b/;
+// The domain's name is looked for behind its dot, so a long run without a dot is not read again
+// from every place in it.
+const LINK = /https?:\/\/|www\.|\.(?<=\b[a-z0-9-]+\.)(com|net|org|jp|io|co|app|chat|me|ly|gl|xyz|info|biz|link|site|top|dev|page|shop)\b/;
 
 /** Whether a text carries a web address (read in plain, lower-case form like the app does). */
 export function findLink(text) {
@@ -172,7 +179,7 @@ const PHONE_MOBILE = /(?<![\d-]|\d\.)0[5789]0(?: ?[-.] ?| )?\d{4}(?: ?[-.] ?| )?
 const PHONE_TOLL = /(?<![\d-]|\d\.)(?:(?:0120|0570)(?:[-. ]?\d){6}|0800(?:[-. ]?\d){7})(?![\d-]|\.\d)/g;
 const PHONE_FIXED = /(?<![\d-]|\d\.)(?:\(0[1-9]\d{0,3}\) ?\d{1,4}[-. ]?\d{4}|0[1-9]\d{0,3}(?:[-. ]| ?\()\d{1,4}(?:[-. ]|\) ?)\d{4})(?![\d-]|\.\d)/g;
 const PHONE_ABROAD = /(?<![\d+a-z])\+[1-9](?:[-. ()]{0,2}\d){9,14}(?![\d-])/;
-const PHONE_SAID = /(?:電話(?:番号)?|携帯(?:電話)?(?:番号)?|(?<![a-z])tel(?![a-z])\.?)\s*(?:は|:)?\s*0\d{9,10}(?![\d-])/;
+const PHONE_SAID = /(?:電話(?:番号)?|携帯(?:電話)?(?:番号)?|(?<![a-z])tel(?![a-z])\.?)\s*(?:(?:は|:)\s*)?0\d{9,10}(?![\d-])/;
 // Bare digits after one of these are a number of something else.
 const OTHER_NUMBER = /(?:注文|伝票|追跡|会員|受付|予約|問い?合わ?せ|管理|顧客|お客様)\s*(?:番号|no\.?|id)\s*(?:は|:|#)?\s*$/;
 
@@ -182,7 +189,7 @@ const EMAIL_SPELLED = /(?<![a-z0-9._%+-])[a-z0-9._%+-]+ ?[[(] ?at ?[\])] ?[a-z0-
 
 // Addresses: a postal code said to be one, or a town followed by a block number. Without the
 // prefecture, only the longer forms of a block number count.
-const POSTAL = /(?:〒|郵便番号)\s*(?:は|:)?\s*\d{3}-\d{4}(?![\d-])/;
+const POSTAL = /(?:〒|郵便番号)\s*(?:(?:は|:)\s*)?\d{3}-\d{4}(?![\d-])/;
 const PREFECTURE = '(?:北海道|東京都|京都府|大阪府|(?:青森|岩手|宮城|秋田|山形|福島|茨城|栃木|群馬|埼玉|千葉|神奈川|新潟|富山|石川|福井|山梨|長野|岐阜|静岡|愛知|三重|滋賀|兵庫|奈良|和歌山|鳥取|島根|岡山|広島|山口|徳島|香川|愛媛|高知|福岡|佐賀|長崎|熊本|大分|宮崎|鹿児島|沖縄)県)';
 // One letter of a town's name (no particle that would start the rest of a sentence).
 const TOWN = '(?:[^\\s\\d、。,.!?「」()はをでにへ]|\\d{1,2}条)';

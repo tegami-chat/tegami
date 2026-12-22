@@ -466,7 +466,9 @@ export type AiRequest = {
 };
 
 /** A web address in a text: http(s)://, www., or a bare domain with a common ending. */
-const LINK = /https?:\/\/|www\.|\b[a-z0-9-]+\.(com|net|org|jp|io|co|app|chat|me|ly|gl|xyz|info|biz|link|site|top|dev|page|shop)\b/;
+// The domain's name is looked for behind its dot, so a long run without a dot is not read again
+// from every place in it.
+const LINK = /https?:\/\/|www\.|\.(?<=\b[a-z0-9-]+\.)(com|net|org|jp|io|co|app|chat|me|ly|gl|xyz|info|biz|link|site|top|dev|page|shop)\b/;
 
 /**
  * Photos, videos, files, voice, links, what looks like money, contact details and requests to
