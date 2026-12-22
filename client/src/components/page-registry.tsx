@@ -10,8 +10,10 @@ import AiCustom from '@/app/ai/custom';
 import AiLog from '@/app/ai/log';
 import DesktopNeeded from '@/app/ai/desktop-needed';
 import { MyAiScreen } from '@/app/ai/mine/[id]';
+import { AiPeopleScreen } from '@/app/ai/people';
 import PhoneAi from '@/app/ai/phone';
 import CallNetwork from '@/app/call-network';
+import { AI_PEOPLE_WORDS } from '@/lib/ai-people';
 import BlockedSettings from '@/app/settings/blocked';
 import AccountSettings from '@/app/settings/account';
 import DevicesSettings from '@/app/settings/devices';
@@ -41,6 +43,7 @@ export const PAGES: Record<string, Page> = {
   '/ai/custom': { title: '個別の設定', component: AiCustom },
   '/ai/log': { title: 'AIがしたことの記録', component: AiLog },
   '/ai/mine/[id]': { title: '', component: MyAiScreen },
+  '/ai/people': { title: AI_PEOPLE_WORDS.title, component: AiPeopleScreen },
   '/ai/phone': { title: 'APIキーで追加', component: PhoneAi },
   '/ai/desktop-needed': { title: 'デスクトップ版で追加', component: DesktopNeeded },
   '/ai/chat': { title: 'AI', component: ChatAiScreen },
