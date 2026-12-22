@@ -58,6 +58,8 @@ export function takeLinkKey() {
 
 // blocked: the people this account blocked (added 2026-11-13; older bundles have none).
 // ai: what AI friends may do (added 2026-11-15; older bundles have none, so every AI stays off).
+// chatDefaults: the one-time move of the chats' AI settings is made (added 2026-12-22; ai-chat-defaults.ts).
+// Older bundles do not say, so the device that opens one makes the move itself.
 // The log of the AI gate's decisions is not carried: it records what happened on one device.
 // stamps: my stamps (added 2026-11-15; older bundles have none). Only what opens each image
 // travels (its address on the file server, key, nonce and hash, about 360 bytes): an image
@@ -72,6 +74,7 @@ export type Bundle = {
   groups: Group[];
   blocked?: string[];
   ai?: AiPermissions;
+  chatDefaults?: true;
   stamps?: Stamp[];
   // sync: when each friend, group, block and AI switch last changed (lib/own-sync.ts, added
   // 2026-11-16), so the new device merges later changes from my other devices correctly.
@@ -190,6 +193,7 @@ export function cleanBundle(raw: unknown): Bundle | null {
     groups: Array.isArray(bundle.groups) ? bundle.groups : [],
     blocked: Array.isArray(bundle.blocked) ? bundle.blocked.filter((p) => typeof p === 'string' && /^[0-9a-f]{64}$/.test(p)) : [],
     ai: cleanAiPermissions(bundle.ai),
+    ...(bundle.chatDefaults === true ? { chatDefaults: true as const } : {}),
     stamps: cleanStamps(bundle.stamps),
     ...(bundle.sync && typeof bundle.sync === 'object' ? { sync: shareable(cleanEntries(bundle.sync)) } : {}),
     ...(Array.isArray(bundle.history) ? { history: cleanHistoryRefs(bundle.history) } : {}),

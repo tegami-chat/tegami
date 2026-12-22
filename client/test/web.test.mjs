@@ -4938,6 +4938,13 @@ async function main() {
       await waitOpen(a2.page);
       await a2.page.waitForFunction((h) => JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').some((c) => c.pubkey === h && c.mine), ai.hex, { timeout: 15000 });
 
+      // The new device does not make the one-time move of the chats' AI settings again (lib/ai-chat-defaults.ts):
+      // it would tag its messages differently from A's, and turn the AI off in the chats of both.
+      await a2.page.waitForFunction(() => localStorage.getItem('tegami.ai.chatDefaults') === 'true', null, { timeout: 10000 });
+      await a2.page.waitForTimeout(500);
+      const chatOf = (u) => u.page.evaluate((h) => [JSON.parse(__tegamiStore.getItem('tegami.noaiChats') || '{}')[h], JSON.parse(__tegamiStore.getItem('tegami.ai.permissions') || '{}').friends?.[h]].map((v) => v ?? null), b.hex);
+      assert(JSON.stringify(await chatOf(a2)) === '[null,null]', `the new device wrote AI settings into the chat: ${JSON.stringify(await chatOf(a2))}`);
+
       // A turns a switch on: A2 says so in one line on the list, until the AI screen is opened.
       await a.page.goto(ORIGIN + '/ai/level?layer=all');
       await a.page.getByRole('radio', { name: 'トークを読むだけ', exact: true }).click();

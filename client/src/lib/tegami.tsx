@@ -94,7 +94,7 @@ import { backoff, loadOutbox, publishOne, saveOutbox, type Outgoing } from './ou
 import { k, keyFor, load, remove, save, storageAccount } from './storage';
 import { openAtRest } from './at-rest';
 import { replaceAiPermissions, useAiPermissions } from './ai-permissions';
-import { freezeBeforeAccountChange, migrateChatDefaults } from './ai-chat-defaults';
+import { adoptChatDefaults, chatDefaultsDone, freezeBeforeAccountChange, migrateChatDefaults } from './ai-chat-defaults';
 import { chatReadTable, onChatReadChanged, replaceChatReadTable } from './ai-optout';
 import { downloadHistory, uploadHistory } from './history';
 import {
@@ -1541,6 +1541,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     blockedRef.current = moved.blocked ?? [];
     setBlocked(moved.blocked ?? []);
     replaceAiPermissions(moved.ai);
+    adoptChatDefaults(moved.chatDefaults === true);
     // When each item last changed, so later changes on my other devices merge in correctly.
     // Without it (an older version), what came along counts as the oldest state.
     ledgerRef.current = moved.sync ? cleanEntries(moved.sync) : null;
@@ -1666,6 +1667,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       groups,
       blocked,
       ai: aiPermissions,
+      ...(chatDefaultsDone() ? { chatDefaults: true as const } : {}),
       stamps: fresh,
       sync: ledgerForBundle(ledgerRef.current),
       ...(history.length ? { history } : {}),
@@ -3419,6 +3421,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       groups,
       blocked,
       ai: aiPermissions,
+      ...(chatDefaultsDone() ? { chatDefaults: true as const } : {}),
       stamps,
       sync: ledgerForBundle(ledgerRef.current),
     }),
@@ -3715,6 +3718,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       groups,
       blocked,
       ai: aiPermissions,
+      ...(chatDefaultsDone() ? { chatDefaults: true as const } : {}),
       stamps: fresh,
       ...(ledgerRef.current ? { sync } : {}),
       ...(history.length ? { history } : {}),

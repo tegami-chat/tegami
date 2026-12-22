@@ -67,6 +67,17 @@ test('it runs once: later chats and later changes are left alone', () => {
   assert.equal(O.chatReadChoice(W), 'follow');
 });
 
+test('an account brought from a device that made the move is left alone; one from an older version is moved here', () => {
+  M.adoptChatDefaults(true);
+  assert.equal(M.chatDefaultsDone(), true);
+  assert.equal(M.migrateChatDefaults([W], true), false);
+  assert.equal(O.chatReadChoice(W), 'follow');
+  const V = 'e'.repeat(64);
+  M.adoptChatDefaults(false);
+  assert.equal(M.migrateChatDefaults([V], true), true);
+  assert.equal(O.chatReadChoice(V), 'deny');
+});
+
 test('changing the account answer first writes it into the chats that follow it, so nothing refused opens up', () => {
   assert.equal(M.freezeBeforeAccountChange([X, W], true), true);
   assert.equal(O.chatReadChoice(W), 'deny');
