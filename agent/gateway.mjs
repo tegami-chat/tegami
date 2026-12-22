@@ -272,6 +272,11 @@ export function createGateway(agent) {
     agent.pairListeners.add(() => setTimeout(share, 5_000));
     // Messages saved earlier (by `send` or the MCP server) but never answered.
     for (const m of agent.messages) consider(m);
+    /** Throws when this AI may not answer this person now (stopped, the owner's card ran out, off the owner's list). */
+    function assertMayReply(peer) {
+      if (agent.stopped) throw new Error('stopped by the owner');
+      if (!agent.mayReply(peer)) throw new Error("the owner's card for this AI ran out, or this person is not on the owner's list");
+    }
     async function drain() {
       if (busy) return;
       busy = true;
@@ -283,14 +288,14 @@ export function createGateway(agent) {
         const who = shortId(peer);
         const prompt = batch.map((m) => `${name}: ${m.text}`).join('\n');
         try {
-          if (agent.stopped) throw new Error('stopped by the owner');
-          // The owner's card ran out, or the owner's list did: nothing goes out with this AI's own key.
-          if (!agent.mayReply(peer)) throw new Error("the owner's card for this AI ran out, or this person is not on the owner's list");
+          assertMayReply(peer);
           // The relay's AI limit holds this AI back: do not ask the AI for a reply that cannot go.
           if (agent.aiPaused()) throw new Error("held back by the relay's AI limit");
           // The daily limit is reached: do not even ask the AI (an API key costs money).
           if (!agent.canSendToday(peer)) throw Object.assign(new Error('daily limit'), { code: 'DAILY_LIMIT' });
           const text = await reply(prompt, { peer });
+          // Writing takes seconds to minutes: the owner may have taken this person off the list, or pressed stop.
+          assertMayReply(peer);
           // AIの検査, stage 2: a reply to anyone but the owner is checked first; it waits otherwise.
           if (text.trim() && peer !== agent.owner?.pubkey) {
             // Fixed rules first (no model): money, a file, a link and a first reply to someone never
@@ -302,13 +307,14 @@ export function createGateway(agent) {
               continue;
             }
             const c = await check({ text: text.trim(), context: prompt, to: 'trusted' });
+            // The check takes time too: look once more, right before anything goes out (a hold as well).
+            assertMayReply(peer);
             if (c.verdict !== 'SAFE') {
               await holdForOwner(peer, name, 'CHECK', c.reason, text.trim(), batch);
               markReplied(batch);
               continue;
             }
           }
-          // Stopped while the AI was writing: the reply is dropped (send checks again too).
           if (text.trim()) await agent.send(peer, text.trim());
           log(`replied to ${who}`);
         } catch (e) {
