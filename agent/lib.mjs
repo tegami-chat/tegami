@@ -9,7 +9,7 @@ import { aboutLinkParts, aboutTagItem, withModel } from './about.mjs';
 import { createCipheriv, createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, existsSync, chmodSync } from 'node:fs';
 import { accountFor, forget, protect, refusePlain, storeKind, unprotect, warnPlain } from './secrets.mjs';
-import { Vault, recordsKey } from './vault.mjs';
+import { Vault, recordsKey, replaceFile } from './vault.mjs';
 import { cleanForAi, findFile, findHold, findLink, findMoney, findSecret } from './screen.mjs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -285,7 +285,7 @@ function read(dir, file, fallback) {
 }
 
 function write(dir, file, value) {
-  writeFileSync(join(dir, file), JSON.stringify(value, null, 2));
+  replaceFile(join(dir, file), JSON.stringify(value, null, 2));
 }
 
 /** Each top-level part of the state as JSON, to see later which parts this program changed. */

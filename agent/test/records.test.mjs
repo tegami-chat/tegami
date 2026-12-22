@@ -3,7 +3,8 @@
 // the parts that need one say SKIP where there is none.
 //   node test/records.test.mjs
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as nip17 from 'nostr-tools/nip17';
@@ -48,6 +49,28 @@ const quiet = (fn) => {
 };
 
 try {
+  // ---------- a program stopped while it writes ----------
+  // Before replaceFile, about one stop in three left half a state.json, which reads as an empty one.
+  const loop = `const { Vault } = await import(${JSON.stringify(new URL('../vault.mjs', import.meta.url).href)});
+    const v = new Vault(process.argv[1], () => null);
+    const value = { replied: Array.from({ length: 1000 }, (_, i) => String(i).padStart(64, '0')) };
+    v.write('state.json', value);
+    console.log('writing');
+    for (;;) v.write('state.json', value);`;
+  const stopWhileWriting = async (wait) => {
+    const dir = newHome();
+    const child = spawn(process.execPath, ['--input-type=module', '-e', loop, dir], { stdio: ['ignore', 'pipe', 'inherit'] });
+    await new Promise((r) => child.stdout.once('data', r));
+    await new Promise((r) => setTimeout(r, wait));
+    child.kill('SIGKILL');
+    await new Promise((r) => child.on('exit', r));
+    const whole = new Vault(dir, () => null).read('state.json', {}).replied?.length === 1000;
+    return whole && readdirSync(dir).join() === 'state.json';
+  };
+  const stops = [];
+  for (let i = 0; i < 24; i += 4) stops.push(...(await Promise.all([0, 1, 2, 3].map((k) => stopWhileWriting(20 + (i + k) * 9)))));
+  check(`a program stopped while it writes leaves the whole record and no half file (${stops.filter(Boolean).length} of ${stops.length})`, stops.every(Boolean));
+
   // ---------- seal and unseal ----------
   const key = Buffer.alloc(32, 7);
   const s = seal(key, 'messages.json', [{ text: 'こんにちは' }]);
