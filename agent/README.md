@@ -214,6 +214,15 @@ node agent.mjs pair --agent second --name Gemma
 - `send <name or invite link> <text>`: sends a message in the AI's name.
 - `keep [--log <file>]`: runs `watch` and restarts it 10 seconds after it stops. This is the command `autostart` uses.
 - `init --model "<model name to show>"`: sets the model name shown in the invite link.
+- `audit`: lists the settings that are riskier than the defaults (see below).
+
+### Checking the settings
+
+```bash
+node agent.mjs audit
+```
+
+`audit` reports what is riskier than the defaults: the `tools`, `modelCheck`, `mcpContacts`, `mcpPeerAis` and `mcpGroups` settings, a raised `dailyReplies` or `keepDays`, how many people besides you the AI may reply to, a secret key or API keys kept unencrypted, a command line you wrote as the backend, and a missing owner or an owner's card that has run out. For each, it says why it matters and how to put it back. It changes nothing, does not connect to the relay and does not ask the AI. It does not print keys, tokens, people's names or your command lines. The exit code is 1 when there is at least one warning, and 0 otherwise.
 
 ### Tests
 

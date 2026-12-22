@@ -50,6 +50,9 @@
 //       Shows or changes this AI friend's settings (settings.json): tools, remember, keepDays,
 //       dailyReplies, mcpContacts, mcpPeerAis, mcpGroups,
 //       modelCheck (AIの検査: the backend checks what goes out unseen by the owner; on by default).
+//   tegami-agent audit
+//       Lists the settings that are riskier than the defaults, and how to put each back. Changes
+//       nothing, connects to nothing, asks no AI. Exit code 1 when there is a warning.
 //   tegami-agent stop | resume
 //       Stops the AI (no replies, nothing sent) until resume. The owner's app can do the same.
 //
@@ -66,6 +69,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { autostartCommands, autostartFile, carriedEnv, keepArgs, launchdPlist, systemdUnit } from './autostart.mjs';
 import { aboutOf } from './about.mjs';
+import { runAudit } from './audit.mjs';
 import { BACKENDS, backendLabel, loadBackend, loadKeys, ownEnv, saveBackend, saveKey } from './backends.mjs';
 import { Agent, PAIR_TTL, loadSettings, needsInit, parseInvite, saveSettings, shortId } from './lib.mjs';
 import { qrHtml, qrTerminal } from './qr.mjs';
@@ -92,7 +96,8 @@ const on = (name) => {
 const agentName = flag('agent') ?? 'claude';
 // Where the computer has no secret store: keep the AI's key and API keys unencrypted, on purpose.
 if (on('insecure-store')) process.env.TEGAMI_INSECURE_STORE = '1';
-const agent = new Agent(agentName);
+// `audit` changes nothing, so no Agent is made for it (making one moves old files to their new form).
+const agent = argv.find((a) => !a.startsWith('--')) === 'audit' ? null : new Agent(agentName);
 // Flags that open something for this run only (settings.json keeps what is chosen for good).
 const runFlags = {
   tools: on('allow-tools') ? true : undefined,
@@ -102,8 +107,8 @@ const runFlags = {
   mcpPeerAis: on('include-ai') ? true : undefined,
   mcpGroups: on('include-groups') ? true : undefined,
 };
-for (const [k, v] of Object.entries(runFlags)) if (v !== undefined) agent.settings[k] = v;
-const gw = createGateway(agent);
+for (const [k, v] of Object.entries(runFlags)) if (agent && v !== undefined) agent.settings[k] = v;
+const gw = agent ? createGateway(agent) : {};
 const { log, runningPid, takeLock, tellAlive, responder, checker, onPair } = gw;
 const keepLockFile = gw.keepLockFile;
 const cmd = argv.shift();
@@ -281,6 +286,9 @@ const commands = {
       return;
     }
     for (const [k, v] of Object.entries(loadSettings(agent.dir))) console.log(`${k}: ${v}`);
+  },
+  audit() {
+    process.exitCode = runAudit(agentName);
   },
   async stop() {
     // The same as the app's stop: no replies, nothing sent, until resume.
@@ -544,7 +552,7 @@ function autostartUnix(platform, action, logPath) {
 
 const fn = commands[cmd];
 if (!fn) {
-  console.log('Commands: pair, init, invite, add, contacts, send, backend, key, try, setting, stop, resume, watch, keep, autostart, mcp');
+  console.log('Commands: pair, init, invite, add, contacts, send, backend, key, try, setting, audit, stop, resume, watch, keep, autostart, mcp');
   process.exit(cmd ? 1 : 0);
 }
 // .then(fn): a command that throws at once (init where there is no store) is caught here too,
