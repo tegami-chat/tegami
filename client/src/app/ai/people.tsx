@@ -53,7 +53,7 @@ const Row = cardRow(function Row({ name, file, other, empty, side, onPress }: Ro
   );
 });
 
-/** Whom one of my AIs answers at once, whom it drafts for, and whom it leaves alone: a friend's row opens what AI may do in that chat. */
+/** The friends one of my AIs drafts replies for, and the people it does not answer: a friend's row opens what AI may do in that chat. */
 export default function AiPeopleRoute() {
   const { id } = useLocalSearchParams<{ id: string }>();
   return <AiPeopleScreen id={id} />;
@@ -62,12 +62,11 @@ export default function AiPeopleRoute() {
 export function AiPeopleScreen({ id }: { id?: string }) {
   const go = useGo();
   const p = useAiPermissions();
-  const { contacts, blocked, aiStopped, myName, myAvatar } = useTegami();
+  const { contacts, blocked, aiStopped } = useTegami();
   const ai = contacts.find((x) => x.pubkey === id);
   if (!id || !ai) return null;
 
-  const { me, may, not } = splitAiPeople(p, id, contacts, blocked, aiStopped);
-  const self = <Row key="me" name={W.me} file={myAvatar} />;
+  const { may, not } = splitAiPeople(p, id, contacts, blocked, aiStopped);
   const row = (x: Contact) => {
     const out = blocked.includes(x.pubkey);
     return (
@@ -84,15 +83,11 @@ export function AiPeopleScreen({ id }: { id?: string }) {
   return (
     <SettingsPage>
       <PageTitle title={W.title} />
-      <SettingsSection title={W.nowHeading(displayName(ai))} headingRole>
-        {me ? self : <Row name={W.none} empty />}
-      </SettingsSection>
       <SettingsSection title={W.mayHeading(displayName(ai))} headingRole>
         {may.map(row)}
         {may.length === 0 && <Row name={W.none} empty />}
       </SettingsSection>
       <SettingsSection title={W.notHeading(displayName(ai))} headingRole>
-        {!me && self}
         {not.map(row)}
         <Row name={W.others} other />
       </SettingsSection>

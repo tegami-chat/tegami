@@ -139,9 +139,8 @@ export function holdTitle(h: Pick<AiHold, 'reason' | 'why'>): string {
   return h.why === 'DRAFT' ? HOLD_TITLE_DRAFT : HOLD_TITLES[h.reason];
 }
 
-/** known: the one it is for is in my friends (otherwise `to` is the short form of the key, with no さん). */
-export function holdExplain(aiName: string, to: string, known: boolean, why?: AiHold['why']) {
-  const whom = `${to}${known ? 'さん' : ''}`;
-  if (why === 'DRAFT') return `${aiName}が${whom}に送る文を書きました。「送る」を押すと、あなたの名前で届きます。`;
-  return `あなたの名前で、${aiName}が${whom}にメッセージを送ろうとしています。`;
+/** No さん after the name: a friend may be called お母さん. */
+export function holdExplain(aiName: string, to: string, why?: AiHold['why']) {
+  if (why === 'DRAFT') return `${aiName}が${to}に送る文を書きました。「送る」を押すと、あなたの名前で届きます。`;
+  return `あなたの名前で、${aiName}が${to}にメッセージを送ろうとしています。`;
 }

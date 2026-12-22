@@ -9,7 +9,7 @@
 // --after also takes the list screen and the AI's screen while every AI is stopped.
 // Also takes, at the phone width, the window in which I send or drop a reply my AI wrote for テストB.
 // --long takes, at the phone width only, 20-letter names, two AIs of mine and a blocked friend.
-// Everything on screen is made up: テストA (me), テストB, テストC, テストD and the AI うちのAI.
+// Everything on screen is made up: テストA (me), テストB, テストC, テストD and the AI ハル.
 
 import { spawn } from 'node:child_process';
 import { createReadStream, existsSync, mkdirSync, statSync } from 'node:fs';
@@ -156,7 +156,7 @@ try {
     await u.context.close();
   }
   const aiSecret = generateSecretKey();
-  const ai = await befriendMyAi(a, LONG ? 'とても長い名前をつけた自分の友だちAI一' : 'うちのAI', aiSecret);
+  const ai = await befriendMyAi(a, LONG ? 'とても長い名前をつけた自分の友だちAI一' : 'ハル', aiSecret);
   if (LONG) await befriendMyAi(a, 'とても長い名前をつけた自分の友だちAI二');
   const on = { contacts: true, read: true, draft: true, send: false };
   const off = { contacts: false, read: false, draft: false, send: false };

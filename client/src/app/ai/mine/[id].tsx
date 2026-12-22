@@ -2,7 +2,7 @@ import { useLocalSearchParams } from 'expo-router';
 
 import { ActionRow, LinkRow, SettingsPage, SettingsSection, ValueRow } from '@/components/settings-ui';
 import { choiceOf, aiMarkWanted, useAiMark } from '@/lib/ai-mark';
-import { AI_PEOPLE_WORDS, aiDraftSummary, aiPeopleSummary, splitAiPeople } from '@/lib/ai-people';
+import { AI_PEOPLE_WORDS, aiDraftSummary, aiPeopleCount, splitAiPeople } from '@/lib/ai-people';
 import { AI_LEVEL_SHORT, effectiveLevel, setAiLevel, setLevel, useAiPermissions } from '@/lib/ai-permissions';
 import { liveOwner } from '@/lib/ai-owner';
 import { useAiAlive } from '@/lib/ai-alive';
@@ -52,11 +52,13 @@ export function MyAiScreen({ id }: { id?: string }) {
         <ValueRow label="動かしている人" value={owner} />
       </SettingsSection>
 
+      <SettingsSection>
+        <ValueRow label={AI_PEOPLE_WORDS.meRow} value={people.me ? AI_PEOPLE_WORDS.meOn : AI_PEOPLE_WORDS.meOff} />
+      </SettingsSection>
+
       <SettingsSection title={AI_PEOPLE_WORDS.title}>
-        <LinkRow label={AI_PEOPLE_WORDS.nowRow} value={aiPeopleSummary(people.me, [])} testID="ai-now-row" onPress={openPeople} />
         <LinkRow label={AI_PEOPLE_WORDS.mayRow} value={aiDraftSummary(people.may.map(displayName))} testID="ai-may-row" onPress={openPeople} />
-        {/* The owner is named on this side only while every AI is stopped. Strangers are never answered. */}
-        <LinkRow label={AI_PEOPLE_WORDS.notRow} value={aiPeopleSummary(!people.me, people.not.map(displayName), AI_PEOPLE_WORDS.others)} testID="ai-not-row" onPress={openPeople} />
+        <LinkRow label={AI_PEOPLE_WORDS.notRow} value={aiPeopleCount(people.not)} testID="ai-not-row" onPress={openPeople} />
       </SettingsSection>
 
       <SettingsSection title="この友だちAIの設定">

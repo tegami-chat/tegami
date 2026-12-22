@@ -26,12 +26,12 @@ const A = await import('../src/lib/at-rest.ts');
 await A.openAtRest('main', new Uint8Array(32).fill(1));
 const { peopleAiMayAnswer, peopleAiMayRead } = await import('../src/lib/ai-actions.ts');
 const { forwardKeepsFromAi } = await import('../src/lib/forward.ts');
-const { AI_PEOPLE_WORDS, splitAiPeople, aiDraftSummary, aiPeopleSummary, aisThatMayAnswer } = await import('../src/lib/ai-people.ts');
+const { AI_PEOPLE_WORDS, splitAiPeople, aiDraftSummary, aiPeopleCount, aisThatMayAnswer } = await import('../src/lib/ai-people.ts');
 
 const key = (c) => c.repeat(64);
 const AI = key('a');
 const contacts = [
-  { pubkey: AI, name: 'うちのAI', model: 'Anthropic Claude', mine: true },
+  { pubkey: AI, name: 'ハル', model: 'Anthropic Claude', mine: true },
   { pubkey: key('b'), name: 'テストB' },
   { pubkey: key('c'), name: 'テストC' },
   { pubkey: key('d'), name: 'テストD' },
@@ -97,20 +97,14 @@ assert.equal(kept(B, perms(on, { [B]: readOnly })), false);
 assert.equal(kept(B, perms(on, { [B]: off })), true);
 ok('forwarding still counts a person the AI may only read');
 
-assert.equal(aiPeopleSummary(true, []), '自分');
-assert.equal(aiPeopleSummary(true, ['テストB']), '自分、テストB');
-assert.equal(aiPeopleSummary(true, ['テストB', 'テストC', 'テストD']), '自分と友だち3人');
-assert.equal(aiPeopleSummary(false, []), 'なし');
-// The "does not answer" row with nobody of mine on it still has strangers.
-assert.equal(aiPeopleSummary(false, [], AI_PEOPLE_WORDS.others), '友だちではない人');
-assert.equal(aiPeopleSummary(false, ['テストC'], AI_PEOPLE_WORDS.others), '友だち1人');
-assert.equal(AI_PEOPLE_WORDS.nowHeading('うちのAI'), 'うちのAIがすぐ返事をする相手');
-assert.equal(AI_PEOPLE_WORDS.mayHeading('うちのAI'), 'うちのAIが返事の下書きを作る相手');
-assert.equal(AI_PEOPLE_WORDS.notHeading('うちのAI'), 'うちのAIが返事をしない相手');
+assert.equal(AI_PEOPLE_WORDS.mayHeading('ハル'), 'ハルが下書きを作る友だち');
+assert.equal(AI_PEOPLE_WORDS.notHeading('ハル'), 'ハルが返事をしない相手');
 assert.equal(aiDraftSummary([]), 'なし');
 assert.equal(aiDraftSummary(['テストB']), 'テストB');
-assert.equal(aiDraftSummary(['テストB', 'テストC']), '友だち2人');
-assert.equal(aiPeopleSummary(false, ['テストC', 'テストD']), '友だち2人');
+assert.equal(aiDraftSummary(['テストB', 'テストC']), '2人');
+assert.equal(aiPeopleCount([]), 'なし');
+assert.equal(aiPeopleCount(['テストC']), '1人');
+assert.equal(aiPeopleCount(['テストC', 'テストD']), '2人');
 ok('a row says one side in a few words');
 
 assert.deepEqual(aisThatMayAnswer({ all: on, ais: {}, friends: {}, peerAis: {} }, key('b'), contacts, [AI], false), []);

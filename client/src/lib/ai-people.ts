@@ -9,16 +9,17 @@ import type { Contact } from './tegami';
 
 /** The words of these screens, in one place. */
 export const AI_PEOPLE_WORDS = {
-  title: '返事の相手',
-  nowRow: 'AIがすぐ返事をする相手',
-  mayRow: 'AIが返事の下書きを作る相手',
-  notRow: 'AIが返事をしない相手',
+  // My own replies are a row apart from the friends': nothing there suggests a friend could be moved to it.
+  meRow: 'あなたへの返事',
+  meOn: 'すぐ届く',
+  meOff: '届かない',
+  title: '友だちへの返事',
+  mayRow: '下書きを作る友だち',
+  notRow: '返事をしない友だち',
   // The list's headings name the AI, so it cannot be read as whom the friends may answer.
-  nowHeading: (ai: string) => `${ai}がすぐ返事をする相手`,
-  mayHeading: (ai: string) => `${ai}が返事の下書きを作る相手`,
+  mayHeading: (ai: string) => `${ai}が下書きを作る友だち`,
   notHeading: (ai: string) => `${ai}が返事をしない相手`,
   chatRow: '返事の下書きを作るAI',
-  me: '自分',
   others: '友だちではない人',
   blocked: 'ブロック中',
   none: 'なし',
@@ -35,17 +36,14 @@ export function splitAiPeople(p: AiPermissions, ai: string, contacts: Contact[],
   return { me: !stopped, may: people.filter((c) => list.has(c.pubkey)), not: people.filter((c) => !list.has(c.pubkey)) };
 }
 
-/** The drafting row's value: the one friend's name, 「友だち2人」, or 「なし」. */
-export function aiDraftSummary(names: string[]): string {
-  return names.length === 1 ? names[0] : aiPeopleSummary(false, names);
+/** How many friends are on a side, as a row's value: 「2人」 or 「なし」. */
+export function aiPeopleCount(friends: unknown[]): string {
+  return friends.length ? `${friends.length}人` : AI_PEOPLE_WORDS.none;
 }
 
-/** A side as a row's value: 「自分、テストB」, 「自分と友だち3人」, 「友だち2人」, or `empty` when nobody is on it. */
-export function aiPeopleSummary(me: boolean, names: string[], empty: string = AI_PEOPLE_WORDS.none): string {
-  const w = AI_PEOPLE_WORDS;
-  if (!me) return names.length ? `友だち${names.length}人` : empty;
-  if (names.length < 2) return [w.me, ...names].join('、');
-  return `${w.me}と友だち${names.length}人`;
+/** The drafting row's value: the one friend's name, 「2人」, or 「なし」. */
+export function aiDraftSummary(names: string[]): string {
+  return names.length === 1 ? names[0] : aiPeopleCount(names);
 }
 
 /** My AIs that may answer this friend. */

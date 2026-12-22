@@ -25,13 +25,12 @@ export function AiProposals() {
 
   if (hold) {
     const ai = personName(hold.ai, contacts);
-    const known = contacts.some((x) => x.pubkey === hold.to);
     const to = personName(hold.to, contacts);
     return (
       <View style={s.overlay} role="dialog" aria-modal testID="ai-hold">
         <View style={s.card}>
           <Text style={s.title}>{holdTitle(hold)}</Text>
-          <Text style={s.explain}>{holdExplain(ai, to, known, hold.why)}</Text>
+          <Text style={s.explain}>{holdExplain(ai, to, hold.why)}</Text>
           <View style={s.box}>
             <Text style={s.content} numberOfLines={8}>
               {hold.text}

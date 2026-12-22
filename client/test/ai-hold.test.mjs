@@ -186,8 +186,8 @@ test('why is read only as the string DRAFT, and it changes the heading of that r
   assert.equal(H.holdTitle(draft), 'AIが作った下書き');
   // Saved and loaded again (another start of the app), why is still there.
   assert.equal(H.holdTitle(JSON.parse(JSON.stringify(draft))), 'AIが作った下書き');
-  assert.equal(H.holdExplain('クロード', 'テストB', true, draft.why), 'クロードがテストBさんに送る文を書きました。「送る」を押すと、あなたの名前で届きます。');
-  assert.equal(H.holdExplain('クロード', 'npub1abc…wxyz', false, draft.why), 'クロードがnpub1abc…wxyzに送る文を書きました。「送る」を押すと、あなたの名前で届きます。');
+  assert.equal(H.holdExplain('クロード', 'テストB', draft.why), 'クロードがテストBに送る文を書きました。「送る」を押すと、あなたの名前で届きます。');
+  assert.equal(H.holdExplain('クロード', 'npub1abc…wxyz', draft.why), 'クロードがnpub1abc…wxyzに送る文を書きました。「送る」を押すと、あなたの名前で届きます。');
   const plain = held({});
   assert.ok(!('why' in plain));
   assert.equal(H.holdTitle(plain), '安全の確認で止めた返事');
@@ -208,9 +208,9 @@ test('each reason has a heading, and the explanation names the AI and the person
   assert.deepEqual(Object.keys(H.HOLD_TITLES).sort(), ['CHECK', 'FILE', 'FIRST', 'LINK', 'MONEY']);
   assert.equal(H.HOLD_TITLES.CHECK, '安全の確認で止めた返事');
   assert.equal(H.HOLD_TITLES.FIRST, '初めての相手への返事');
-  assert.equal(H.holdExplain('クロード', 'テストB', true), 'あなたの名前で、クロードがテストBさんにメッセージを送ろうとしています。');
-  assert.ok(!H.holdExplain('クロード', 'npub1abc…wxyz', false).includes('さん'));
-  for (const t of [...Object.values(H.HOLD_TITLES), H.HOLD_TITLE_DRAFT, H.holdExplain('a', 'b', true)]) assert.ok(!t.includes('・'));
+  assert.equal(H.holdExplain('クロード', 'テストB'), 'あなたの名前で、クロードがテストBにメッセージを送ろうとしています。');
+  assert.ok(H.holdExplain('クロード', 'お母さん').includes('お母さんに'));
+  for (const t of [...Object.values(H.HOLD_TITLES), H.HOLD_TITLE_DRAFT, H.holdExplain('a', 'b')]) assert.ok(!t.includes('・'));
 });
 
 console.log(`\n${n} passed`);

@@ -112,7 +112,7 @@ export const LinkRow = cardRow(function LinkRow({ label, value, onPress, testID,
       <View style={{ flex: 1, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 12, rowGap: 4 }}>
         <Text style={[s.label, { flexBasis: 'auto', flexShrink: 1 }]}>{label}</Text>
         {value ? (
-          <Text style={[s.rowValue, { marginLeft: 'auto' }]} numberOfLines={1} testID={testID}>
+          <Text style={[s.rowValue, { marginLeft: 'auto' }]} numberOfLines={2} testID={testID}>
             {value}
           </Text>
         ) : null}

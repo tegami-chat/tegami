@@ -25,10 +25,9 @@ const WEB_PORT = Number(process.env.WEB_PORT || 7583);
 const ORIGIN = `http://localhost:${WEB_PORT}`;
 const NARROW = { width: 390, height: 760 };
 const WIDE = { width: 1440, height: 900 };
-const MAY_ROW = 'AIが返事の下書きを作る相手';
-const NOW = 'うちのAIがすぐ返事をする相手';
-const MAY = 'うちのAIが返事の下書きを作る相手';
-const NOT = 'うちのAIが返事をしない相手';
+const MAY_ROW = '下書きを作る友だち';
+const MAY = 'ハルが下書きを作る友だち';
+const NOT = 'ハルが返事をしない相手';
 const OTHERS = '友だちではない人';
 
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.ttf': 'font/ttf' };
@@ -154,13 +153,13 @@ async function side(page, heading) {
   // A picture without a photo is drawn as the name's first letter, and icons as private-use characters.
   return lines.map((l) => l.trim()).filter((l) => l === '自分' || l === 'なし' || l === OTHERS || /^テスト[BCD]$/.test(l));
 }
-async function expectSides(page, now, may, not) {
-  const read = async () => [await side(page, NOW), await side(page, MAY), await side(page, NOT)];
+async function expectSides(page, may, not) {
+  const read = async () => [await side(page, MAY), await side(page, NOT)];
   for (let i = 0; i < 50; i++) {
-    if (JSON.stringify(await read()) === JSON.stringify([now, may, not])) return;
+    if (JSON.stringify(await read()) === JSON.stringify([may, not])) return;
     await page.waitForTimeout(200);
   }
-  assert.deepEqual(await read(), [now, may, not]);
+  assert.deepEqual(await read(), [may, not]);
 }
 /** Opens a friend's row in the list, picks a step, and comes back with the screen's own back button. */
 async function setFriend(page, name, step) {
@@ -184,7 +183,7 @@ try {
   }
   const secret = generateSecretKey();
   const ai = getPublicKey(secret);
-  await befriendMyAi(a, 'うちのAI', ai);
+  await befriendMyAi(a, 'ハル', ai);
   const { page } = a;
   const on = { contacts: true, read: true, draft: true, send: false };
   const off = { contacts: false, read: false, draft: false, send: false };
@@ -199,24 +198,26 @@ try {
     await reset();
     await page.goto(`${ORIGIN}/ai/mine/${ai}`);
     await page.getByTestId('ai-may-row').filter({ visible: true }).waitFor();
-    assert.equal(await page.getByTestId('ai-now-row').filter({ visible: true }).innerText(), '自分');
+    await waitText(page, 'あなたへの返事');
+    assert.match(await text(page), /あなたへの返事\s+すぐ届く/);
+    assert.equal(await button(page, 'あなたへの返事').count(), 0);
     assert.equal(await page.getByTestId('ai-may-row').filter({ visible: true }).innerText(), 'テストB');
-    assert.equal(await page.getByTestId('ai-not-row').filter({ visible: true }).innerText(), '友だち2人');
+    assert.equal(await page.getByTestId('ai-not-row').filter({ visible: true }).innerText(), '2人');
     await button(page, MAY_ROW).filter({ visible: true }).click();
-    await expectSides(page, ['自分'], ['テストB'], ['テストC', 'テストD', OTHERS]);
+    await expectSides(page, ['テストB'], ['テストC', 'テストD', OTHERS]);
     await waitSent(secret, [f.B]);
     ok(`${size}: the row opens the list, and the list is what the AI was sent`);
 
     await setFriend(page, 'テストC', 'draft');
-    await expectSides(page, ['自分'], ['テストB', 'テストC'], ['テストD', OTHERS]);
+    await expectSides(page, ['テストB', 'テストC'], ['テストD', OTHERS]);
     await waitSent(secret, [f.B, f.C]);
     await setFriend(page, 'テストB', 'none');
-    await expectSides(page, ['自分'], ['テストC'], ['テストB', 'テストD', OTHERS]);
+    await expectSides(page, ['テストC'], ['テストB', 'テストD', OTHERS]);
     await waitSent(secret, [f.C]);
     ok(`${size}: changing a friend's step moves the friend, on screen and in the list sent`);
   }
 
-  // Everyone on the "may" side: what is left on the other is people who are not friends.
+  // Everyone on the "may" side: no friend is left on the other.
   await page.setViewportSize(NARROW);
   await page.evaluate((v) => {
     __tegamiStore.setItem('tegami.ai.permissions', JSON.stringify(v));
@@ -224,8 +225,9 @@ try {
   }, { all: on, ais: {}, friends: {}, peerAis: {} });
   await page.goto(`${ORIGIN}/ai/mine/${ai}`);
   await page.getByTestId('ai-not-row').filter({ visible: true }).waitFor();
-  assert.equal(await page.getByTestId('ai-not-row').filter({ visible: true }).innerText(), OTHERS);
-  ok('with every friend on the may side, the other row names strangers');
+  assert.equal(await page.getByTestId('ai-not-row').filter({ visible: true }).innerText(), 'なし');
+  assert.equal(await page.getByTestId('ai-may-row').filter({ visible: true }).innerText(), '3人');
+  ok('with every friend on the may side, the other row says no one');
 
   // Every AI stopped: nobody is on the "may" side, which says so.
   await page.setViewportSize(NARROW);
@@ -239,12 +241,12 @@ try {
   for (const [size, viewport] of [['narrow', NARROW], ['wide', WIDE]]) {
     await page.setViewportSize(viewport);
     await page.goto(`${ORIGIN}/ai/people?id=${ai}`);
-    await expectSides(page, ['なし'], ['なし'], ['自分', 'テストB', 'テストC', 'テストD', OTHERS]);
+    await expectSides(page, ['なし'], ['テストB', 'テストC', 'テストD', OTHERS]);
     await page.goto(`${ORIGIN}/ai/mine/${ai}`);
     await page.getByTestId('ai-may-row').filter({ visible: true }).waitFor();
-    assert.equal(await page.getByTestId('ai-now-row').filter({ visible: true }).innerText(), 'なし');
+    assert.match(await text(page), /あなたへの返事\s+届かない/);
     assert.equal(await page.getByTestId('ai-may-row').filter({ visible: true }).innerText(), 'なし');
-    assert.equal(await page.getByTestId('ai-not-row').filter({ visible: true }).innerText(), '自分と友だち3人');
+    assert.equal(await page.getByTestId('ai-not-row').filter({ visible: true }).innerText(), '3人');
     ok(`${size}: while every AI is stopped there is no one to answer`);
   }
   await waitSent(secret, []);

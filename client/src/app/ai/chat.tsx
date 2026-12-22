@@ -35,7 +35,7 @@ export function ChatAiScreen({ id }: { id?: string }) {
     if (choiceOf(aiMark.friends[id]) !== 'follow') return word(aiMark.friends[id]);
     const mine = contacts.filter(isMyAi);
     const values = [...new Set((mine.length ? mine : [{ pubkey: '' }]).map((x) => aiMarkWanted(aiMark, x.pubkey, '')))];
-    return `この友だちAIと同じ（${values.length === 1 ? word(values[0]) : 'AIによって違う'}）`;
+    return `友だちAIの設定と同じ（${values.length === 1 ? word(values[0]) : 'AIによって違う'}）`;
   })();
   // Which of my AIs may answer this friend; no row while I have no AI of my own, or for an AI's chat.
   const answering = (() => {
