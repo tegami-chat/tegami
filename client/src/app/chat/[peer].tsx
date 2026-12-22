@@ -19,10 +19,11 @@ import { Palette, usePalette } from '@/constants/theme';
 import { pickedBlob } from '@/lib/picked';
 import { AI_DRAFT_MESSAGES, markReadNoticeSeen, mayDraft, readNoticeSeen } from '@/lib/ai-draft';
 import { chatNoAi, nothingToReadText } from '@/lib/ai-optout';
-import { askPhoneAi, usePhoneKeySaved } from '@/lib/phone-ai/ask';
+import { askPhoneAi, phoneChoice, usePhoneKeySaved } from '@/lib/phone-ai/ask';
+import { givePhoneConsent, phoneConsented } from '@/lib/phone-ai/consent';
 import { DRAFT_MESSAGES, PhoneAiRefused, buildDraft, refusalText } from '@/lib/phone-ai/guard';
-import { ProviderError } from '@/lib/phone-ai/providers';
-import { load as loadStored, save as saveStored, k as storeKey } from '@/lib/storage';
+import type { ProviderId } from '@/lib/phone-ai/key-store';
+import { ProviderError, getProvider } from '@/lib/phone-ai/providers';
 import { aiStageAllows, useAiPermissions } from '@/lib/ai-permissions';
 import { aiApproved, everyoneIn, myAiMayRead } from '@/lib/ai-actions';
 import { aiFeaturesShown } from '@/lib/features';
@@ -116,9 +117,9 @@ export default function Chat() {
   // the AI whose first ask waits for the one-time notice about leaving the encryption.
   const [aiWaiting, setAiWaiting] = useState<{ id: string; ai: string } | null>(null);
   const [aiNotice, setAiNotice] = useState<string | null>(null);
-  // The reply draft from the AI that runs on this phone with my own key (lib/phone-ai): waiting, and the one-time notice.
+  // The reply draft from the AI that runs on this phone with my own key (lib/phone-ai): waiting, and the company waiting for permission.
   const [phoneBusy, setPhoneBusy] = useState(false);
-  const [phoneNotice, setPhoneNotice] = useState(false);
+  const [phoneNotice, setPhoneNotice] = useState<ProviderId | null>(null);
   // The gate wants this one ask confirmed by the person (per-ask permission).
   const [aiConfirm, setAiConfirm] = useState<string | null>(null);
   // Why a draft could not be asked for: nothing in the chat may be given to the AI (lib/ai-optout.ts).
@@ -354,11 +355,12 @@ export default function Chat() {
     [peer, askAiDraft, showToast, contact],
   );
   const phoneAsk = useCallback(
-    async (confirmed = false) => {
+    async () => {
       setPlusOpen(false);
       if (!peer || !me || phoneBusy) return;
-      if (!confirmed && !loadStored<boolean>(storeKey('ai.phoneNotice'), false)) {
-        setPhoneNotice(true);
+      const { provider } = phoneChoice();
+      if (!phoneConsented('draft', provider)) {
+        setPhoneNotice(provider);
         return;
       }
       const built = buildDraft(
@@ -1975,21 +1977,21 @@ ${text}` : text));
 
       {phoneNotice && (
         <Dialog
-          title="AIにトークを読ませますか？"
-          text={`新しいメッセージを${DRAFT_MESSAGES}通まで、設定したAPIキーを使ってAIの会社に送ります。AIの会社も読めます。${
+          title={`${getProvider(phoneNotice).name}にトークを送りますか？`}
+          text={`返事の下書きを作るため、このトークの新しいメッセージを${DRAFT_MESSAGES}通まで、保存したAPIキーを使って${getProvider(phoneNotice).name}に送ります。${getProvider(phoneNotice).name}も読めます。${
             contact?.noai
               ? `相手の設定により、${displayName(contact)}さんのメッセージは送りません。`
               : '「AIに読ませない」の印が付いたメッセージは送りません。'
           }`}
-          onClose={() => setPhoneNotice(false)}
+          onClose={() => setPhoneNotice(null)}
           buttons={[
-            { label: 'キャンセル', variant: 'outlined', onPress: () => setPhoneNotice(false) },
+            { label: 'キャンセル', variant: 'outlined', onPress: () => setPhoneNotice(null) },
             {
-              label: '読ませる',
+              label: '許可して送る',
               onPress: () => {
-                saveStored(storeKey('ai.phoneNotice'), true);
-                setPhoneNotice(false);
-                void phoneAsk(true);
+                givePhoneConsent('draft', phoneNotice);
+                setPhoneNotice(null);
+                void phoneAsk();
               },
             },
           ]}

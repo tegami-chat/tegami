@@ -5,6 +5,7 @@ import { HeaderHeightContext } from 'expo-router/react-navigation';
 import { Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 
 import { AvatarSlot, BubbleBox, DayChip, FloatingDate, TimeSlot, ToBottom, bubbleMax, useToday } from '@/components/chat-bubble';
+import { Dialog } from '@/components/dialog';
 import { MenuSheet } from '@/components/menu-sheet';
 import { PageStack } from '@/components/page-stack';
 import { PhoneInfo } from '@/app/ai/phone-info';
@@ -14,8 +15,9 @@ import { createScrollBus } from '@/lib/chat-scroll';
 import { chatRuns, clockText, spaceAbove } from '@/lib/chat-time';
 import { useInsets } from '@/lib/insets';
 import { PHONE_AI_NAME, askPhoneAi, loadPhoneChat, phoneChoice, savePhoneChat, savePhoneChoice, type PhoneLine } from '@/lib/phone-ai/ask';
+import { givePhoneConsent, phoneConsented } from '@/lib/phone-ai/consent';
 import { PhoneAiRefused, phoneAiStopped, plainReply, refusalText, selfSystem } from '@/lib/phone-ai/guard';
-import { getKeyStore } from '@/lib/phone-ai/key-store';
+import { getKeyStore, type ProviderId } from '@/lib/phone-ai/key-store';
 import { ProviderError, getProvider } from '@/lib/phone-ai/providers';
 
 /** The owner's own chat with the AI that runs from this phone (no friend is involved). */
@@ -47,6 +49,8 @@ export default function PhoneChatScreen() {
   const [stopped, setStopped] = useState(phoneAiStopped());
   const [choice, setChoice] = useState(() => phoneChoice());
   const [picking, setPicking] = useState(false);
+  // The company waiting for the owner's permission before the first message goes to it.
+  const [asking, setAsking] = useState<ProviderId | null>(null);
   const abort = useRef<AbortController | null>(null);
   const scroll = useRef<ScrollView>(null);
   const hasKey = !!getKeyStore().get(phoneChoice().provider);
@@ -84,6 +88,12 @@ export default function PhoneChatScreen() {
   const send = useCallback(async () => {
     const t = text.trim();
     if (!t || busy) return;
+    const { provider } = phoneChoice();
+    // With no key nothing can be sent anyway, and askPhoneAi says what is missing.
+    if (getKeyStore().get(provider) && !phoneConsented('self', provider)) {
+      setAsking(provider);
+      return;
+    }
     const next: PhoneLine[] = [...lines, { role: 'user', text: t, at: Math.floor(Date.now() / 1000) }];
     // The question shows at once and the box empties, so the screen never shows a reply with a question still waiting beside it.
     setLines(next.slice(-50));
@@ -244,6 +254,24 @@ export default function PhoneChatScreen() {
       <View style={[s.infoPanel, windowWidth < INFO_BESIDE_MIN && s.infoOver]} role="complementary">
         <PageStack root={<PhoneInfo />} />
       </View>
+    )}
+    {asking && (
+      <Dialog
+        title={`${getProvider(asking).name}にメッセージを送りますか？`}
+        text={`ここに書いたメッセージを、この画面のこれまでのやりとりと一緒に、保存したAPIキーを使って${getProvider(asking).name}に送ります。${getProvider(asking).name}も読めます。`}
+        onClose={() => setAsking(null)}
+        buttons={[
+          { label: 'キャンセル', variant: 'outlined', onPress: () => setAsking(null) },
+          {
+            label: '許可して送る',
+            onPress: () => {
+              givePhoneConsent('self', asking);
+              setAsking(null);
+              void send();
+            },
+          },
+        ]}
+      />
     )}
     </View>
   );

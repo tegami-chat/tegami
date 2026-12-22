@@ -27,7 +27,7 @@ export const OTHERS_START = '〔他人の文ここから〕';
 export const OTHERS_END = '〔他人の文ここまで〕';
 
 /** Why a call to the phone's AI was not made. */
-export type Refusal = 'stopped' | 'noKey' | 'daily' | 'secret' | 'secretReply' | 'levelNone' | 'levelRead' | NothingToRead;
+export type Refusal = 'stopped' | 'noKey' | 'consent' | 'daily' | 'secret' | 'secretReply' | 'levelNone' | 'levelRead' | NothingToRead;
 
 export class PhoneAiRefused extends Error {
   reason: Refusal;
@@ -44,6 +44,8 @@ export function refusalText(r: Refusal): string {
       return '友だちAIを止めています。「AI」のタブで動かしてください。';
     case 'noKey':
       return '「AI」のタブの「友だちAIを追加」から、APIキーを入れてください。';
+    case 'consent':
+      return 'AIの会社に送る許可がまだありません。もう一度頼んで、確認の画面で許可してください。';
     case 'daily':
       return `この相手には、今日はもう${PHONE_DAILY_MAX}回頼みました。明日またお使いください。`;
     case 'secret':
