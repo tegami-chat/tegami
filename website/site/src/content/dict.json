@@ -1384,8 +1384,8 @@
   "ja": "復旧用バックアップ"
  },
  "pv.k.7.1": {
-  "en": "A backup of your account encrypted with your recovery code, the backup's ID, a signing public key made from the recovery code (not your account's public key), and when it was created and last updated. The stored records do not show which account a backup belongs to. When a new backup is created, the relay receives a signature made with your account key to check that the account is registered, and stores neither the signature nor the account's public key. If you use passkey login, the relay also keeps your recovery code encrypted with a key made from the passkey, and the ID of where it is stored. The operator cannot read the recovery code",
-  "ja": "復旧コードで暗号化したアカウントのバックアップ、バックアップの識別子、復旧コードから作った署名用の公開鍵（アカウントの公開鍵とは別のもの）、作成日時と更新日時。保存した記録からは、どのアカウントのものかは分かりません。バックアップを新しく作る時だけ、登録済みのアカウントかを確かめるために、アカウントの鍵で作った署名を受け取りますが、署名もアカウントの公開鍵も保存しません。パスキーでのログインを使う場合は、パスキーから作った鍵で暗号化した復旧コードと、その保存場所の識別子も保存します。運営者は、復旧コードを読めません"
+  "en": "A backup of your account encrypted with your recovery code, the backup's ID, a signing public key made from the recovery code (not your account's public key), and when it was created and last updated. The stored records do not show which account a backup belongs to. When a new backup is created, the relay receives a signature made with your account key to check that the account is registered, and stores neither the signature nor the account's public key. If you use passkey login, the relay also keeps your recovery code encrypted with a key made from the passkey, and an ID that shows where it is kept (because it is encrypted, the operator cannot read the recovery code)",
+  "ja": "復旧コードで暗号化したアカウントのバックアップ、バックアップの識別子、復旧コードから作った署名用の公開鍵（アカウントの公開鍵とは別のもの）、作成日時と更新日時。保存した記録からは、どのアカウントのものかは分かりません。バックアップを新しく作る時だけ、登録済みのアカウントかを確かめるために、アカウントの鍵で作った署名を受け取りますが、署名もアカウントの公開鍵も保存しません。パスキーでのログインを使う場合は、パスキーから作った鍵で暗号化した復旧コードと、その保管場所を示す識別子も保存します（暗号化されているため、運営者は復旧コードを読めません）"
  },
  "pv.k.7.2": {
   "en": "To restore your account if you lose your device",
@@ -2124,8 +2124,8 @@
   "ja": "8. アカウントの削除"
  },
  "tm.leave.1": {
-  "en": "The user can delete their account at any time from \"Delete account\" in the settings. When an account is deleted, the chat history and friends on the device used, the stickers on the relay, and the backup made with the recovery code on that device are deleted and cannot be restored. The Privacy Policy lists what remains, such as messages already sent to others.",
-  "ja": "利用者は、設定の「アカウントを削除」から、いつでもアカウントを削除できます。アカウントを削除すると、操作した端末のトーク履歴と友だち、リレーのスタンプ、その端末の復旧コードで作ったバックアップが削除され、元に戻せません。相手に送ったメッセージなど、削除の後も残る情報は、プライバシーポリシーに記載しています。"
+  "en": "The user can delete their account at any time from \"Delete account\" in the settings. When an account is deleted, its data on the device used and its registration, the envelopes addressed to it, its stickers and its notification addresses on the relay are deleted and cannot be restored. If that device has the recovery code, the recovery backup is deleted too. The Privacy Policy lists what remains, such as messages already sent to others and data on other devices.",
+  "ja": "利用者は、設定の「アカウントを削除」から、いつでもアカウントを削除できます。アカウントを削除すると、操作した端末にあるそのアカウントのデータ、リレーにあるそのアカウントの登録、宛先がそのアカウントの封筒、スタンプ、通知の宛先が削除され、元に戻せません。操作した端末に復旧コードがある場合は、復旧用のバックアップも削除されます。相手に送ったメッセージ、ほかの端末のデータなど、削除の後も残る情報は、プライバシーポリシーに記載しています。"
  },
  "tm.leave.2": {
   "en": "Even if an account is deleted, messages that have already reached the other person's device are not deleted.",
