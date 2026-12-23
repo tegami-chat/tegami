@@ -1156,6 +1156,17 @@ async function cancelledWithoutWord(browser) {
   await button(b, '削除する').click();
   await b.waitForTimeout(1500); // 端末に書かれるまで
   await b.close();
+  // 確かめるのは、A の送る前の確認が先に走る場合。消えた文は「本人に聞く」印を付けて端末に残るので、それを待つ。
+  await a
+    .waitForFunction(
+      () => {
+        window.dispatchEvent(new Event('online')); // 送る前の確認を動かす
+        return JSON.parse(__tegamiStore.getItem('tegami.outbox') || '[]').some((o) => o.ask);
+      },
+      null,
+      { polling: 500, timeout: 30000 },
+    )
+    .catch(() => console.log('    送る前の確認の印が出ない')); // 印を付けない版でも、下の確認まで進める
   up = true;
   await say(a, 'つぎのぶん');
   await a.waitForTimeout(10000);
