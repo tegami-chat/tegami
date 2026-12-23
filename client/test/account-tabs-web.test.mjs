@@ -126,7 +126,19 @@ const FAULTS = () => {
   };
   // パスキーを作る所でキャンセルする。
   const create = navigator.credentials.create.bind(navigator.credentials);
-  navigator.credentials.create = (o) => (window.__cancelCreate ? Promise.reject(new DOMException('cancelled', 'NotAllowedError')) : create(o));
+  navigator.credentials.create = (o) => {
+    window.__creates = (window.__creates || 0) + 1;
+    return window.__cancelCreate ? Promise.reject(new DOMException('cancelled', 'NotAllowedError')) : create(o);
+  };
+  // window.__full の名前だけ、保存の空きが無いことにする。
+  const setItem = Storage.prototype.setItem;
+  Storage.prototype.setItem = function (k, v) {
+    if (this === localStorage && window.__full === k) {
+      window.__refused = (window.__refused || 0) + 1;
+      throw new DOMException('full', 'QuotaExceededError');
+    }
+    return setItem.call(this, k, v);
+  };
   // 端末の鍵で秘密鍵（32バイト）を包んだ回数。window.__slowVault の間は、そこを遅くする。
   const encrypt = crypto.subtle.encrypt.bind(crypto.subtle);
   crypto.subtle.encrypt = async (alg, key, data) => {
@@ -785,6 +797,62 @@ async function staleDeviceRecord(browser) {
   assert(await p.evaluate(() => localStorage.getItem('tegami.account') !== null), '前の形の鍵が消えた');
 }
 
+// ----- 11. 鍵の保存に失敗して、やり直す -----
+
+/** `press` を押して、`name` の保存が断られるまで待ち、空きを戻す。 */
+async function refused(p, name, press) {
+  await p.evaluate((n) => (window.__full = n), name);
+  await button(p, press).click();
+  await p.waitForFunction(() => window.__refused > 0);
+  await p.waitForTimeout(1500);
+  await p.evaluate(() => (window.__full = null));
+}
+
+async function failedCreate(browser) {
+  const u = await newUser(browser, { prf: true });
+  const p = u.page;
+  await button(p, 'アカウントを作成').waitFor();
+  await refused(p, 'tegami.vault', 'アカウントを作成');
+  assert(await p.evaluate(() => localStorage.getItem('tegami.codeUnsaved') === null), '鍵が無いのに、コードの控え待ちが残った');
+}
+
+/** 復旧コードのあるアカウントを別の端末で作り、この端末の最初の画面でコードを入れる。 */
+async function restoring(browser, prf) {
+  const a = await newUser(browser, { prf: true });
+  await button(a.page, 'アカウントを作成').click();
+  const shown = a.page.getByTestId('recovery-code');
+  await shown.waitFor();
+  const code = (await shown.innerText()).trim();
+  await waitOpen(a.page);
+  await nameSelf(a.page, 'テストA');
+  await a.page.waitForTimeout(5000);
+  const { page: p } = await newUser(browser, { prf });
+  await p.getByRole('button', { name: '復旧コードを入力', exact: true }).click();
+  await p.getByPlaceholder('復旧コード', { exact: true }).fill(code);
+  await button(p, '復旧する').click();
+  await button(p, 'この端末で使う').waitFor();
+  return p;
+}
+const recoveryKept = (p) => p.evaluate(() => localStorage.getItem('tegami.recovery') !== null);
+
+async function restoreRetried(browser) {
+  const p = await restoring(browser, true);
+  await refused(p, 'tegami.vault', 'この端末で使う');
+  await button(p, 'この端末で使う').click();
+  await waitOpen(p);
+  assert(await recoveryKept(p), 'やり直した後、復旧の設定が無い');
+}
+
+async function restoreRetriedWithoutPasskey(browser) {
+  const p = await restoring(browser, false);
+  await button(p, 'この端末で使う').click();
+  await button(p, 'パスキーを使わずに始める').waitFor();
+  await refused(p, 'tegami.device', 'パスキーを使わずに始める');
+  await button(p, 'パスキーを使わずに始める').click();
+  await waitOpen(p);
+  assert(await recoveryKept(p), 'やり直した後、復旧の設定が無い');
+}
+
 // ----- 9. 二度押し -----
 
 async function pressedTwice(browser) {
@@ -840,6 +908,9 @@ async function main() {
     await test('8c', '復旧の時に記録が読めなければ、パスキーを作らない', () => unreadableRecovery(browser));
     await test('8d', '端末の鍵が読めない時、「パスキーを使わずに始める」は何も残さない', () => unreadableKeyWithoutPasskey(browser));
     await test('8e', '開けない端末の記録があっても、前の形の鍵があればその鍵で開く', () => staleDeviceRecord(browser));
+    await test('11', '鍵が保存できなければ、控えていないコードを残さない', () => failedCreate(browser));
+    await test('11b', '復旧コードで戻す途中で保存に失敗しても、やり直せば復旧の設定が残る', () => restoreRetried(browser));
+    await test('11c', 'パスキーを使わない場合も同じ', () => restoreRetriedWithoutPasskey(browser));
     await test('10', '片方のタブだけにある受信済みの文は、そのタブの送信の後も残る', () => onlyOneTabHasIt(browser));
     await test('9', '「パスキーを使わずに始める」を2回押しても、1回だけ始まる', () => pressedTwice(browser));
   } finally {

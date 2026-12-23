@@ -138,6 +138,7 @@ import {
   recoveryOnHere,
   restoreFromCode,
   saveLocal,
+  setRestoredKeys,
   takeRestoredKeys,
 } from './recovery';
 import { backupIsMine, restoreWithPasskey, slotFor, wrapCode } from './passkey-login';
@@ -1590,16 +1591,17 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     if (restored) {
       // With a new passkey's wrapped code to put on the relay, the upload is done again (the create path).
       await saveLocal(sk, { keys: restored, stale: [], ...(wrap ? { pending: true, wrap } : {}) }, scope);
-      setRecoveryOn(true);
+      return true;
     } else if (typeof movedCode === 'string') {
       // The link brought my current recovery code (the ledger's r:code): this device keeps the backup up to date too.
       await saveLocal(sk, { keys: await deriveKeys(movedCode), stale: [], pending: true, ...(wrap ? { wrap } : {}) }, scope);
-      setRecoveryOn(true);
+      return true;
     } else {
       // An account moved by link without a code starts without recovery on this device.
       clearLocal(scope);
       setRecoveryOn(false);
     }
+    return false;
   }, []);
 
   // From now on, messages count as unread. Older ones (brought back from the relay on a
@@ -1630,9 +1632,10 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       // adopt() and the code after it save into the encrypted records. Before the restored keys are taken,
       // so that a try after a failed read still finds them.
       await openAtRest(scope.id, sk);
+      let restored: RecoveryKeys | null = null;
       try {
         scope.check();
-        const restored = takeRestoredKeys(scope.id);
+        restored = takeRestoredKeys(scope.id);
         // A new passkey's wrapped copy of the current recovery code, so this passkey can log in later.
         let wrap: { id: string; body: string } | undefined;
         const known = restored?.code ?? ((moved?.sync?.['r:code'] as [number, unknown] | undefined)?.[1] as string | undefined);
@@ -1645,7 +1648,10 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
           }
         }
         keySlot.check();
-        if (moved) await adopt(moved, sk, restored, wrap);
+        let recovery = false;
+        /** A new account's recovery code, shown once its key is saved. */
+        let shown: string | null = null;
+        if (moved) recovery = await adopt(moved, sk, restored, wrap);
         else {
           forgetRecovery();
           // A new account gets a recovery code at once. The upload waits for the relay to know the account (the
@@ -1658,17 +1664,23 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
             first = { id: slot.slotId, body: await wrapCode(code, slot) };
           }
           await saveLocal(sk, { keys, stale: [], pending: true, ...(first ? { wrap: first } : {}) }, scope);
-          setRecoveryOn(true);
-          save(k('codeUnsaved'), true);
-          setNewCode(formatCode(keys.code ?? code));
+          shown = formatCode(keys.code ?? code);
         }
         scope.check();
         beginAccount();
         keySlot.check();
         saveKeyRecord(scope, 'vault', v);
+        // Only now is there an account for these. No await between the key and the note that its code is unsaved.
+        if (shown) {
+          save(k('codeUnsaved'), true);
+          setNewCode(shown);
+        }
+        if (recovery || shown) setRecoveryOn(true);
         setVault(v);
         setSecret(sk);
       } catch (e) {
+        // For the next try.
+        if (restored) setRestoredKeys(restored, scope.id);
         // No key was saved: what was opened is closed again (not once another account is open).
         if (scope.alive()) closeAtRest();
         throw e;
@@ -1689,18 +1701,24 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       const device = deviceVaultAvailable() ? await createDeviceVault(sk as Uint8Array<ArrayBuffer>) : null;
       scope.check();
       await openAtRest(scope.id, sk);
+      let restored: RecoveryKeys | null = null;
       try {
         scope.check();
-        if (moved) await adopt(moved, sk, takeRestoredKeys(scope.id));
-        else forgetRecovery();
+        let recovery = false;
+        if (moved) {
+          restored = takeRestoredKeys(scope.id);
+          recovery = await adopt(moved, sk, restored);
+        } else forgetRecovery();
         scope.check();
         beginAccount();
         await flushAtRest();
         keySlot.check();
         if (device) saveKeyRecord(scope, 'device', device);
         else saveKeyRecord(scope, 'account', { secretHex: bytesToHex(sk) });
+        if (recovery) setRecoveryOn(true);
         setSecret(sk);
       } catch (e) {
+        if (restored) setRestoredKeys(restored, scope.id);
         if (scope.alive()) closeAtRest();
         throw e;
       }
@@ -1780,9 +1798,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
           }
         }
         await saveLocal(sk, { keys, stale: [], pending: true, ...(wrap ? { wrap } : {}) }, scope);
-        setRecoveryOn(true);
         keySlot.check();
         saveKeyRecord(scope, 'vault', v);
+        setRecoveryOn(true);
         setVault(v);
         setSecret(sk);
       } catch (e) {
