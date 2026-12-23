@@ -6640,6 +6640,7 @@ async function main() {
       await p.getByTestId('ai-tag-row').click();
       await p.getByPlaceholder('メッセージ').fill('こんにちは');
       await button(p, '送る').click();
+      await button(p, '許可して送る').click();
       await waitText(p, 'こんにちは。テストの答えです。');
       assert((await button(p, 'トークを削除').count()) === 0, 'the delete link is still in the chat');
       await railShot(p, '03-APIキーのAIのトーク.png');
@@ -7381,6 +7382,13 @@ async function main() {
       await p.getByPlaceholder('メッセージ').waitFor();
       await p.getByPlaceholder('メッセージ').fill('こんにちは');
       await button(p, '送る').click();
+      // The first message to a company asks for permission by its name; キャンセル sends nothing.
+      await waitText(p, 'Anthropicにメッセージを送りますか？');
+      await shot(p, 'phone-chat-consent', '最初の1回だけ出る確認。送り先の会社の名前が出る');
+      await button(p, 'キャンセル').click();
+      assert(asked.length === 0, 'something went to the AI after キャンセル');
+      await button(p, '送る').click();
+      await button(p, '許可して送る').click();
       await waitText(p, 'こんにちは。テストの答えです。');
       await shot(p, 'phone-chat-answer', '1往復した後の話す画面');
       assert((await button(p, 'トークを削除').count()) === 0, 'the delete link is still in the AI chat');
@@ -7448,6 +7456,10 @@ async function main() {
       await p.getByTestId('phone-ai-row').click();
       await p.getByPlaceholder('メッセージ').fill('OpenAIで話す');
       await button(p, '送る').click();
+      // Permission given for Anthropic does not cover another company.
+      await waitText(p, 'OpenAIにメッセージを送りますか？');
+      assert(askedOpenAi.length === 0, 'the message went to OpenAI before permission');
+      await button(p, '許可して送る').click();
       await waitText(p, 'OpenAIの答えです。');
       assert(askedOpenAi.length === 1, 'not exactly one ask to OpenAI');
       assert(askedOpenAi[0].url === 'https://api.openai.com/v1/chat/completions', `wrong URL: ${askedOpenAi[0].url}`);
@@ -7475,13 +7487,13 @@ async function main() {
       await p.getByTestId('plus-panel').waitFor();
       await shot(p, 'phone-draft-plus', '＋を押した時。キーがあると「AIで返事の下書きを作る」が出る');
       await button(p, 'AIで返事の下書きを作る').click();
-      await waitText(p, 'AIにトークを読ませますか？');
+      await waitText(p, 'Anthropicにトークを送りますか？');
       await shot(p, 'phone-draft-notice', '最初の1回だけ出る確認');
       await button(p, 'キャンセル').click();
       assert(asked.length === 2, 'something went to the AI after キャンセル');
       await button(p, 'その他').click();
       await button(p, 'AIで返事の下書きを作る').click();
-      await button(p, '読ませる').click();
+      await button(p, '許可して送る').click();
       await p.waitForFunction(() => document.querySelector('textarea[placeholder="メッセージ"]')?.value === '水曜なら空いています。', null, { timeout: 15000 });
       await shot(p, 'phone-draft-in-composer', '案が入力欄に入った。まだ送られていない');
       assert(asked.length === 3, 'not exactly one more ask');
