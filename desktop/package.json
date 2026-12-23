@@ -10,7 +10,7 @@
   "private": true,
   "scripts": {
     "start": "electron .",
-    "test": "node test/desktop.test.mjs && node test/web-serve.test.mjs && node test/gateways.test.mjs && node test/old-tasks.test.mjs && node test/ai.test.mjs",
+    "test": "node test/desktop.test.mjs && node test/web-serve.test.mjs && node test/gateways.test.mjs && node test/old-tasks.test.mjs && node test/login-item.test.mjs && node test/quit.test.mjs && node test/ai.test.mjs",
     "build:web": "node scripts/build-web.mjs",
     "dist:win": "npm run build:web && electron-builder --win",
     "dist:mac": "npm run build:web && electron-builder --mac"
@@ -31,6 +31,8 @@
       "gateways.js",
       "old-tasks.js",
       "updater.js",
+      "quit.js",
+      "login-item.js",
       "ai-main.js",
       "ai-preload.js",
       "ai/**",

@@ -8,7 +8,7 @@ import * as nip42 from 'nostr-tools/nip42';
 import * as nip59 from 'nostr-tools/nip59';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import WebSocket from 'ws';
-import { trust } from './join.mjs';
+import { trust, admin } from './join.mjs';
 
 const HTTP = process.env.HTTP ?? 'http://localhost:8787';
 const RELAY = HTTP.replace(/^http/, 'ws');
@@ -226,6 +226,15 @@ await hk.send(wrapTo(hank, alicePub, 'hello alice'));
 await a.send(wrapTo(alice, getPublicKey(hank), 'many'));
 await wait(1500);
 check('only the newest 10 devices are kept', tokens.filter((t) => to(t).length).length === 10);
+
+// Only a registered key that is not stopped may register an iPhone.
+{
+  const stopped = generateSecretKey();
+  await trust(stopped);
+  await admin('ban', getPublicKey(stopped));
+  check('a key that never registered cannot register an iPhone', (await reg(generateSecretKey(), newToken(), hex(16))) === 403);
+  check('a stopped key cannot register an iPhone', (await reg(stopped, newToken(), hex(16))) === 403);
+}
 
 // A deleted account cannot register.
 {

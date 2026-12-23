@@ -206,6 +206,22 @@ async function main() {
       await until(async () => (await (await open('Ichi')).locator('[data-status]').getAttribute('data-status')) === 'running', 'Ichi did not start again');
     });
 
+    await test('an action that fails says why under the friend; the next one that works clears it', async () => {
+      // The app's answer to "stop" is replaced by a failure, then put back.
+      await app.evaluate(({ ipcMain }) => {
+        globalThis.__stop = ipcMain._invokeHandlers.get('ai:stop');
+        ipcMain._invokeHandlers.set('ai:stop', async () => ({ ok: false, error: 'forced failure' }));
+      });
+      await (await open('Ichi')).locator('[data-act=stop]').click();
+      await (await open('Ichi')).locator('[data-note].error').filter({ hasText: 'forced failure' }).waitFor();
+      await app.evaluate(({ ipcMain }) => void ipcMain._invokeHandlers.set('ai:stop', globalThis.__stop));
+      await (await open('Ichi')).locator('[data-act=stop]').click();
+      await until(async () => (await (await open('Ichi')).locator('[data-status]').getAttribute('data-status')) === 'stopped', 'Ichi did not stop');
+      assert((await (await open('Ichi')).locator('[data-note].error').count()) === 0, 'the old failure stayed');
+      await (await open('Ichi')).locator('[data-act=start]').click();
+      await until(async () => (await (await open('Ichi')).locator('[data-status]').getAttribute('data-status')) === 'running', 'Ichi did not start again');
+    });
+
     await test('the tray menu lists each AI friend with its state', async () => {
       const labels = await app.evaluate(({ Menu }) => Menu.getApplicationMenu()?.items.length ?? 0).catch(() => 0);
       void labels;

@@ -10,6 +10,7 @@
 // Only push services' own https addresses are accepted, so the relay cannot be used
 // to send requests to arbitrary places.
 
+import { isEvent } from './event';
 import { verifyEvent, type NostrEvent } from 'nostr-tools/pure';
 
 export const MAX_DEVICES = 10;
@@ -55,7 +56,8 @@ export async function nip98Header(header: string, method: string, body: string, 
   } catch {
     return null;
   }
-  const tag = (n: string) => ev?.tags?.find((t) => t[0] === n)?.[1];
+  if (!isEvent(ev)) return null;
+  const tag = (n: string) => ev.tags.find((t) => t[0] === n)?.[1];
   const hash = b64hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body)));
   const fresh = Math.abs(Math.floor(Date.now() / 1000) - (ev?.created_at ?? 0)) <= 60;
   if (ev?.kind !== 27235 || !urlOk(tag('u') ?? '') || tag('method') !== method || tag('payload') !== hash || !fresh) return null;

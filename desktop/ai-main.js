@@ -8,6 +8,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { setStartsAtLogin } = require('./login-item');
 
 const KINDS = new Set(['claude-code', 'codex', 'ollama', 'anthropic', 'openai', 'gemini', 'openrouter', 'command']);
 const INSTALL_PAGES = { 'claude-code': 'https://docs.claude.com/en/docs/claude-code/setup', codex: 'https://github.com/openai/codex' };
@@ -59,9 +60,9 @@ function makeAiView({ WebContentsView, session }) {
  * deps: electron objects (app, dialog, ipcMain, shell), view (makeAiView), parent() the window that holds it, gateways (gateways.js),
  * agent() -> Promise of { friends, discover, qr } (the agent's modules, loaded when first needed),
  * openLink(link) opens a connecting link in Tegami's own window, account() -> { name, pubkey } of the account the window has open, oldTasks (old-tasks.js), logFor(id)
- * the log file of a friend, seen (the test hooks, or null).
+ * the log file of a friend, loginChanged() (the app's start at login was changed here), seen (the test hooks, or null).
  */
-function setupAi({ app, dialog, ipcMain, nativeImage, shell, view, parent, gateways, agent, oldTasks, logFor, openLink, account, seen }) {
+function setupAi({ app, dialog, ipcMain, nativeImage, shell, view, parent, gateways, agent, oldTasks, logFor, openLink, account, loginChanged, seen }) {
   let found = { at: 0, list: [] };
 
   async function discovered(max = 60_000) {
@@ -129,7 +130,10 @@ function setupAi({ app, dialog, ipcMain, nativeImage, shell, view, parent, gatew
     friends.saveShell(made.id, { autostart: true });
     gateways.start(made.id);
     // An AI that answers while the PC is on must start with the PC: Tegami opens (hidden) at login.
-    if (!seen) app.setLoginItemSettings({ openAtLogin: true, args: ['--hidden'] });
+    if (!seen) {
+      setStartsAtLogin(app, true);
+      loginChanged?.();
+    }
     return { id: made.id };
   }));
 
