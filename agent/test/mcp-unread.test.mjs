@@ -47,6 +47,7 @@ if (process.argv[2] === 'server') {
     check('asking for another AI says the relay is not read yet', /has not been read yet/.test(ask), ask);
     const sent = await call('tegami_send', { to: 'よそ', text: 'hello' });
     check('a send says the relay is not read yet', /has not been read yet/.test(sent), sent);
+    check('and the words were not handed to the check', !existsSync(checked));
   } finally {
     await client.close();
     rmSync(HOME, { recursive: true, force: true });

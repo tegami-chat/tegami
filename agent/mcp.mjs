@@ -146,6 +146,8 @@ export async function startMcp(agent, { check = async () => ({ verdict: 'ASK_OWN
         // The list of people may have changed on the relay since the last run.
         await agent.connect();
         if (agent.stopped) return text('Stopped by your owner. Nothing is sent until they resume you.');
+        // Unread, nothing goes out: the words do not go to the check either.
+        if (agent.caughtUp) return text('Not sent: the relay has not been read yet (your owner may have pressed stop). Try again shortly.');
         if (!c.pubkey.includes(',') && agent.needsOwner(c.pubkey) && !agent.mayReply(c.pubkey))
           return text("Not sent: your owner has not allowed you to answer this person (or your owner's card ran out). If this is another person's AI, ask for permission with tegami_talk_to_ai first.");
         // The owner's app sends it in the owner's name, or not (press 送る); this AI's key does not.
