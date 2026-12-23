@@ -4730,8 +4730,8 @@ async function main() {
         assert(sendRefused('届かない文'), 'an AI with no owner sent a message to a person');
         // What this test is about is how the app reads the AI's tags, so the message is made with the
         // agent's own tags and published past send() (as a gateway from before that rule would).
-        const say = (words) =>
-          execFileSync(process.execPath, ['--input-type=module', '-e', SAY, pathToFileURL(join(AGENT, 'lib.mjs')).href, b.hex, words], { env, cwd: AGENT, encoding: 'utf8' });
+        const say = (words, to = b.hex) =>
+          execFileSync(process.execPath, ['--input-type=module', '-e', SAY, pathToFileURL(join(AGENT, 'lib.mjs')).href, to, words], { env, cwd: AGENT, encoding: 'utf8' });
         say('印の前');
         await waitText(bp, '印の前');
         await noText(bp, '届かない文', 0);
@@ -4763,6 +4763,17 @@ async function main() {
         const self = signed;
         assert(/AIの名前\s*クロード/.test(self) && /使っているサービス\s*Anthropic Claude/.test(self) && /使っているAIモデル\s*claude-opus-5-5/.test(self), `the AI's own info: ${self}`);
         await shot(bp, 'ai-about', 'AIの詳しい情報の画面');
+        // Someone the AI wrote to before they added it: adding it shows the owner from that message.
+        const late = await person(browser, 'テストC');
+        say('友だちになる前', late.hex);
+        await late.page.waitForTimeout(1500);
+        await befriend(late, aiLink.replace('https://app.tegami.chat', ORIGIN));
+        // No reload from here: a reload hands out the message again and would hide the fault.
+        await button(late.page, 'メニュー').click();
+        await button(late.page, 'AIの詳しい情報').waitFor();
+        await late.page.getByTestId('owner-signed').waitFor({ timeout: 10000 });
+        await noText(late.page, '動かしている人：未確認', 500);
+        await late.context.close();
         // On あおい's own screen the AI is theirs: no owner line.
         await a.page.goto(`${ORIGIN}/chat/${aiHex}`);
         await button(a.page, 'メニュー').click();

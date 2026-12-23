@@ -1947,9 +1947,15 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
    * card kept here changes it, so the relay handing out older messages again changes nothing.
    */
   const takeOwnerRef = useRef<(ai: string, tags: string[][], at: number) => void>(() => {});
+  const strangerAiRef = useRef(new Map<string, { tags: string[][]; at: number }>());
   takeOwnerRef.current = (ai, tags, at) => {
     const c = contactsRef.current.find((x) => x.pubkey === ai);
-    if (!c) return;
+    if (!c) {
+      // It wrote before I added it: the newest of those is read once it is a friend.
+      const seen = strangerAiRef.current;
+      if (at > (seen.get(ai)?.at ?? 0) && (seen.has(ai) || seen.size < 100)) seen.set(ai, { tags, at });
+      return;
+    }
     const self = aiSelfOf(tags, ai, at);
     // The AI now says it runs another model: what was allowed for a while was allowed to the old one.
     if (self?.running && c.self?.running && at > c.self.at && self.running !== c.self.running) endGrantsRef.current(ai, 'model');
@@ -1975,6 +1981,15 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     save(k('contacts'), next);
     setContacts(next);
   };
+
+  useEffect(() => {
+    for (const c of contacts) {
+      const seen = strangerAiRef.current.get(c.pubkey);
+      if (!seen) continue;
+      strangerAiRef.current.delete(c.pubkey);
+      takeOwnerRef.current(c.pubkey, seen.tags, seen.at);
+    }
+  }, [contacts]);
 
   // My signature on each of my AIs' keys (lib/ai-owner.ts): a new card when the mark「自分のAI」is
   // set or the last card is old, and "no card" when the mark is taken away. Which card went to
