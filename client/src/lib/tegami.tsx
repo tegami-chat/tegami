@@ -895,7 +895,11 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
           await loadPrivate(sk);
         } catch (e) {
           if (isScopeClosed(e)) return;
-          throw e;
+          // Thrown while rendering: the failure screen (app/_layout.tsx), whose 「もう一度」 reads again.
+          setLoaded(() => {
+            throw e;
+          });
+          return;
         }
       }
       if (!alive || !scope.alive()) return;
@@ -1660,6 +1664,11 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       scope.check();
       const v = await seal(sk as Uint8Array<ArrayBuffer>, c.prf1, c.credentialId, c.userId, c.aaguid);
       scope.check();
+      // Open the encrypted records first: adopt() and the code after it save into them. Before the
+      // restored keys are taken, so that a try after a failed read still finds them.
+      keySlot.check();
+      await openAtRest(scope.id, sk);
+      scope.check();
       const restored = takeRestoredKeys(scope.id);
       // A new passkey's wrapped copy of the current recovery code, so this passkey can log in later.
       let wrap: { id: string; body: string } | undefined;
@@ -1672,10 +1681,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
           // Not a code: no wrapped copy.
         }
       }
-      // Open the encrypted records first: adopt() and the code after it save into them.
       keySlot.check();
-      await openAtRest(scope.id, sk);
-      scope.check();
       if (moved) await adopt(moved, sk, restored, wrap);
       else {
         forgetRecovery();

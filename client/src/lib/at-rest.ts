@@ -115,8 +115,28 @@ async function getRecord(key: string): Promise<SealedRecord | undefined> {
   if (hasIdb()) return (await withStore<SealedRecord>('readonly', (s) => s.get(key) as IDBRequest<SealedRecord>)) ?? undefined;
   const raw = globalThis.localStorage?.getItem(LS_PREFIX + key);
   if (!raw) return undefined;
-  const o = JSON.parse(raw) as { v: number; iv: string; ct: string };
-  return { v: 1, iv: fromB64u(o.iv), ct: fromB64u(o.ct) };
+  try {
+    const o = JSON.parse(raw) as { v: number; iv: string; ct: string };
+    return { v: 1, iv: fromB64u(o.iv), ct: fromB64u(o.ct) };
+  } catch {
+    // Read but damaged: a record that cannot be decrypted, not a failed read.
+    return { v: 1, iv: new Uint8Array(0), ct: new Uint8Array(0) };
+  }
+}
+
+// How long to wait before the second and the third try of a read that failed.
+const READ_RETRY_MS = [100, 400];
+
+/** getRecord, tried three times. Throws the last error: a failed read is not "no record". */
+async function getRecordRetried(key: string): Promise<SealedRecord | undefined> {
+  for (const wait of READ_RETRY_MS) {
+    try {
+      return await getRecord(key);
+    } catch {
+      await new Promise((r) => setTimeout(r, wait));
+    }
+  }
+  return getRecord(key);
 }
 
 async function writeRecords(entries: [string, SealedRecord | null][]) {
@@ -385,6 +405,8 @@ const closing = new Map<string, Promise<void>>();
  * Opens an account: makes its key from the secret key, reads and decrypts each name into
  * memory, and moves data kept as plain text before this into the encrypted records.
  * Opening another account closes the open one. Opening the same one again does nothing.
+ * Throws, having written nothing, when a record cannot be read from the device: taken as
+ * "none", the next save would write an empty record over it. The caller may try again.
  */
 export function openAtRest(account: string, secret: Uint8Array): Promise<void> {
   const fingerprint = fingerprintOf(secret);
@@ -403,6 +425,16 @@ async function readAll(account: string, fingerprint: string, secret: Uint8Array,
   const key = await deriveKey(secret);
   const cache = new Map<string, string | null>();
   const unwritten: string[] = [];
+  // Every record is read before anything is written (moveIn writes).
+  const records = new Map<string, SealedRecord | undefined>();
+  for (const name of SEALED_NAMES) {
+    const k = keyFor(account, name);
+    try {
+      records.set(k, await getRecordRetried(k));
+    } catch (e) {
+      throw mine === latest ? e : new ScopeClosed();
+    }
+  }
   for (const name of SEALED_NAMES) {
     const k = keyFor(account, name);
     let plain: string | null = null;
@@ -411,12 +443,7 @@ async function readAll(account: string, fingerprint: string, secret: Uint8Array,
     } catch {
       plain = null;
     }
-    let record: SealedRecord | undefined;
-    try {
-      record = await getRecord(k);
-    } catch {
-      record = undefined;
-    }
+    const record = records.get(k);
     let stored: string | null = null;
     let readable = false;
     if (record) {
