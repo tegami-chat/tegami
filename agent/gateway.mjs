@@ -138,7 +138,8 @@ function patiently(op, until = performance.now() + HELD_MS) {
     try {
       return op();
     } catch (e) {
-      if (performance.now() >= until || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) throw e;
+      // No pause that would end past the limit: what is thrown then is what the file refused with.
+      if (performance.now() + ms >= until || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) throw e;
       pause(ms);
     }
   }
