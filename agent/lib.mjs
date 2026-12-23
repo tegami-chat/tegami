@@ -1225,6 +1225,12 @@ export class Agent {
     clearTimeout(timer);
   }
 
+  /** A pairing code is out and still good (one left behind by a stopped program is not). */
+  #pairing() {
+    const pending = read(this.dir, 'pair.json', null);
+    return !!pending && !(Date.now() / 1000 > pending.expires);
+  }
+
   /**
    * For words only the owner's app may say, from someone who is not the owner now. false (take the
    * envelope again) while they may yet turn out to be: no owner, a pairing open, or the owner's
@@ -1232,7 +1238,7 @@ export class Agent {
    */
   #notOwner(pubkey) {
     const now = this.ownerKey();
-    return !!now && now !== pubkey && !existsSync(join(this.dir, 'pair.json'));
+    return !!now && now !== pubkey && !this.#pairing();
   }
 
   /**
@@ -1852,7 +1858,7 @@ export class Agent {
     if (!members.includes(rumor.pubkey) || members.includes(this.pubkey)) return;
     const owner = this.owner?.pubkey;
     // Without the owner in it: done with, unless who the owner is may still change.
-    if (!owner || !members.includes(owner)) return !!owner && !existsSync(join(this.dir, 'pair.json'));
+    if (!owner || !members.includes(owner)) return !!owner && !this.#pairing();
     const room = members.join(',');
     // Another program of this AI may have saved a later word: all groups are written back together.
     this.refreshState(true);

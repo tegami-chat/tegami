@@ -70,6 +70,10 @@ const from = (sk, to, kind, content, tags = [['p', to.pubkey]]) =>
   ai.startPairing();
   check('while pairing they may yet be the owner: taken again', words().every((w) => ai.receive(w) === false));
   ai.stopPairing();
+  // A code left behind that has run out is no pairing.
+  ai.startPairing(-3600);
+  check('a pairing code that has run out does not keep them', words().every((w) => ai.receive(w) !== false));
+  ai.stopPairing();
 
   // Another AI waiting to be allowed: the first 20 wait in memory, the rest are taken again.
   const peer = getPublicKey(stranger);
