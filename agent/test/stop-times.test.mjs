@@ -178,6 +178,17 @@ try {
     at(t + 10, () => say(ai, false, t + 10));
     check('and does not close the span either', at(t + 11, () => !ai.stopped && ai.wasStopped(t + 5)));
   }
+  {
+    // A broken record counts as stopped: an old resume from a device whose clock was ahead must not end it.
+    const { open, say, file } = setup();
+    const t = now();
+    writeFileSync(file, '{');
+    const ai = open();
+    at(t + 1, () => say(ai, false, t + DAY));
+    check('a resume dated far ahead does not end a broken record', at(t + 1, () => ai.stopped));
+    at(t + 2, () => say(ai, false, t + 2));
+    check('a resume said now does', at(t + 2, () => !ai.stopped));
+  }
 } finally {
   rmSync(ROOT, { recursive: true, force: true });
 }

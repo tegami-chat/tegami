@@ -728,7 +728,8 @@ export class Agent {
     let newer;
     if (side === 'pc') newer = at >= old.at;
     // A broken record has no time of its own to compare with.
-    else if (old.unreadable) newer = at > old.at || (at === old.at && stopped);
+    // Nor is a resume from a clock ahead taken for one said after it broke.
+    else if (old.unreadable) newer = (at > old.at || (at === old.at && stopped)) && (stopped || said <= Math.floor(Date.now() / 1000) + CLOCK_SLACK);
     else if (ahead(word) || ahead(old)) {
       const [mine, theirs] = ahead(word) && ahead(old) ? [said, saidOf(old)] : [at, old.at];
       newer = mine > theirs || (mine === theirs && stopped);
@@ -750,7 +751,7 @@ export class Agent {
     r[side] = winner;
     const rest = { app: r.app, pc: r.pc, log: log.sort((a, b) => a.at - b.at).slice(-STOP_LOG_MAX), heard: heard.slice(-HEARD_MAX) };
     if (!newer) {
-      write(this.dir, 'stop.json', { ...cur, ...rest });
+      write(this.dir, 'stop.json', { stopped: r.app.stopped || r.pc.stopped, ...cur, ...rest });
       return false;
     }
     write(this.dir, 'stop.json', { stopped: r.app.stopped || r.pc.stopped, at, by, ...rest });
