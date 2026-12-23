@@ -536,6 +536,17 @@ test('sending goes on when a read never returns, without what was cancelled', as
   assert.deepEqual(t.sent, ['y']);
 });
 
+test('a cancelled message leaves the screen when this device cannot be read', async () => {
+  const t = screenTab(disk(), [item('x'), item('y')], [message('x'), message('y')]);
+  t.peek = async () => {
+    throw new Error('cannot read');
+  };
+  await t.take(notice({ gone: ['x'], cancelled: ['x'] }));
+  assert.deepEqual(t.outbox.current.map((o) => o.id), ['y']);
+  assert.deepEqual(t.rows.map((m) => m.id), ['y']);
+  assert.equal(t.writes, 0);
+});
+
 test('sending goes on when a write is never done', async () => {
   const t = screenTab(disk(), [item('x')], [message('x')], short);
   t.written = never;

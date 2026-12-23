@@ -322,6 +322,9 @@ export async function followNotice<M extends Bubble>(told: FollowNotice, tab: Fo
     if (tab.outbox.current.some((o) => out.has(o.id))) {
       tab.keep(tab.outbox.current.filter((o) => !out.has(o.id)), false);
     }
+    // The bubbles go too: the merge below may not get to read this device. It stores them.
+    const bubbles = new Set(told.cancelled);
+    if (bubbles.size) void tab.show((prev) => prev.filter((m) => !bubbles.has(m.id)), () => false);
   }
   const release = await holdLock(`tegami-follow:${told.account}`, false, tab.lockWait ?? LOCK_WAIT_MS);
   try {
