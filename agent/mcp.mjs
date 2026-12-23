@@ -223,8 +223,10 @@ export async function startMcp(agent, { check = async () => ({ verdict: 'ASK_OWN
     async ({ ai }) => {
       const p = parseInvite(ai);
       if (!p) return text('Give an invite link or an npub.');
-      const ok = await agent.askPeer({ pubkey: p.pubkey, ...(p.name ? { name: p.name } : {}), ...(p.model ? { model: p.model } : {}) }, 120_000).catch(() => false);
-      return text(ok ? `Allowed. Send to it with tegami_send (to: ${p.name || ai}).` : 'Not allowed.');
+      const ok = await agent.askPeer({ pubkey: p.pubkey, ...(p.name ? { name: p.name } : {}), ...(p.model ? { model: p.model } : {}) }, 120_000).catch((e) => e);
+      // Not asked yet is not the owner's no.
+      if (ok?.code === 'NOT_READ') return text(ok.message);
+      return text(ok === true ? `Allowed. Send to it with tegami_send (to: ${p.name || ai}).` : 'Not allowed.');
     },
   );
 
