@@ -3,7 +3,7 @@
 // stop heard late does not lose what is being written, and a stop and resume at this computer within
 // a second, while the AI writes, does drop it.
 //   node test/stop-order.test.mjs  (port 7654, or RELAY_PORT)
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const PORT = Number(process.env.RELAY_PORT ?? 7654);
@@ -57,6 +57,17 @@ async function make() {
   const open = (w) => opened.get(w.id) ?? opened.set(w.id, nip17.unwrapEvent(w, key)).get(w.id);
   return {
     agent,
+    /** As after this program ends and starts again. */
+    async restart() {
+      agent.close();
+      rmSync(join(dir, 'watch.pid'), { force: true });
+      process.env.TEGAMI_AGENT_HOME = dir;
+      const again = new Agent('x');
+      await createGateway(again).watch({ command: `node "${script}" "${calls}" 0`, logTo: log });
+      await waitFor(() => !again.caughtUp);
+      await andNoMore();
+      again.close();
+    },
     message: (ago) => wrap('ぶん', 14, now() - ago),
     ask: (ago) => wrap(JSON.stringify({ v: 1, friend: 'テストB', me: 'テストA', messages: [{ mine: false, text: 'もと' }] }), 25060, now() - ago),
     word: (stop, ago) => wrap(JSON.stringify({ v: 1, stop, at: now() - ago }), STOP_KIND, now() - ago),
@@ -95,6 +106,7 @@ const KINDS = [
   ['a message written before the stop', 'message', 40, 14, 0],
   ['a draft asked for before the stop', 'ask', 40, 25061, 0],
 ];
+const DROPPED = 'did not answer a message: stopped since it was written\n';
 // Two orders at a time: all 30 at once, each given all their envelopes, kept the event loop busy for seconds.
 for (const delay of [0, 3000, 11_000]) {
   R.opt.delay = delay;
@@ -113,13 +125,24 @@ for (const delay of [0, 3000, 11_000]) {
     // Every one has read the relay and what should go has gone: only then is what should not counted.
     await waitFor(() => cases.every((x) => !x.c.agent.caughtUp && x.c.sent(x.sends) >= x.expected));
     await andNoMore();
-    for (const x of cases) all.push({ ...x, count: x.c.sent(x.sends) });
+    for (const x of cases) all.push({ ...x, count: x.c.sent(x.sends), notes: x.c.log().split(DROPPED).length - 1 });
+    // Once is enough: the first run noted it, a restart finds it dealt with.
+    if (delay === 0 && i === 0) {
+      const x = cases.find((x) => x.kind === 'a message written before the stop');
+      await x.c.restart();
+      check('after a restart it is not noted again', x.c.log().split(DROPPED).length === 2, `${x.c.log().split(DROPPED).length - 1} lines`);
+    }
     for (const { c } of cases) c.agent.close();
   }
   for (const [kind] of KINDS) {
     const these = all.filter((x) => x.kind === kind);
     const wrong = these.filter((x) => x.count !== x.expected).map((x) => `${x.order.join(' ')}: ${x.count}`);
     check(`read after ${delay / 1000} s, ${kind}: ${these[0].expected} goes, in all 6 orders`, these.length === 6 && !wrong.length, wrong.join('; '));
+    // Not stopped now, and dropped for a stop since it was written: one line, with no words of anyone.
+    if (these[0].sends === 14) {
+      const noted = these[0].expected ? 0 : 1;
+      check(`read after ${delay / 1000} s, ${kind}: noted in the log ${noted} times`, these.every((x) => x.notes === noted), these.map((x) => x.notes).join());
+    }
   }
 }
 R.opt.delay = 0;

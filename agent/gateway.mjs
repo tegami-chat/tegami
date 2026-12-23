@@ -486,7 +486,10 @@ export function createGateway(agent) {
       // later either (no flood after resume, no reply after a restart).
       if (stoppedSince(m.at)) {
         sayUnreadable();
-        if (!agent.state.replied.includes(m.id)) markReplied([m]);
+        if (agent.state.replied.includes(m.id)) return;
+        // Said when not stopped now: a device with a slow clock may have written it after the resume.
+        if (!agent.stopped) log('did not answer a message: stopped since it was written');
+        markReplied([m]);
         return;
       }
       if (!agent.mayReply(m.from)) return;
