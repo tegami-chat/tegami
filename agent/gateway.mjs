@@ -210,11 +210,23 @@ export function createGateway(agent) {
     const write = responder(typeof command === 'string' ? command : undefined);
     // The replies, drafts and checks being written now: the owner's stop ends their programs and requests.
     const writing = new Set();
+    // Stopped because stop.json cannot be read is not the owner's doing: the log says which, once.
+    let toldUnreadable = false;
+    const sayUnreadable = () => {
+      const is = agent.stopUnreadable;
+      if (is && !toldUnreadable) log('stopped: stop.json cannot be read. Resume this AI in the app and it answers again');
+      toldUnreadable = is;
+      return is;
+    };
     const reply = async (prompt, opts) => {
       const halt = new AbortController();
       writing.add(halt);
       // `tegami-agent stop` is another process writing stop.json: nothing tells this one, so it looks.
-      const look = setInterval(() => agent.stopped && halt.abort(), 1000);
+      const look = setInterval(() => {
+        if (!agent.stopped) return;
+        sayUnreadable();
+        halt.abort();
+      }, 1000);
       try {
         return await write(prompt, { ...opts, signal: halt.signal });
       } finally {
@@ -257,6 +269,7 @@ export function createGateway(agent) {
       // Stopped by the owner, now or when this was written: not answered now, and not later either
       // (no flood after resume, no reply after a restart).
       if (agent.stopped || agent.wasStopped(m.at)) {
+        sayUnreadable();
         if (!agent.state.replied.includes(m.id)) markReplied([m]);
         return;
       }
@@ -306,7 +319,7 @@ export function createGateway(agent) {
       }
       if (a.at < Math.floor(Date.now() / 1000) - DRAFT_TTL) return;
       if (agent.stopped) {
-        log('ignored a draft request: stopped by the owner');
+        if (!sayUnreadable()) log('ignored a draft request: stopped by the owner');
         return;
       }
       const ask = parseAsk(a.content);
@@ -315,7 +328,7 @@ export function createGateway(agent) {
       const name = shortId(a.from);
       drafting = drafting.then(async () => {
         // It may have waited its turn: the owner may have pressed stop since.
-        if (agent.stopped) return log(`did not make a reply draft for ${name}: stopped by the owner`);
+        if (agent.stopped) return void (sayUnreadable() || log(`did not make a reply draft for ${name}: stopped by the owner`));
         const prompt = draftPrompt(ask);
         try {
           const text = await reply(prompt, { draft: true });
@@ -482,7 +495,7 @@ export function createGateway(agent) {
     const ownerFile = ownerFileNote(config, command);
     if (ownerFile) log(ownerFile);
     log(agent.recordsLine());
-    if (agent.stopped) log('stopped by the owner: no replies until resumed (tegami-agent resume, or the app)');
+    if (!sayUnreadable() && agent.stopped) log('stopped by the owner: no replies until resumed (tegami-agent resume, or the app)');
     if (!agent.owner) log('no owner yet: pair with the app (tegami-agent pair), and this AI answers no one until then');
     else if (!agent.ownerCard) log("no good card from the owner's app for this AI (it runs out after 30 days): no replies until the app is opened and sends one");
     log(`${agent.profile.name} is listening. Owner: ${agent.owner ? shortId(agent.owner.pubkey) : 'nobody yet'}. Also answered: ${agent.allowed.length}`);
