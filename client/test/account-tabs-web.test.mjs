@@ -1011,6 +1011,53 @@ async function restorePressedTwice(browser) {
   await waitOpen(p);
 }
 
+// ----- 16. 復旧コードの確認が返らない時 -----
+
+async function restoreNeverAnswers(browser) {
+  const u = await newUser(browser, { prf: true });
+  const p = u.page;
+  await button(p, 'アカウントを作成').click();
+  const shown = p.getByTestId('recovery-code');
+  await shown.waitFor();
+  const code = (await shown.innerText()).trim();
+  await waitOpen(p);
+  await p.waitForTimeout(5000);
+  // 控えの答えを、時間切れより後まで返さない。
+  await p.route('**/backup/*', async (route) => {
+    await new Promise((r) => setTimeout(r, 26_000));
+    await route.continue().catch(() => {});
+  });
+  await p.goto(ORIGIN + '/');
+  await p.getByRole('button', { name: 'パスキーを使えない時は復旧コードで戻す', exact: true }).click();
+  await p.getByPlaceholder('復旧コード', { exact: true }).fill(code);
+  await button(p, '復旧する').click();
+  await button(p, '確認中').waitFor();
+  assert(await button(p, 'ロックを解除').isDisabled(), '確認中なのに「ロックを解除」が押せる見た目のまま');
+  const creates = await p.evaluate(() => window.__creates || 0);
+  await waitText(p, 'コードが正しくありません', 24_000);
+  assert(!(await button(p, 'ロックを解除').isDisabled()), '時間切れの後も「ロックを解除」が押せない');
+  assert(!(await button(p, '復旧する').isDisabled()), '時間切れの後も「復旧する」が押せない');
+  // 遅れて届く答えは、何も変えない。
+  await p.waitForTimeout(8000);
+  assert((await p.evaluate(() => window.__creates || 0)) === creates, '時間切れの後の答えで、パスキーを作った');
+  assert(await button(p, 'ロックを解除').isVisible(), '時間切れの後の答えで、画面が変わった');
+
+  // 追加の画面：確認中でもキャンセルできる。
+  await p.unroute('**/backup/*');
+  await button(p, 'ロックを解除').click();
+  await waitOpen(p);
+  await startAdding(p);
+  await p.route('**/backup/*', () => {});
+  await button(p, '復旧コードを入力').click();
+  await p.getByPlaceholder('復旧コード', { exact: true }).fill(code);
+  await button(p, '復旧する').click();
+  await button(p, '確認中').waitFor();
+  assert(await button(p, 'アカウントを作成').isDisabled(), '確認中なのに「アカウントを作成」が押せる見た目のまま');
+  assert(await button(p, 'パスキーでログイン').isDisabled(), '確認中なのに「パスキーでログイン」が押せる見た目のまま');
+  await button(p, 'キャンセル').click();
+  await button(p, 'ロックを解除').or(p.getByRole('button', { name: '友だち追加' })).or(p.getByRole('tab').first()).first().waitFor();
+}
+
 // ---------- 実行 ----------
 
 async function main() {
@@ -1051,6 +1098,7 @@ async function main() {
     await test('12', '「アカウントを作成」を2回押しても、パスキーは1回だけ作る', () => createdTwice(browser));
     await test('13', '新しいアカウントの保存をやり直しても、前の形の記録が読める', () => plainThenRetry(browser));
     await test('10', '片方のタブだけにある受信済みの文は、そのタブの送信の後も残る', () => onlyOneTabHasIt(browser));
+    await test('16', '復旧コードの確認が返らなければ時間切れで失敗になり、ボタンが戻る', () => restoreNeverAnswers(browser));
     await test('9', '「パスキーを使わずに始める」を2回押しても、1回だけ始まる', () => pressedTwice(browser));
     await test('14', 'パスキーのログインに失敗した画面で別のアカウントを受け取っても、戻した鍵の控えは変わらない', () => restoredKeysStay(browser));
     await test('15', 'ロック画面の「復旧する」を2回押しても、パスキーは1回だけ作る', () => restorePressedTwice(browser));

@@ -188,17 +188,32 @@ export async function getWrap(slotId: string): Promise<string | null> {
   return res.text();
 }
 
+// How long the backup may take to arrive, body included (the same wait as for the inbox read).
+const RESTORE_WAIT_MS = 20_000;
+
 /** On a new device: fetches and opens the backup for this code. */
 export async function restoreFromCode(code: string): Promise<{ bundle: Bundle; keys: RecoveryKeys }> {
   const keys = await deriveKeys(code);
-  let res: Response;
+  const give = new AbortController();
+  const late = setTimeout(() => give.abort(), RESTORE_WAIT_MS);
+  let body: string;
   try {
-    res = await fetch(`${relayHttp()}/backup/${keys.id}`);
-  } catch (e) {
-    throw new RecoveryError(`network: ${(e as Error)?.message ?? e}`);
+    let res: Response;
+    try {
+      res = await fetch(`${relayHttp()}/backup/${keys.id}`, { signal: give.signal });
+    } catch (e) {
+      throw new RecoveryError(`network: ${(e as Error)?.message ?? e}`);
+    }
+    if (!res.ok) throw new RecoveryError(res.status === 404 ? 'not found' : `relay said ${res.status}`);
+    try {
+      body = await res.text();
+    } catch (e) {
+      throw new RecoveryError(`network: ${(e as Error)?.message ?? e}`);
+    }
+  } finally {
+    clearTimeout(late);
   }
-  if (!res.ok) throw new RecoveryError(res.status === 404 ? 'not found' : `relay said ${res.status}`);
-  return { bundle: await openBackup(keys, await res.text()), keys };
+  return { bundle: await openBackup(keys, body), keys };
 }
 
 // A restore waiting for the person to protect the key on this device. Recovery stays on

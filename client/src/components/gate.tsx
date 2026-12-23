@@ -81,6 +81,8 @@ export function Gate({ locked }: { locked: boolean }) {
   async function restore() {
     if (starting.current) return;
     starting.current = true;
+    // The other buttons wait on the same guard: they look off meanwhile.
+    setBusy(true);
     setRestoring('checking');
     try {
       const { bundle, keys } = await restoreFromCode(code);
@@ -104,6 +106,7 @@ export function Gate({ locked }: { locked: boolean }) {
       setRestoring('failed');
     } finally {
       starting.current = false;
+      setBusy(false);
     }
   }
   const moved = moving?.state === 'ready' ? moving.bundle : undefined;
@@ -299,7 +302,7 @@ export function Gate({ locked }: { locked: boolean }) {
               <Text style={s.primaryText}>保存先を選び直す</Text>
             </Pressable>
           )}
-          <Pressable style={s.secondary} onPress={beginWithoutPasskey} disabled={busy} role="button">
+          <Pressable style={[s.secondary, busy && s.busy]} onPress={beginWithoutPasskey} disabled={busy} role="button">
             <Text style={s.secondaryText}>パスキーを使わずに始める</Text>
           </Pressable>
           <Text style={s.small}>{Platform.OS === 'web' ? 'パスキーを使わない時は、秘密鍵をこのブラウザの中だけに保存します。' : 'パスキーを使わない時は、秘密鍵をこの端末の中だけに保存します。'}</Text>
@@ -328,7 +331,7 @@ export function Gate({ locked }: { locked: boolean }) {
                   autoComplete="off"
                   autoFocus
                 />
-                <Pressable style={s.secondary} onPress={restore} disabled={!code.trim() || restoring === 'checking'} role="button">
+                <Pressable style={[s.secondary, busy && s.busy]} onPress={restore} disabled={!code.trim() || busy} role="button">
                   <Text style={s.secondaryText}>{restoring === 'checking' ? '確認中' : '復旧する'}</Text>
                 </Pressable>
                 {restoring === 'failed' && <Text style={s.notice}>コードが正しくありません。もう一度確認してください。</Text>}
@@ -397,7 +400,7 @@ export function Gate({ locked }: { locked: boolean }) {
               autoComplete="off"
               autoFocus
             />
-            <Pressable style={s.secondary} onPress={restore} disabled={!code.trim() || restoring === 'checking'} role="button">
+            <Pressable style={[s.secondary, busy && s.busy]} onPress={restore} disabled={!code.trim() || busy} role="button">
               <Text style={s.secondaryText}>{restoring === 'checking' ? '確認中' : '復旧する'}</Text>
             </Pressable>
             {restoring === 'failed' && <Text style={s.notice}>コードが正しくありません。もう一度確認してください。</Text>}
