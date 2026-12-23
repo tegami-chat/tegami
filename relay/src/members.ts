@@ -29,6 +29,8 @@ export const INVITE_MEMORY_SECONDS = 90 * 24 * 60 * 60;
 // How many levels down the invite tree an operator action follows (invitees, their invitees, ...). A chain
 // of invited keys can be made by hand, so stopping only the first level lets a stopped key's helpers go on.
 export const MAX_INVITE_DEPTH = 10;
+// How far branch() follows a chain up before counting it with all other chains this long.
+const MAX_BRANCH_STEPS = 1000;
 // Most keys one action reaches through the tree: a bound on the work, and on a mistake.
 const MAX_INVITE_TREE_KEYS = 5000;
 const CODE_ALPHABET = 'abcdefghijkmnpqrstuvwxyz23456789';
@@ -175,16 +177,20 @@ export class Members {
    * Which branch of the invite tree `sender` belongs to, as `recipient` sees it: follow "invited by" up from the
    * sender; the last key before reaching the recipient or one of those who (directly or not) invited the
    * recipient, or else the top. So a top that many people share does not make all of them one group. A sender
-   * who is one of those is their own branch.
+   * who is one of those is their own branch. Unlike root(), not cut at MAX_INVITE_DEPTH: a long chain is still one
+   * branch. A key is visited once (a loop in the rows ends), and past MAX_BRANCH_STEPS all chains are one branch.
    */
   branch(sender: string, recipient: string): string {
     const up = (k: string) => this.sql.exec('SELECT invited_by FROM members WHERE pubkey = ?', k).toArray()[0]?.invited_by as string | null | undefined;
     const above = new Set([recipient]);
-    for (let i = 0, k = up(recipient); k && i <= MAX_INVITE_DEPTH; i++, k = up(k)) above.add(k);
+    for (let k = up(recipient); k && !above.has(k) && above.size <= MAX_BRANCH_STEPS; k = up(k)) above.add(k);
     let k = sender;
-    for (let i = 0; i <= MAX_INVITE_DEPTH && !above.has(k); i++) {
+    const seen = new Set([sender]);
+    while (!above.has(k)) {
       const next = up(k);
-      if (!next || next === k || above.has(next)) break;
+      if (!next || seen.has(next) || above.has(next)) break;
+      if (seen.size > MAX_BRANCH_STEPS) return 'deep';
+      seen.add(next);
       k = next;
     }
     return k;

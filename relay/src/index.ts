@@ -21,7 +21,9 @@
 // - Each envelope is marked when the recipient had not written to its sender that day (one bit, not who
 //   the sender is). Once MAX_STRANGER_BOX such envelopes wait for one person, each branch of the invite tree
 //   (Members.branch) may add only STRANGER_BRANCH_PER_DAY a day (counted in memory only), so people the person
-//   does not know cannot take the whole mailbox, nor keep everyone else out of it. Envelopes from keys
+//   does not know cannot take the whole mailbox, nor keep everyone else out of it. That daily number is a
+//   guide, not a limit (it starts again from zero when the relay rests); the limit is MAX_STRANGER_TOTAL,
+//   counted in the database, so the rest of the mailbox stays for people the recipient writes to. Envelopes from keys
 //   registered without an invite have their own cap (MAX_OPEN_MAILBOX) and are not counted here. Bytes saved
 //   per sending key and per invite tree are counted per day (memory only).
 //
@@ -91,6 +93,7 @@ type TestOpts = {
   readBytes?: number; // a key's budget of bytes read (burst, filled again in 4 seconds)
   strangerBox?: number; // MAX_STRANGER_BOX
   strangerBranch?: number; // STRANGER_BRANCH_PER_DAY
+  strangerTotal?: number; // MAX_STRANGER_TOTAL
   senderBytes?: number; // ENVELOPE_BYTES_PER_KEY_PER_DAY
   treeBytes?: number; // ENVELOPE_BYTES_PER_TREE_PER_DAY
   dbSize?: number; // DB_NEARLY_FULL_BYTES
@@ -215,6 +218,9 @@ const FRIEND_PUSH_PER_PAIR: Rate = { burst: 10, perSecond: 10 / 60 };
 const FRIEND_PUSH_PER_HOUR: Rate = { burst: 300, perSecond: 300 / 3600 };
 // Bytes one key may upload in a day (memory only), on top of the burst limit above: stops slow, steady filling of storage.
 const FILE_BYTES_PER_KEY_PER_DAY = 200e6;
+// Envelopes from senders the recipient had not written to that day, waiting for one person, from all branches
+// together: half of MAX_MAILBOX. Counted in the database, unlike the daily number for each branch.
+const MAX_STRANGER_TOTAL = 5_000;
 // Envelopes from keys registered without an invite, waiting for one person. Their app
 // shows them only from friends, so a stranger cannot fill someone's mailbox with them.
 const MAX_OPEN_MAILBOX = 200;
@@ -279,7 +285,7 @@ const INFO = {
   // relay cannot read them or find one without the recovery code.
   keeps: {
     envelopes:
-      'Gift-wrapped messages (kind 1059), deleted 30 days after they arrive. Each has one mark: whether the recipient had written to its sender that day (not who the sender is). Once more than 1,000 envelopes from senders the recipient has not written to that day are waiting, up to 100 a day are accepted from each group of senders, grouped by following who invited whom. Envelopes from accounts registered without an invite are accepted up to 200 waiting per recipient.',
+      'Gift-wrapped messages (kind 1059), deleted 30 days after they arrive. Each has one mark: whether the recipient had written to its sender that day (not who the sender is). Once more than 1,000 envelopes from senders the recipient has not written to that day are waiting, about 100 a day are accepted from each group of senders, grouped by following who invited whom (a guide, not a fixed limit: the number for each group is kept in memory only and starts again from zero when the relay rests), and none while 5,000 are waiting. Envelopes from accounts registered without an invite are accepted up to 200 waiting per recipient. At most 10,000 envelopes wait for one recipient.',
     files: 'Encrypted photos and files, deleted after 30 days. Nothing about the uploader.',
     members:
       'Registered keys: the key, whether it registered with an invite or without one, when, and whether it is stopped. Who invited whom is forgotten after 90 days; a mark that the key joined with an invite stays. Each inviting key has one invite code.',
@@ -556,6 +562,7 @@ export class Relay extends DurableObject<Env> {
     }
     // Counting the waiting envelopes from strangers must not scan the whole mailbox for each new one.
     this.sql.exec('CREATE INDEX IF NOT EXISTS events_stranger ON events (p) WHERE stranger = 1');
+    this.sql.exec('CREATE INDEX IF NOT EXISTS events_stranger_box ON events (p) WHERE stranger = 1 AND open = 0');
     this.members = new Members(this.sql);
     this.ai = new AiKeys(this.sql);
     this.reports = new Reports(this.sql);
@@ -1733,6 +1740,7 @@ export class Relay extends DurableObject<Env> {
     const perBranch = att.t?.strangerBranch ?? STRANGER_BRANCH_PER_DAY;
     if (stranger && !open) {
       const waiting = this.sql.exec('SELECT COUNT(*) AS n FROM events WHERE p = ? AND stranger = 1 AND open = 0', p).one().n as number;
+      if (waiting >= (att.t?.strangerTotal ?? MAX_STRANGER_TOTAL)) return reply(false, 'rate-limited: the recipient has too many waiting messages from people they have not written to');
       if (waiting >= (att.t?.strangerBox ?? MAX_STRANGER_BOX)) {
         branch = p + this.members.branch(att.pubkey, p);
         if (this.strangerBranchDay.peek(branch) >= perBranch) return reply(false, 'rate-limited: the recipient has too many waiting messages from people they have not written to');
