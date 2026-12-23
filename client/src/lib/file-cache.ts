@@ -146,6 +146,18 @@ export async function keptFile(id: string): Promise<Blob | undefined> {
 }
 
 /**
+ * The copy kept on this device, for sending it: null when there is none (or none this account can read).
+ * Throws when it could not be read this time, so it may work later.
+ */
+export async function findKept(id: string): Promise<Blob | null> {
+  const account = atRestAccount();
+  if (!account) throw new Error('not open');
+  const hit = await cached(id);
+  if (atRestAccount() !== account) throw new Error('not open');
+  return hit ?? null;
+}
+
+/**
  * Copies a file kept for another account into account `to` (the open one), sealed with its key, and reads it
  * back. False when there is nothing to copy; throws when it could not be copied.
  */

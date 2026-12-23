@@ -89,10 +89,10 @@ import {
 import { clearNewMark } from './sw-store';
 import { createDeviceVault, deviceVaultAvailable, openDeviceVault, type DeviceVault } from './device-vault';
 import { setCrashReports } from './crash';
-import { MAX_FILE_BYTES, deleteStampFile, encryptAndUpload, fileFromRumor, fileTags, forgetFile, isKeptStamp, isStampRumor, keepSent, keepSentHeld, keptFile, openFile, sealLegacyFiles, shrinkAvatar, shrinkImage, shrinkStamp, uploadStamp, validFileName, validFileRef, type FileRef, copyKept } from './files';
+import { MAX_FILE_BYTES, deleteStampFile, encryptAndUpload, fileFromRumor, fileTags, forgetFile, isKeptStamp, isStampRumor, keepSent, keepSentHeld, keptFile, findKept, openFile, sealLegacyFiles, shrinkAvatar, shrinkImage, shrinkStamp, uploadStamp, validFileName, validFileRef, type FileRef, copyKept } from './files';
 import { announcePhoto, backoff, holdLock, leaveSend, loadOutbox, onPhotoTaken, photoLock, publishOne, readyToSend, receiveLateSends, saveOutbox, sendRound, takenPhoto, type Outgoing, type PhotoTaken, type Tried } from './outbox';
 import { isScopeClosed, keyFor, load, openScope, save as saveDeviceWide, watchKeySlot, type Scope } from './storage';
-import { flushAtRest, heldText, holdAtRest, openAtRest, type Held, readStored, written } from './at-rest';
+import { flushAtRest, heldText, holdAtRest, openAtRest, type Held, peekStored, readStored, written } from './at-rest';
 import { replaceAiPermissions, useAiPermissions } from './ai-permissions';
 import { adoptChatDefaults, chatDefaultsDone, freezeBeforeAccountChange, migrateChatDefaults } from './ai-chat-defaults';
 import { chatReadTable, onChatReadChanged, replaceChatReadTable } from './ai-optout';
@@ -2182,30 +2182,52 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     return ran && written(...keys);
   }, []);
 
-  /** Another tab uploaded this photo: it sends the message, and the entry and bubble here follow. */
+  /**
+   * Another tab uploaded this photo. The entry and bubble here follow what that tab stored, so that a save from
+   * this tab keeps its envelopes (either tab may send them: the ids are the same). Answers the entry to send,
+   * 'sent' when it has gone, 'unread' when the stored records could not be read, and 'none' when they hold
+   * neither the entry nor a sent message (the entry here stays).
+   */
   const takePhoto = useCallback(
-    async ({ account, localId, rumorId }: PhotoTaken) => {
+    async ({ account, localId, rumorId }: PhotoTaken): Promise<Outgoing | 'sent' | 'unread' | 'none'> => {
       const waits = () => scope.alive() && account === scope.id && outbox.current.some((o) => o.id === localId);
-      if (!waits()) return;
-      // The message with its file, as that tab stored it before telling.
-      const theirs = await readStored(k('messages')).then(
-        (json) => (JSON.parse(json ?? '[]') as Message[]).find((m) => m.id === rumorId),
-        () => undefined,
-      );
-      if (!waits()) return;
-      // In memory only: the stored outbox is that tab's, which still has the envelopes to send.
-      outbox.current = outbox.current.filter((o) => o.id !== localId);
+      const already = () => outbox.current.find((o) => o.id === rumorId) ?? 'sent';
+      if (!waits()) return already();
+      // Read before anything is written from here. The outbox first: that tab takes the entry out once it
+      // has sent it, and takes the mark off the message after.
+      let item: Outgoing | undefined;
+      let theirs: Message | undefined;
+      try {
+        item = (JSON.parse((await peekStored(k('outbox'))) ?? '[]') as Outgoing[]).find((o) => o.id === rumorId);
+        theirs = (JSON.parse((await peekStored(k('messages'))) ?? '[]') as Message[]).find((m) => m.id === rumorId);
+      } catch {
+        return 'unread';
+      }
+      if (!waits()) return already();
+      if (!item && (!theirs || theirs.pending)) return 'none';
+      const rest = outbox.current.filter((o) => o.id !== localId);
+      if (item) saveBox([...rest, item].sort((a, b) => a.at - b.at));
+      else outbox.current = rest;
       setMessages((prev) => {
         const mine = prev.find((m) => m.id === localId);
         if (!mine) return prev;
+        let shown: Message = theirs ?? { ...mine, id: rumorId };
+        if (!item) shown = { ...shown, pending: undefined };
         // The relay may have brought the message here already.
-        const { pending: _, ...shown } = theirs ?? { ...mine, id: rumorId };
         const next = prev.some((m) => m.id === rumorId) ? prev.filter((m) => m.id !== localId) : prev.map((m) => (m.id === localId ? shown : m));
         save(k('messages'), next);
         return next;
       });
+      return item ?? 'sent';
     },
-    [],
+    [saveBox],
+  );
+  /** takePhoto for a notice as it comes: what is taken over is sent from here too, in case that tab cannot. */
+  const followPhoto = useCallback(
+    async (told: PhotoTaken) => {
+      if (typeof (await takePhoto(told)) === 'object') void flushRef.current();
+    },
+    [takePhoto],
   );
 
   /** Leaves an entry to the tab that holds its lock, and looks again once it lets go. */
@@ -2236,9 +2258,14 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       // A group that was left takes nothing: found out before uploading again for nothing.
       const group = groupsRef.current.find((g) => g.id === cur.peer);
       if (gidOf(cur.peer) && (!group?.gid || group.left)) return 'never';
-      const kept = await keptFile(cur.id);
-      if (!kept) return 'never';
-      const bytes = new Uint8Array(await kept.arrayBuffer());
+      let bytes: Uint8Array<ArrayBuffer>;
+      try {
+        const kept = await findKept(cur.id);
+        if (!kept) return 'never';
+        bytes = new Uint8Array(await kept.arrayBuffer());
+      } catch {
+        return 'later';
+      }
       let file: FileRef;
       try {
         file = await encryptAndUpload(bytes, cur.photo.type, secret, cur.photo.dim, {
@@ -2294,11 +2321,10 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         }
         try {
           const told = takenPhoto(cur.id);
-          if (told) {
-            await takePhoto(told);
-            return 'sent';
-          }
-          const made = await uploadWaiting(cur);
+          const taken = told ? await takePhoto(told) : 'none';
+          if (taken === 'sent') return 'sent';
+          if (taken === 'unread') return 'later';
+          const made = taken === 'none' ? await uploadWaiting(cur) : taken;
           if (typeof made === 'string') return made;
           cur = made;
         } finally {
@@ -2374,10 +2400,10 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     // Told before this account's outbox was loaded.
     for (const item of outbox.current) {
       const told = takenPhoto(item.id);
-      if (told) void takePhoto(told);
+      if (told) void followPhoto(told);
     }
-    return onPhotoTaken((told) => void takePhoto(told));
-  }, [secret, me, takePhoto]);
+    return onPhotoTaken((told) => void followPhoto(told));
+  }, [secret, me, followPhoto]);
   // A send this account began before a switch, ending after it was opened again.
   useEffect(() => {
     if (!secret || !me) return;

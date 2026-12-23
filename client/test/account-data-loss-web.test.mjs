@@ -5,7 +5,7 @@
 // どの場合も「直した後のあるべき動き」を確かめる。
 //
 // 使い方：node test/account-data-loss-web.test.mjs [--skip-build] [--only=1,3b]
-//   --only は場合の番号の前方一致（1 は 1 から 1d、3 は 3a から 3h）。
+//   --only は場合の番号の前方一致（1 は 1 から 1e、3 は 3a から 3h）。
 //   番地は RELAY_PORT（既定 7481）と WEB_PORT（既定 7482）で変える。書き出しに番地が焼き込まれるので、
 //   変えた時は書き出し直す。手元のリレー（dev/relay.mjs、保存はメモリの中だけ）を毎回新しく起動する。
 //   localhost 以外の名前は引けないようにした Chrome を使う。Google Chrome が要る（CHROME_PATH で変えられる）。
@@ -848,6 +848,57 @@ async function moveNewGroup(browser) {
   await waitText(u.page, 'グループの最初の発言');
 }
 
+/** 写真を上げたタブが送る前に通信を断たれ、もう一方のタブで文を送ってから、そのタブを閉じる。 */
+async function cutBeforeSend(browser) {
+  const u = await newUser(browser);
+  const p = u.page;
+  // このタブだけ、切った後はリレーとのやり取りを両方向とも捨てる。
+  let cut = false;
+  await p.routeWebSocket(new RegExp(`localhost:${RELAY_PORT}`), (ws) => {
+    const server = ws.connectToServer();
+    ws.onMessage((m) => void (cut || server.send(m)));
+    server.onMessage((m) => void (cut || ws.send(m)));
+  });
+  await createPlain(p);
+  await nameSelf(p, 'テストA');
+  const friend = await befriend(p, 'ともだちC');
+  await say(p, '元の手紙');
+  await settle(p, 'tegami.');
+  const upload = await delay(u.context, `${RELAY}/upload`, 'PUT', 8000);
+  await pickPhoto(p);
+  for (let i = 0; i < 100 && !upload.count; i++) await sleep(100);
+  assert(upload.count === 1, `準備：写真の上げ始めが来ていない（${upload.count} 回）`);
+  cut = true;
+
+  const q = await u.context.newPage();
+  q.on('pageerror', (e) => console.log('    page error:', e.message));
+  q.setDefaultTimeout(20000);
+  await q.goto(ORIGIN + '/');
+  await unlockIfAsked(q);
+  await openChatFromList(q, 'ともだちC');
+  assert(upload.done === 0, '準備：2つ目を開く前に上げ終わった');
+  // 1つ目が上げ終えて、写真の封筒が保存されるまで待つ。2つ目に知らせが届く分も少し待つ。
+  for (let i = 0; i < 200 && !upload.done; i++) await sleep(100);
+  await q.waitForTimeout(2000);
+  await say(q, '2つ目からの手紙');
+  await q.waitForTimeout(1000);
+  await p.close();
+
+  for (let i = 0; i < 200 && !(await photosAt(friend)).length; i++) await sleep(100);
+  await q.waitForTimeout(5000);
+  const photos = await photosAt(friend);
+  assert(photos.length === 1, `相手に届いた写真の封筒が ${photos.length} 通（1通のはず。上げた回数 ${upload.count}）`);
+  assert(upload.count === 1, `写真を ${upload.count} 回上げた（1回のはず）`);
+  await q.goto(ORIGIN + '/');
+  await unlockIfAsked(q);
+  await q.waitForTimeout(1500);
+  const after = await kept(q, 'tegami.');
+  assert(
+    after.files.length === 1 && !after.files[0].pending && !after.outbox.length && after.files[0].id === photos[0].id,
+    `開き直した後の写真が正しくない：${describe(after)}、pending=${after.files[0]?.pending}、outbox ${after.outbox.length} 件`,
+  );
+}
+
 // ---------- 実行 ----------
 
 async function main() {
@@ -870,6 +921,7 @@ async function main() {
     await test('1b', '写真を小さくしている途中で切り替えても同じ', () => switchWhileSending(browser, 'shrink'));
     await test('1c', '2つのタブで開いていても、上げている途中の写真は相手に1通だけ届く', () => twoTabs(browser, false));
     await test('1d', '上げている途中でそのタブを閉じると、もう一方のタブが1通だけ送る', () => twoTabs(browser, true));
+    await test('1e', '上げたタブが送る前に通信を断たれ、もう一方で文を送ってから閉じても、写真は1通届く', () => cutBeforeSend(browser));
     await test('2', 'パスキーでのログインをキャンセルしても、元のアカウントの鍵は変わらない', () => cancelPasskeyLogin(browser));
     await test('2b', 'パスキーを使わない新規作成をキャンセルしても、元のアカウントの鍵は変わらない', () => cancelPlainCreate(browser));
     await test('3a', '引っ越し（通常）：手紙と写真が写り、古いアカウントが消える', () => moveNormal(browser));

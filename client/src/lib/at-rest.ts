@@ -364,6 +364,18 @@ export async function readStored(key: string): Promise<string | null> {
   return record ? dec.decode(await decryptWith(s.key, key, record)) : null;
 }
 
+/**
+ * Like readStored, but nothing of this tab is written first: for a name another tab has just saved, which an
+ * older copy here would cover. Throws when it cannot be read.
+ */
+export async function peekStored(key: string): Promise<string | null> {
+  const s = cur;
+  if (!s || !s.cache.has(key)) throw new ScopeClosed();
+  await s.chain;
+  const record = await getRecord(key);
+  return record ? dec.decode(await decryptWith(s.key, key, record)) : null;
+}
+
 /** Decrypts bytes sealed under another account's secret key (a move copies its files). Null when unreadable. */
 export async function openBytesWith(secret: Uint8Array, aad: string, rec: unknown): Promise<Uint8Array | null> {
   try {

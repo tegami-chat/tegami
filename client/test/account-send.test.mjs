@@ -27,6 +27,7 @@ const A = await import('../src/lib/at-rest.ts');
 const S = await import('../src/lib/storage.ts');
 const O = await import('../src/lib/outbox.ts');
 const { k, load, save, setStorageAccount } = S;
+const F = await import('../src/lib/file-cache.ts');
 
 const SECRET = new Uint8Array(32).fill(7);
 const OTHER = new Uint8Array(32).fill(8);
@@ -210,6 +211,41 @@ test('a write that failed is reported, so the only copy of a photo is not droppe
     globalThis.localStorage.setItem = set;
   }
   assert.equal(await A.written(k('outbox')), true);
+});
+
+test('a photo copy that could not be read is told apart from one that is not there', async () => {
+  await open('aa000010', SECRET);
+  const records = new Map();
+  let broken = false;
+  const later = (fn) => queueMicrotask(fn);
+  const request = (result, fails = false) => {
+    const r = {};
+    later(() => (fails ? ((r.error = new Error('read')), r.onerror()) : ((r.result = result), r.onsuccess())));
+    return r;
+  };
+  const transaction = () => {
+    const tx = {
+      objectStore: () => ({
+        get: (key) => request(records.get(key), broken),
+        put: (value, key) => {
+          records.set(key, value);
+          later(() => tx.oncomplete());
+        },
+      }),
+    };
+    return tx;
+  };
+  globalThis.indexedDB = { open: () => request({ close() {}, transaction }) };
+  try {
+    assert.equal(await F.findKept('local:1'), null);
+    await F.keepSent('local:1', new Uint8Array([1, 2, 3]), 'image/jpeg');
+    assert.equal((await F.findKept('local:1')).size, 3);
+    broken = true;
+    await assert.rejects(F.findKept('local:1'), /read/);
+    assert.equal(await F.keptFile('local:1'), undefined);
+  } finally {
+    delete globalThis.indexedDB;
+  }
 });
 
 await chain;
