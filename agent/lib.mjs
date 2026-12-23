@@ -22,7 +22,17 @@ import { finalizeEvent, generateSecretKey, getPublicKey, verifyEvent } from 'nos
 import { bytesToHex, hexToBytes } from 'nostr-tools/utils';
 import WebSocket from 'ws';
 
-useWebSocketImplementation(WebSocket);
+/**
+ * The pool gives up on a connection still being made by closing it and then taking its own error
+ * handler off, so the error `ws` reports for that close would end the program. This one stays on.
+ */
+class RelaySocket extends WebSocket {
+  constructor(...args) {
+    super(...args);
+    this.on('error', () => {});
+  }
+}
+useWebSocketImplementation(RelaySocket);
 
 export const RELAYS = (process.env.TEGAMI_RELAYS ?? 'wss://relay.tegami.chat').split(',');
 export const APP_ORIGIN = 'https://app.tegami.chat';
