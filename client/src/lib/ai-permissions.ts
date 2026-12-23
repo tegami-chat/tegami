@@ -770,7 +770,9 @@ export function expireAiSwitches(at = now()) {
   };
   const sweepTable = (t: Record<string, Switches>, layer: 'ai' | 'friend') =>
     Object.fromEntries(Object.entries(t).map(([id, sw]) => [id, sweep(sw, layer, id)]));
+  // ...p: what is not a switch (the limits on sending) stays as it was.
   const next: AiPermissions = {
+    ...p,
     all: sweep(p.all, 'all'),
     ais: sweepTable(p.ais, 'ai'),
     friends: sweepTable(p.friends, 'friend'),

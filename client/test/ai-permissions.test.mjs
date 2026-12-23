@@ -407,5 +407,12 @@ test('permissions given for a while end when something about the AI changes (end
   assert.equal(P.getAiPermissions().peerAis[`${AI2}>${PEER}`], undefined);
 });
 
+test('a time limit running out keeps the limits on sending', () => {
+  P.setAiLimit('chat', 3);
+  setAiSwitch({ layer: 'all' }, 'read', { until: 100 });
+  P.expireAiSwitches(200);
+  assert.equal(P.getAiPermissions().limits?.chat, 3);
+});
+
 await chain;
 console.log(`\n${n} passed`);
