@@ -21,7 +21,7 @@ import { AI_DRAFT_MESSAGES, markReadNoticeSeen, mayDraft, readNoticeSeen } from 
 import { chatNoAi, nothingToReadText } from '@/lib/ai-optout';
 import { askPhoneAi, phoneChoice, usePhoneKeySaved } from '@/lib/phone-ai/ask';
 import { givePhoneConsent, phoneConsented } from '@/lib/phone-ai/consent';
-import { DRAFT_MESSAGES, PhoneAiRefused, buildDraft, refusalText } from '@/lib/phone-ai/guard';
+import { DRAFT_MESSAGES, PhoneAiRefused, buildDraft, phoneAiStopped, refusalText } from '@/lib/phone-ai/guard';
 import type { ProviderId } from '@/lib/phone-ai/key-store';
 import { ProviderError, getProvider } from '@/lib/phone-ai/providers';
 import { aiStageAllows, getAiPermissions, useAiPermissionsNow } from '@/lib/ai-permissions';
@@ -417,6 +417,11 @@ export default function Chat() {
         }
         const answer = await askPhoneAi({ peer, system: built.system, messages: built.messages });
         if (peerNow.current !== peer) return;
+        // Stopped while the answer was coming: it does not enter the composer.
+        if (phoneAiStopped()) {
+          showToast(refusalText('stopped'), 5000);
+          return;
+        }
         const text = answer.trim();
         if (!text) {
           showToast('返事の下書きが届きませんでした。もう一度試してください。');

@@ -5215,6 +5215,56 @@ async function main() {
       await b.context.close();
     });
 
+    /** a, with a friend's message and a saved (fake) API key whose answers wait until release() is called. */
+    const phoneDraft = async () => {
+      const a = await person(browser, 'テストA');
+      const b = await person(browser, 'テストB');
+      const p = a.page;
+      let release;
+      const held = new Promise((r) => (release = r));
+      const asked = [];
+      await p.route('https://api.anthropic.com/**', async (route) => {
+        const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' };
+        if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+        asked.push(1);
+        await held;
+        return route.fulfill({ status: 200, headers: { ...cors, 'content-type': 'application/json' }, body: JSON.stringify({ content: [{ type: 'text', text: '水曜なら空いています。' }] }) }).catch(() => {});
+      });
+      await befriend(b, a);
+      await b.page.getByPlaceholder('メッセージ').fill('来週どこかで会える？');
+      await button(b.page, '送る').click();
+      await befriend(a, b);
+      await waitText(p, '来週どこかで会える？');
+      await p.goto(ORIGIN + '/ai/phone');
+      await p.getByLabel('APIキー', { exact: true }).fill('sk-ant-test-0000000000000000wxyz');
+      await button(p, 'APIキーを保存').click();
+      await waitText(p, '最後の4文字：wxyz');
+      await p.goto(ORIGIN + '/ai/level?layer=all');
+      await p.getByRole('radio', { name: '返事の下書きを作る', exact: true }).click();
+      const ask = async () => {
+        await p.goto(ORIGIN + `/chat/${b.hex}`);
+        await waitText(p, '来週どこかで会える？');
+        await button(p, 'その他').click();
+        await button(p, 'AIで返事の下書きを作る').click();
+        const ok = button(p, '許可して送る');
+        await ok.waitFor({ timeout: 3000 }).then(() => ok.click()).catch(() => {});
+        for (const end = Date.now() + 8000; !asked.length && Date.now() < end; ) await p.waitForTimeout(100);
+        assert(asked.length === 1, 'the ask did not go out');
+      };
+      return { a, b, p, ask, release };
+    };
+    const composer = (p) => p.getByPlaceholder('メッセージ').inputValue();
+
+    await test('友だちAI: stopped while the phone AI is writing, the draft does not enter the composer', async () => {
+      const { a, b, p, ask, release } = await phoneDraft();
+      await ask();
+      await p.evaluate(() => localStorage.setItem('tegami.ai.stopped', 'true'));
+      release();
+      await p.waitForTimeout(1500);
+      assert((await composer(p)) === '', `the draft entered the composer after the stop: ${await composer(p)}`);
+      for (const w of [a, b]) await w.context.close();
+    });
+
     await test('Limits on sending without asking: over the limit the message waits for 送る; the list marks what an AI sent', async () => {
       const a = await person(browser, 'あおい');
       const b = await person(browser, 'テストB');
