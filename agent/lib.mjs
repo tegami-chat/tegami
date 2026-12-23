@@ -1163,7 +1163,8 @@ export class Agent {
           // Opening an envelope takes a signature check and a key agreement: not done twice.
           alreadyHaveEvent: (id) => this.opened.has(id),
           onevent: (wrap) => {
-            this.receive(wrap);
+            // Not marked: what could not be used as things stand is taken again.
+            if (this.receive(wrap) === false) return;
             // Only once it went through: one that failed midway is taken again.
             this.opened.add(wrap.id);
             if (this.opened.size > OPENED_MAX) this.opened.delete(this.opened.values().next().value);
@@ -1192,6 +1193,17 @@ export class Agent {
     clearTimeout(timer);
   }
 
+  /**
+   * For words only the owner's app may say, from someone who is not the owner now. false (take the
+   * envelope again) while they may yet turn out to be: no owner, a pairing open, or the owner's
+   * contact not loaded here yet. Otherwise done with: anyone can send such words.
+   */
+  #notOwner(pubkey) {
+    const now = this.ownerKey();
+    return !!now && now !== pubkey && !existsSync(join(this.dir, 'pair.json'));
+  }
+
+  /** false: nothing was done with it, but it may be of use once something has changed. */
   receive(wrap) {
     let rumor;
     try {
@@ -1206,7 +1218,7 @@ export class Agent {
       return;
     }
     if ([SEND_RESULT_KIND, CONTACTS_KIND, PEER_RESULT_KIND].includes(rumor.kind)) {
-      if (!this.isOwner(rumor.pubkey)) return;
+      if (!this.isOwner(rumor.pubkey)) return this.#notOwner(rumor.pubkey);
       let data;
       try {
         data = JSON.parse(rumor.content);
@@ -1241,7 +1253,7 @@ export class Agent {
         this.saveState();
         const waiting = this.peerWaiting.get(data.peer) ?? [];
         this.peerWaiting.delete(data.peer);
-        if (this.peerGrant(data.peer)) for (const w of waiting) this.receive(w);
+        if (this.peerGrant(data.peer)) for (const w of waiting) if (this.receive(w) === false) this.opened.delete(w.id);
       }
       const w = this.waiters.get(data.re);
       if (w) {
@@ -1250,21 +1262,17 @@ export class Agent {
       }
       return;
     }
-    if (rumor.kind === HOLD_RESULT_KIND) {
-      this.applyHoldResult(rumor);
-      return;
-    }
-    if (rumor.kind === AI_GROUP_KIND) {
-      this.applyGroup(rumor);
-      return;
-    }
+    if (rumor.kind === HOLD_RESULT_KIND) return this.applyHoldResult(rumor);
+    if (rumor.kind === AI_GROUP_KIND) return this.applyGroup(rumor);
     if (rumor.kind === PAIR_KIND) {
+      // Nobody here is pairing: the watcher or `pair` may be, later.
+      if (!this.pairListeners.size) return false;
       for (const l of this.pairListeners) l({ id: rumor.id, pubkey: rumor.pubkey, at: rumor.created_at, content: rumor.content });
       return;
     }
     if (rumor.kind === STOP_KIND) {
       // Only the owner's app (the owner's key) stops or resumes this AI.
-      if (!this.owner || rumor.pubkey !== this.owner.pubkey) return;
+      if (!this.owner || rumor.pubkey !== this.owner.pubkey) return this.#notOwner(rumor.pubkey);
       let s;
       try {
         s = JSON.parse(rumor.content);
@@ -1297,7 +1305,7 @@ export class Agent {
     }
     if (rumor.kind === ALLOW_KIND) {
       // Only the owner's app hands over the list; a newer `at` replaces an older one.
-      if (!this.isOwner(rumor.pubkey)) return;
+      if (!this.isOwner(rumor.pubkey)) return this.#notOwner(rumor.pubkey);
       let d;
       try {
         d = JSON.parse(rumor.content);
@@ -1325,7 +1333,7 @@ export class Agent {
         if (first && rumor.pubkey === first.pubkey && checkOwnerCard(d?.card, this.pubkey, first.pubkey)) this.setOwner(first.pubkey, 'card');
       }
       // Only the owner's app signs or takes back the card; an older word changes nothing.
-      if (!this.owner || rumor.pubkey !== this.owner.pubkey) return;
+      if (!this.owner || rumor.pubkey !== this.owner.pubkey) return this.#notOwner(rumor.pubkey);
       const kept = read(this.dir, 'owner-card.json', null);
       if ((kept?.at ?? 0) > rumor.created_at) return;
       if (d?.card === null) write(this.dir, 'owner-card.json', { at: rumor.created_at, card: null });
@@ -1358,11 +1366,15 @@ export class Agent {
     if (isPeerAi && !rumor.tags.some((t) => t[0] === 'p' && t[1] !== this.pubkey)) {
       if (!this.peerGrant(rumor.pubkey)) {
         const waiting = this.peerWaiting.get(rumor.pubkey) ?? [];
-        if (waiting.length < 20) this.peerWaiting.set(rumor.pubkey, [...waiting, wrap]);
+        const kept = waiting.some((w) => w.id === wrap.id);
+        if (!kept && waiting.length < 20) this.peerWaiting.set(rumor.pubkey, [...waiting, wrap]);
         this.askAboutPeer({ pubkey: rumor.pubkey, model: selfTag[2] || undefined, name: selfTag[3] || undefined });
-        return;
+        // One that found no room is gone unless taken again.
+        return kept || waiting.length < 20;
       }
-      if (this.messages.some((m) => m.id === rumor.id) || !this.countPeer(rumor.pubkey)) return;
+      if (this.messages.some((m) => m.id === rumor.id)) return;
+      // Over the day's limit: tomorrow it counts.
+      if (!this.countPeer(rumor.pubkey)) return false;
       this.aiTalkCheck(rumor.pubkey);
     }
     // The chat is everyone except this agent (author and p tags), sorted and joined
@@ -1679,7 +1691,7 @@ export class Agent {
 
   /** The owner's answer to an ask of askOwnerToSend: sent means the owner's app sent it, so this AI has now replied to that person. */
   applyHoldResult(rumor) {
-    if (!this.owner || rumor.pubkey !== this.owner.pubkey) return;
+    if (!this.owner || rumor.pubkey !== this.owner.pubkey) return this.#notOwner(rumor.pubkey);
     let d;
     try {
       d = JSON.parse(rumor.content);
@@ -1769,7 +1781,8 @@ export class Agent {
     const members = [...new Set(r.members.filter((m) => HEX.test(m)))].sort();
     if (!members.includes(rumor.pubkey) || members.includes(this.pubkey)) return;
     const owner = this.owner?.pubkey;
-    if (!owner || !members.includes(owner)) return;
+    // Without the owner in it: done with, unless who the owner is may still change.
+    if (!owner || !members.includes(owner)) return !!owner && !existsSync(join(this.dir, 'pair.json'));
     const room = members.join(',');
     // Another program of this AI may have saved a later word: all groups are written back together.
     this.refreshState(true);
@@ -1784,7 +1797,9 @@ export class Agent {
       if (cur && cur.at >= at) return;
       this.state.groups[room] = { at, by: rumor.pubkey, answers: { [rumor.pubkey]: { yes: true, at } }, ahead: cur?.ahead };
     } else if (r.t === 'answer' && typeof r.yes === 'boolean') {
-      if (!cur || at < cur.at || (cur.answers[rumor.pubkey]?.at ?? -1) > at) return;
+      // The invitation this answers has not come yet.
+      if (!cur) return false;
+      if (at < cur.at || (cur.answers[rumor.pubkey]?.at ?? -1) > at) return;
       cur.answers[rumor.pubkey] = { yes: r.yes, at };
     } else return;
     const g = this.state.groups[room];
