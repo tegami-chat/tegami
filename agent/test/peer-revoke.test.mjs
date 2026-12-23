@@ -1,0 +1,76 @@
+// A permission to talk to another person's AI that was taken back stays taken back, also when the
+// relay hands the taking back over before the earlier grant (newest first, both still held).
+// Run: node test/peer-revoke.test.mjs (no relay, no AI).
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import * as nip59 from 'nostr-tools/nip59';
+import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
+
+const ROOT = mkdtempSync(join(tmpdir(), 'tegami-revoke-'));
+Object.assign(process.env, { TEGAMI_AGENTS_ROOT: ROOT, TEGAMI_SECRET_STORE: 'plain' });
+const { Agent, PEER_RESULT_KIND } = await import('../lib.mjs');
+
+let failures = 0;
+const check = (name, ok) => {
+  console.log(`${ok ? 'PASS' : 'FAIL'} ${name}`);
+  if (!ok) failures++;
+};
+const now = () => Math.floor(Date.now() / 1000);
+const ownerSk = generateSecretKey();
+const ownerPk = getPublicKey(ownerSk);
+const other = getPublicKey(generateSecretKey());
+
+let n = 0;
+function setup() {
+  process.env.TEGAMI_AGENT_HOME = join(ROOT, `ai${n++}`);
+  const ai = new Agent('x');
+  ai.init({ name: 'テストAI' });
+  ai.addContact({ pubkey: ownerPk, name: 'テストA', trusted: true });
+  ai.setOwner(ownerPk);
+  const word = (data, at) => {
+    const rumor = nip59.createRumor({ kind: PEER_RESULT_KIND, content: JSON.stringify(data), tags: [['p', ai.pubkey]], created_at: at }, ownerSk);
+    return nip59.createWrap(nip59.createSeal(rumor, ownerSk, ai.pubkey), ai.pubkey);
+  };
+  const grant = (at) => word({ peer: other, until: at + 3600, limit: 5 }, at);
+  const revoke = (at, peer = other) => word({ peer, until: 0, limit: 0 }, at);
+  return { ai, grant, revoke };
+}
+
+try {
+  for (const peer of [other, '*']) {
+    const what = peer === '*' ? 'all taken back' : 'taken back';
+    const { ai, grant, revoke } = setup();
+    const t = now();
+    const first = grant(t - 60);
+    const back = revoke(t - 30, peer);
+    ai.receive(back);
+    ai.receive(first);
+    check(`${what}, newest first: not allowed`, !ai.peerGrant(other));
+    ai.receive(back);
+    ai.receive(first);
+    check(`${what}, delivered again: still not allowed`, !ai.peerGrant(other));
+    ai.receive(grant(t));
+    check(`${what}: a grant given after it counts`, !!ai.peerGrant(other));
+    ai.receive(revoke(t - 30, peer));
+    check(`${what}: a revocation is applied whenever it arrives`, !ai.peerGrant(other));
+  }
+  {
+    const { ai, grant, revoke } = setup();
+    const t = now();
+    ai.receive(revoke(t + 86400));
+    ai.receive(grant(t));
+    check('after a revocation from a clock far ahead, a grant with the clock set right counts', !!ai.peerGrant(other));
+  }
+  {
+    const { ai, grant, revoke } = setup();
+    const t = now();
+    ai.receive(revoke(t));
+    ai.receive(grant(t));
+    check('taken back and granted in the same second: not allowed', !ai.peerGrant(other));
+  }
+} finally {
+  rmSync(ROOT, { recursive: true, force: true });
+}
+console.log(failures ? `${failures} failed` : 'all passed');
+process.exit(failures ? 1 : 0);

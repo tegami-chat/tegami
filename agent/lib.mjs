@@ -1040,6 +1040,7 @@ export class Agent {
         // Every other AI's permission taken back at once (the app's すべてオフにする).
         this.refreshState();
         this.state.peerAis = {};
+        this.#takenBack('*', rumor.created_at);
         this.saveState();
         this.peerWaiting.clear();
       }
@@ -1047,9 +1048,14 @@ export class Agent {
         // A grant, or (until 0) the owner took it back.
         this.refreshState();
         if (Number(data.until) > Math.floor(Date.now() / 1000)) {
-          const known = this.state.peerAis[data.peer] ?? {};
-          this.state.peerAis[data.peer] = { ...known, until: Number(data.until), limit: Number(data.limit) || PEER_DAILY_LIMIT };
-        } else delete this.state.peerAis[data.peer];
+          if (!this.#takenBackSince(data.peer, rumor.created_at)) {
+            const known = this.state.peerAis[data.peer] ?? {};
+            this.state.peerAis[data.peer] = { ...known, until: Number(data.until), limit: Number(data.limit) || PEER_DAILY_LIMIT };
+          }
+        } else {
+          delete this.state.peerAis[data.peer];
+          this.#takenBack(data.peer, rumor.created_at);
+        }
         this.saveState();
         const waiting = this.peerWaiting.get(data.peer) ?? [];
         this.peerWaiting.delete(data.peer);
@@ -1489,6 +1495,24 @@ export class Agent {
     }
     this.saveState();
     for (const l of this.holdListeners) l({ id: d.id, peer: h.peer, result: String(d.result) });
+  }
+
+  /**
+   * Remembers when a permission (or all of them, '*') was taken back: the relay hands the newest
+   * envelope over first and keeps both for a while, so the earlier grant arrives after it.
+   */
+  #takenBack(peer, at) {
+    this.state.peerTakenBack = { ...this.state.peerTakenBack, [peer]: Math.max(at, this.state.peerTakenBack?.[peer] ?? 0) };
+  }
+
+  #takenBackSince(peer, at) {
+    const now = Math.floor(Date.now() / 1000);
+    // A time far ahead is from a clock that was wrong: it does not hold back a grant from a right one.
+    const far = (t) => t > now + CLOCK_SLACK;
+    return [peer, '*'].some((k) => {
+      const back = this.state.peerTakenBack?.[k];
+      return back !== undefined && at <= back && far(at) === far(back);
+    });
   }
 
   /** Asks the owner's app whether this AI may talk to another person's AI. */
