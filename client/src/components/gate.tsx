@@ -15,7 +15,7 @@ import { RELAYS } from '@/lib/relays';
 import { openScope, storageAccount } from '@/lib/storage';
 import { StorageUnreadable } from '@/lib/store-names';
 import { useTegami } from '@/lib/tegami';
-import { restoreFromCode, setRestoredKeys, takeRestoredKeys } from '@/lib/recovery';
+import { dropRestoredKeys, restoreFromCode, setRestoredKeys } from '@/lib/recovery';
 import { restoreWithPasskey } from '@/lib/passkey-login';
 import { arrival, bundleSecret, receiveTransfer, takeLinkKey, transferKey, type Bundle } from '@/lib/transfer';
 import { type Ceremony, PasskeyUnsupportedError, evaluateBoth, passkeysAvailable } from '@/lib/vault';
@@ -91,7 +91,7 @@ export function Gate({ locked }: { locked: boolean }) {
         }
         return;
       }
-      setRestoredKeys(keys);
+      setRestoredKeys(keys, getPublicKey(bundleSecret(bundle)), scope.id);
       setCode('');
       setRestoring(null);
       setMoving({ state: 'ready', bundle });
@@ -156,7 +156,7 @@ export function Gate({ locked }: { locked: boolean }) {
         setLoginFailed(r.reason === 'network' ? 'network' : 'guide');
         return;
       }
-      setRestoredKeys(r.keys);
+      setRestoredKeys(r.keys, getPublicKey(bundleSecret(r.bundle)), scope.id);
       arrival.moved = true;
       // An account this device already has: the switch screen below, not a second copy.
       if (accountWithKey(getPublicKey(bundleSecret(r.bundle)))) {
@@ -243,7 +243,7 @@ export function Gate({ locked }: { locked: boolean }) {
         )}
         {canCancel && (
           <Pressable style={s.quiet} onPress={() => {
-              takeRestoredKeys();
+              dropRestoredKeys();
               cancelAdd();
             }} role="button">
             <Text style={s.quietText}>キャンセル</Text>
@@ -274,7 +274,7 @@ export function Gate({ locked }: { locked: boolean }) {
         <>
           <Text style={s.notice}>{`アカウント「${accountName(twin)}」は、すでにこの端末にあります。`}</Text>
           <Pressable style={({ pressed }) => [s.primary, pressed && s.pressed]} onPress={() => {
-              takeRestoredKeys(); // a code for that account must not stay waiting for another one
+              dropRestoredKeys(); // a code for that account must not stay waiting for another one
               goToAccount(twin.id);
             }} role="button">
             <Text style={s.primaryText}>切り替える</Text>
@@ -420,7 +420,7 @@ export function Gate({ locked }: { locked: boolean }) {
         ))}
       {canCancel && (
         <Pressable style={s.quiet} onPress={() => {
-            takeRestoredKeys();
+            dropRestoredKeys();
             cancelAdd();
           }} role="button">
           <Text style={s.quietText}>キャンセル</Text>

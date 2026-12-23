@@ -1648,7 +1648,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       let restored: RecoveryKeys | null = null;
       try {
         scope.check();
-        restored = takeRestoredKeys(scope.id);
+        restored = takeRestoredKeys(getPublicKey(sk), scope.id);
         // A new passkey's wrapped copy of the current recovery code, so this passkey can log in later.
         let wrap: { id: string; body: string } | undefined;
         const known = restored?.code ?? ((moved?.sync?.['r:code'] as [number, unknown] | undefined)?.[1] as string | undefined);
@@ -1695,7 +1695,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         setSecret(sk);
       } catch (e) {
         // For the next try.
-        if (restored) setRestoredKeys(restored, scope.id);
+        if (restored) setRestoredKeys(restored, getPublicKey(sk), scope.id);
         // No key was saved: what was opened is closed again (not once another account is open).
         if (scope.alive() && keysSaved.current === savedBefore) closeAtRest();
         throw e;
@@ -1723,7 +1723,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         scope.check();
         let recovery = false;
         if (moved) {
-          restored = takeRestoredKeys(scope.id);
+          restored = takeRestoredKeys(getPublicKey(sk), scope.id);
           recovery = await adopt(moved, sk, restored);
         } else forgetRecovery();
         scope.check();
@@ -1737,7 +1737,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         if (recovery) setRecoveryOn(true);
         setSecret(sk);
       } catch (e) {
-        if (restored) setRestoredKeys(restored, scope.id);
+        if (restored) setRestoredKeys(restored, getPublicKey(sk), scope.id);
         if (scope.alive() && keysSaved.current === savedBefore) closeAtRest();
         throw e;
       }

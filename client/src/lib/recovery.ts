@@ -203,16 +203,21 @@ export async function restoreFromCode(code: string): Promise<{ bundle: Bundle; k
 
 // A restore waiting for the person to protect the key on this device. Recovery stays on
 // with the same code afterwards, so the backup keeps being refreshed from here.
-// It is held for the account it was restored into, and only that account can take it.
-let restored: { id: string; keys: RecoveryKeys } | null = null;
-export function setRestoredKeys(keys: RecoveryKeys | null, id = storageAccount()) {
-  restored = keys ? { id, keys } : null;
+// It is held in memory for the account it was restored into, with the public key of what was restored: only that
+// key can take it. Another one received on the same screen would otherwise be written over that backup.
+const restored = new Map<string, { pubkey: string; keys: RecoveryKeys }>();
+export function setRestoredKeys(keys: RecoveryKeys, pubkey: string, id = storageAccount()) {
+  restored.set(id, { pubkey, keys });
 }
-export function takeRestoredKeys(id = storageAccount()) {
-  if (restored?.id !== id) return null;
-  const { keys } = restored;
-  restored = null;
-  return keys;
+/** Gives what waits for this account to the key it was restored with; for another key it is thrown away. */
+export function takeRestoredKeys(pubkey: string, id = storageAccount()) {
+  const waiting = restored.get(id);
+  restored.delete(id);
+  return waiting?.pubkey === pubkey ? waiting.keys : null;
+}
+/** The person went elsewhere: nothing stays waiting for this account. */
+export function dropRestoredKeys(id = storageAccount()) {
+  restored.delete(id);
 }
 
 // ---------- what this device keeps while recovery is on ----------

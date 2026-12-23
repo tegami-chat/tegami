@@ -95,13 +95,29 @@ test('a key record that was already there does not block making a new one', () =
 test('restored keys are handed only to the account they were restored for', () => {
   const keys = { id: 'x' };
   switchTo('main');
-  R.setRestoredKeys(keys);
+  R.setRestoredKeys(keys, 'pa');
   switchTo('bb000001');
-  assert.equal(R.takeRestoredKeys(), null);
+  assert.equal(R.takeRestoredKeys('pa'), null);
   switchTo('main');
-  R.setRestoredKeys(keys);
-  assert.equal(R.takeRestoredKeys('main'), keys);
-  assert.equal(R.takeRestoredKeys('main'), null);
+  R.setRestoredKeys(keys, 'pa');
+  assert.equal(R.takeRestoredKeys('pa', 'main'), keys);
+  assert.equal(R.takeRestoredKeys('pa', 'main'), null);
+});
+
+test('restored keys are handed only to the key they were restored with', () => {
+  switchTo('main');
+  R.setRestoredKeys({ id: 'x' }, 'pa');
+  // Another account received on the same screen.
+  assert.equal(R.takeRestoredKeys('pc'), null);
+  // And they are gone: not waiting for the first one either.
+  assert.equal(R.takeRestoredKeys('pa'), null);
+});
+
+test('keys put back late for one account leave those waiting for another', () => {
+  const other = { id: 'b' };
+  R.setRestoredKeys(other, 'pb', 'bb000001');
+  R.setRestoredKeys({ id: 'a' }, 'pa', 'main');
+  assert.equal(R.takeRestoredKeys('pb', 'bb000001'), other);
 });
 
 test('the recovery record is neither written nor read after a switch', async () => {
