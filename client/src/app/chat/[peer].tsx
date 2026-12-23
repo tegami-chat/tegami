@@ -446,6 +446,12 @@ ${text}` : text));
     if (!aiWaiting) return;
     const off = onAiDraft((d) => {
       if (d.re !== aiWaiting.id || d.ai !== aiWaiting.ai || !d.text.trim()) return;
+      // Stopped while the AI was writing (the stop may not have reached its computer).
+      if (phoneAiStopped()) {
+        setAiWaiting(null);
+        showToast(refusalText('stopped'), 5000);
+        return;
+      }
       setDraft((cur) => (cur.trim() ? `${cur}\n${d.text.trim()}` : d.text.trim()));
       setAiWaiting(null);
       input.current?.focus();

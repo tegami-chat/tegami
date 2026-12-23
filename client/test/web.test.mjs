@@ -5209,6 +5209,7 @@ async function main() {
       await button(a.page, 'クロードに下書きを頼む').click();
       const notice = button(a.page, '許可して送る');
       if (await notice.isVisible().catch(() => false)) await notice.click();
+      await waitText(a.page, '止めて');
       await a.page.waitForTimeout(2500);
       assert(!(await inboxOf(ai.sk)).some((r) => r.kind === 25060), 'a draft was asked of a stopped AI');
       await a.context.close();
@@ -5260,7 +5261,8 @@ async function main() {
       await ask();
       await p.evaluate(() => localStorage.setItem('tegami.ai.stopped', 'true'));
       release();
-      await p.waitForTimeout(1500);
+      await waitText(p, '止めて');
+      await p.waitForTimeout(500);
       assert((await composer(p)) === '', `the draft entered the composer after the stop: ${await composer(p)}`);
       for (const w of [a, b]) await w.context.close();
     });
