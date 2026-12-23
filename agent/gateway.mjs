@@ -536,12 +536,17 @@ export function createGateway(agent) {
         if (kept) waitingNotices.delete(text);
       }
     };
+    // A notice is noted as told only once it went out, was dropped by a stop, or failed in a way that
+    // may have sent it: one still waiting when this program ends is told at the next start.
+    const telling = new Set();
     /** Once per message, also across restarts. The notice carries none of the message. */
     const tellOwnerNotRead = async (m) => {
-      if (agent.state.replied.includes(m.id) || agent.stopped) return;
-      markReplied([m]);
+      if (agent.state.replied.includes(m.id) || telling.has(m.id) || agent.stopped) return;
+      telling.add(m.id);
       log('did not read a message from the owner: it is kept from AIs');
       await tellOwner(NOT_READ_NOTICE).catch((e) => log(`could not tell the owner: ${e.message}`));
+      markReplied([m]);
+      telling.delete(m.id);
     };
     agent.stopListeners.add((stop) => {
       if (stop) for (const halt of writing) halt.abort();
@@ -745,11 +750,12 @@ export function createGateway(agent) {
     async function tellOwnerLimit(peer, name) {
       log(`daily limit (${agent.settings.dailyReplies}) reached for ${shortId(peer)}: no more replies today`);
       const day = new Date().toISOString().slice(0, 10);
-      agent.state.limitTold ??= {};
-      if (agent.state.limitTold[peer] === day || !agent.owner) return;
-      agent.state.limitTold = { ...Object.fromEntries(Object.entries(agent.state.limitTold).filter(([, d]) => d === day)), [peer]: day };
-      agent.saveState();
+      if (agent.state.limitTold?.[peer] === day || !agent.owner || telling.has(peer)) return;
+      telling.add(peer);
       await tellOwner(limitNotice(name, agent.settings.dailyReplies)).catch((e) => log(`could not tell the owner: ${e.message}`));
+      agent.state.limitTold = { ...Object.fromEntries(Object.entries(agent.state.limitTold ?? {}).filter(([, d]) => d === day)), [peer]: day };
+      agent.saveState();
+      telling.delete(peer);
     }
     let config = null;
     try {

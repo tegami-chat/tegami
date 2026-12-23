@@ -19,7 +19,7 @@ if (!SCENARIO) {
   const shared = mkdtempSync(join(tmpdir(), 'tegami-restart-'));
   const keys = [1, 2].map(() => Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex')).join();
   const only = process.env.WAIT_ONLY?.split(',');
-  for (const name of only ?? ['read', 'hold', 'stop', 'old', 'quick-stop', 'quick-during', 'quick-draft', 'quick-revoke', 'cli']) {
+  for (const name of only ?? ['read', 'hold', 'stop', 'old', 'quick-stop', 'quick-during', 'quick-draft', 'quick-revoke', 'cli', 'restart1', 'restart2']) {
     const more = name.startsWith('restart') ? { WAIT_HOME: shared, WAIT_KEYS: keys } : {};
     const code = await new Promise((r) => fork(fileURLToPath(import.meta.url), [], { env: { ...process.env, ...more, WAIT_READ: name } }).on('close', r));
     check(`scenario ${name}`, code === 0, `exit ${code}`);
