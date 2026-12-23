@@ -509,6 +509,12 @@ export class Agent {
       this.state.lastRead = now - 1;
       this.saveState();
     }
+    // A time ahead saved by an earlier version would hold back every grant until then: it counts as now.
+    const back = Object.entries(this.state.peerTakenBack ?? {});
+    if (back.some(([, at]) => at > now)) {
+      this.state.peerTakenBack = Object.fromEntries(back.map(([k, at]) => [k, Math.min(at, now)]));
+      this.saveState();
+    }
     // Claude Code sessions (one for everyone, then one per person) are not used any more: the ids are dropped.
     // (Set to null, not deleted: saveState writes what changed, and a deleted key would come back from disk.)
     if (this.state.claudeSession != null || this.state.claudeSessionAt != null || this.state.claudeSessions != null) {
@@ -1790,8 +1796,9 @@ export class Agent {
         if (!newer) delete this.state.peerAis[p];
       }
       this.state.peerRevokeSeen = { ...this.state.peerRevokeSeen, [key]: [...heard, rumor.id].slice(-50) };
+      // Only when first heard, and never ahead of then: a grant given afterwards must count.
+      this.#takenBack(key, at);
     }
-    this.#takenBack(key, rumor.created_at);
   }
 
   /**
@@ -1803,12 +1810,9 @@ export class Agent {
   }
 
   #takenBackSince(peer, at) {
-    const now = Math.floor(Date.now() / 1000);
-    // A time far ahead is from a clock that was wrong: it does not hold back a grant from a right one.
-    const far = (t) => t > now + CLOCK_SLACK;
     return [peer, '*'].some((k) => {
       const back = this.state.peerTakenBack?.[k];
-      return back !== undefined && at <= back && far(at) === far(back);
+      return back !== undefined && at <= back;
     });
   }
 

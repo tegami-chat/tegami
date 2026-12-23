@@ -34,7 +34,13 @@ function setup() {
   };
   const grant = (at) => word({ peer: other, until: at + 3600, limit: 5 }, at);
   const revoke = (at, peer = other) => word({ peer, until: 0, limit: 0 }, at);
-  return { ai, grant, revoke };
+  const home = process.env.TEGAMI_AGENT_HOME;
+  /** The same program started again. */
+  const again = () => {
+    process.env.TEGAMI_AGENT_HOME = home;
+    return new Agent('x');
+  };
+  return { ai, grant, revoke, again };
 }
 
 try {
@@ -56,12 +62,28 @@ try {
     ai.receive(revoke(t - 31, peer));
     check(`${what}: a revocation not heard before, said now, is applied whatever its date`, !ai.peerGrant(other));
   }
-  {
+  for (const peer of [other, '*']) {
+    // A revocation from a clock far ahead counts as said when it was first heard.
+    const what = peer === '*' ? 'all taken back' : 'taken back';
     const { ai, grant, revoke } = setup();
     const t = now();
-    ai.receive(revoke(t + 86400));
-    ai.receive(grant(t));
-    check('after a revocation from a clock far ahead, a grant with the clock set right counts', !!ai.peerGrant(other));
+    ai.receive(revoke(t + 86400, peer));
+    ai.receive(grant(t - 60));
+    check(`${what} by a clock far ahead: a grant said before, heard after, does not count`, !ai.peerGrant(other));
+    ai.receive(grant(t + 2));
+    check(`${what} by a clock far ahead: a grant given after it was heard counts`, !!ai.peerGrant(other));
+  }
+  {
+    // An earlier version saved the time ahead as it came.
+    const { ai, grant, again } = setup();
+    const t = now();
+    ai.state.peerTakenBack = { [other]: t + 86400 };
+    ai.saveState();
+    const later = again();
+    later.receive(grant(t - 60));
+    check('a saved time ahead: a grant said before this start does not count', !later.peerGrant(other));
+    later.receive(grant(t + 2));
+    check('a saved time ahead: a grant given after this start counts', !!later.peerGrant(other));
   }
   {
     const { ai, grant, revoke } = setup();
