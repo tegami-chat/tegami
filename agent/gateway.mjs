@@ -424,13 +424,14 @@ export function createGateway(agent) {
       .catch(() => {});
     // Reply drafts: only for a trusted contact (the owner's app), only fresh asks, one at a time.
     let drafting = Promise.resolve();
+    const tooOld = (a) => a.at < Math.floor(Date.now() / 1000) - DRAFT_TTL;
     const onAsk = (a) => {
       agent.reloadContacts();
       if (!agent.isOwner(a.from)) {
         log('ignored a draft request from someone who is not the owner');
         return;
       }
-      if (a.at < Math.floor(Date.now() / 1000) - DRAFT_TTL) return;
+      if (tooOld(a)) return;
       if (agent.stopped) {
         if (!sayUnreadable()) log('ignored a draft request: stopped by the owner');
         return;
@@ -440,8 +441,9 @@ export function createGateway(agent) {
       // The log names people by a short id, not by name (the log file is not encrypted).
       const name = shortId(a.from);
       drafting = drafting.then(async () => {
-        // It may have waited its turn: the owner may have pressed stop since.
+        // It may have waited its turn: the owner may have pressed stop since, or stopped waiting.
         if (agent.stopped) return void (sayUnreadable() || log(`did not make a reply draft for ${name}: stopped by the owner`));
+        if (tooOld(a)) return void log(`did not make a reply draft for ${name}: the request is too old`);
         const prompt = draftPrompt(ask);
         try {
           const text = await reply(prompt, { draft: true });
