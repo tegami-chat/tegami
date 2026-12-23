@@ -5276,6 +5276,34 @@ async function main() {
       await a.context.close();
     });
 
+    const lastStop = (rs) => rs.filter((r) => r.kind === 25069).map((r) => JSON.parse(r.content)).sort((x, y) => x.at - y.at).pop();
+
+    await test('友だちAI: blocking my own AI stops it; resuming all AIs leaves it stopped; unblocking resumes it', async () => {
+      const a = await person(browser, 'あおい');
+      const ai = await fakeAi(a);
+      const p = a.page;
+      await p.goto(`${ORIGIN}/chat/${ai.hex}`);
+      await button(p, 'メニュー').click();
+      await button(p, 'ブロック').click();
+      await waitText(p, 'ブロックしますか？');
+      await button(p, 'ブロック').click();
+      await inboxOf(ai.sk, (rs) => lastStop(rs)?.stop === true);
+      assert(lastStop(await inboxOf(ai.sk))?.stop === true, 'the blocked AI was not told to stop');
+      await p.waitForTimeout(1100);
+      await p.goto(ORIGIN + '/ai');
+      await button(p, 'すべての友だちAIを止める').click();
+      await p.waitForTimeout(1100);
+      await button(p, 'すべての友だちAIを再開する').click();
+      await p.waitForTimeout(2500);
+      assert(lastStop(await inboxOf(ai.sk))?.stop === true, 'resuming all AIs let the blocked one go on');
+      await p.goto(`${ORIGIN}/chat/${ai.hex}`);
+      await button(p, 'ブロック解除').first().click();
+      await p.getByTestId('dialog').getByRole('button', { name: 'ブロック解除', exact: true }).click();
+      await inboxOf(ai.sk, (rs) => lastStop(rs)?.stop === false);
+      assert(lastStop(await inboxOf(ai.sk))?.stop === false, 'unblocking did not resume the AI');
+      await a.context.close();
+    });
+
     await test('Limits on sending without asking: over the limit the message waits for 送る; the list marks what an AI sent', async () => {
       const a = await person(browser, 'あおい');
       const b = await person(browser, 'テストB');

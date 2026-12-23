@@ -3907,6 +3907,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       const ok = await publishOne(pool.current, RELAYS, wrapQuiet(rumor, secret, ai), authRef.current ?? undefined).catch(() => false);
       if (ok && stop) save(k('ai.stopTold'), { ...load<Record<string, number>>(k('ai.stopTold'), {}), [ai]: at });
       if (stop) setAiStopUnreached((now) => (ok ? now.filter((x) => x !== ai) : now.includes(ai) ? now : [...now, ai]));
+      return ok;
     },
     [secret],
   );
@@ -3922,11 +3923,13 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       // Written down first, so it holds even when no relay is connected; each AI is told below (and again by the effect after this).
       save(k('ai.stopped'), stop);
       save(k('ai.stoppedAt'), at);
-      save(k('ai.stopTold'), {});
+      // What a block told (block:<ai>) stays.
+      save(k('ai.stopTold'), Object.fromEntries(Object.entries(load<Record<string, number>>(k('ai.stopTold'), {})).filter(([key]) => key.startsWith('block:'))));
       setAiStoppedState(stop);
       setAiStopUnreached([]);
       if (!secret || !pool.current) return;
-      const mine = contactsRef.current.filter(isMyAi);
+      // Going on again leaves out an AI I blocked: it stays stopped until I unblock it.
+      const mine = contactsRef.current.filter((c) => isMyAi(c) && (stop || !blockedRef.current.includes(c.pubkey)));
       if (stop) for (const c of mine) takeStop(c.pubkey);
       await Promise.all(mine.map((c) => tellStop(c.pubkey, stop, at)));
     },
@@ -3986,6 +3989,30 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     for (const c of contacts) if (isMyAi(c) && told[c.pubkey] !== at) void tellStop(c.pubkey, true, at);
     // syncedAt: again each time the relay is reached anew. aiStopRetry: and while an AI is still not told.
   }, [secret, aiStoppedState, contacts, tellStop, syncedAt, aiStopRetry]);
+
+  // My own AI that I blocked is told to stop (its computer would go on writing replies), and told
+  // to go on when unblocked, unless all are stopped. The ones told are kept with ai.stopTold (which is
+  // encrypted on this device) as { 'block:<ai>': at }.
+  useEffect(() => {
+    if (!secret) return;
+    const told = () => load<Record<string, number>>(k('ai.stopTold'), {});
+    const keep = (ai: string, at?: number) => {
+      const { [`block:${ai}`]: _gone, ...rest } = told();
+      save(k('ai.stopTold'), at === undefined ? rest : { ...rest, [`block:${ai}`]: at });
+    };
+    for (const c of contacts) {
+      if (!isMyAi(c)) continue;
+      const before = told()[`block:${c.pubkey}`];
+      const at = Math.max(Math.floor(Date.now() / 1000), (before ?? 0) + 1);
+      if (blocked.includes(c.pubkey)) {
+        if (before === undefined) void tellStop(c.pubkey, true, at).then((ok) => ok && keep(c.pubkey, at));
+      } else if (before !== undefined) {
+        setAiStopUnreached((now) => (now.includes(c.pubkey) && !aiStoppedState ? now.filter((x) => x !== c.pubkey) : now));
+        if (load<boolean>(k('ai.stopped'), false) === true) keep(c.pubkey);
+        else void tellStop(c.pubkey, false, at).then((ok) => ok && keep(c.pubkey));
+      }
+    }
+  }, [secret, blocked, contacts, aiStoppedState, tellStop, syncedAt, aiStopRetry]);
 
   useEffect(() => {
     if (!aiStopUnreached.length) return;
