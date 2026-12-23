@@ -44,6 +44,7 @@ export const DRAFT_KIND = 25061;
 /** Seconds an ask or a draft lives on the relay; older asks are not answered. */
 export const DRAFT_TTL = 600;
 const DRAFT_TEXT_MAX = 2000;
+const OPENED_MAX = 20_000;
 
 // Asks to the owner's app (client/src/lib/ai-actions.ts). The app decides with its AI permissions;
 // the AI never holds the owner's key. Each ask and answer expires on the relay like a draft.
@@ -517,6 +518,7 @@ export class Agent {
     this.peerAsked = new Map();
     // Their messages wait here (memory only) until the owner's app answers.
     this.peerWaiting = new Map();
+    this.opened = new Set(); // ids of the envelopes received in this run
     // Pairing answers (a person's app sent the one-time code back). Handled by acceptPair.
     this.pairListeners = new Set();
     // Told when the owner's app stops (true) or resumes (false) this AI.
@@ -1131,7 +1133,14 @@ export class Agent {
             clearTimeout(mine.silent);
             if (current()) mark(url, true);
           },
-          onevent: (wrap) => this.receive(wrap),
+          // Opening an envelope takes a signature check and a key agreement: not done twice.
+          alreadyHaveEvent: (id) => this.opened.has(id),
+          onevent: (wrap) => {
+            this.receive(wrap);
+            // Only once it went through: one that failed midway is taken again.
+            this.opened.add(wrap.id);
+            if (this.opened.size > OPENED_MAX) this.opened.delete(this.opened.values().next().value);
+          },
           onclose: (reason) => {
             if (!loggedIn && reason.startsWith('auth-required: ')) relay.auth(onauth).then(() => subscribe(true), again);
             else again();
