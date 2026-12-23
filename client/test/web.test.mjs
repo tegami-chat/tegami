@@ -4361,7 +4361,7 @@ async function main() {
         await button(p, '読ませる').click();
         await p.waitForFunction(() => document.querySelector('textarea[placeholder="メッセージ"]')?.value.startsWith('echo:'), null, { timeout: 15000 });
         const drafted = await composer().inputValue();
-        assert(drafted === 'echo: テストB: あした映画いく？\nあおい: いいね', `the draft: ${JSON.stringify(drafted)}`);
+        assert(drafted === 'echo: 相手（テストB）: あした映画いく？\n持ち主（あおい）: いいね\n\n最後のメッセージは持ち主が送ったもので、相手の返事はまだ来ていません。持ち主が続けて送る文を書いてください。', `the draft: ${JSON.stringify(drafted)}`);
         assert((await toAi()) === before + 1, 'not exactly one ask went to the AI');
         // The composer grows to show every line of the draft, up to a limit, and shrinks back.
         const inputBox = () => p.evaluate(() => {
@@ -4369,7 +4369,7 @@ async function main() {
           return { h: el.offsetHeight, w: el.offsetWidth, hidden: el.scrollHeight > el.clientHeight };
         });
         const two = await inputBox();
-        assert(two.h >= 64 && !two.hidden, `a two-line draft: ${JSON.stringify(two)}`);
+        assert(two.h >= 64 && (!two.hidden || two.h >= 130), `the draft is neither shown whole nor at the limit: ${JSON.stringify(two)}`);
         await shot(p, 'ai-draft-filled', 'AI の下書きが入力欄に入った。送るボタンを押すまで送られない');
 
         // The draft is not sent: it reaches neither the friend nor this chat.
@@ -4574,7 +4574,7 @@ async function main() {
         await button(p, '読ませる').click();
         await p.waitForFunction(() => document.querySelector('textarea[placeholder="メッセージ"]')?.value.startsWith('echo:'), null, { timeout: 15000 });
         const drafted = await p.getByPlaceholder('メッセージ').inputValue();
-        assert(drafted === 'echo: テストB: ふつうの文\nテストB: またふつう', `the draft: ${JSON.stringify(drafted)}`);
+        assert(drafted === 'echo: 相手（テストB）: ふつうの文\n相手（テストB）: またふつう', `the draft: ${JSON.stringify(drafted)}`);
         assert((await toAi()) === before + 1, 'not exactly one ask went to the AI');
         await p.getByPlaceholder('メッセージ').fill('');
 
