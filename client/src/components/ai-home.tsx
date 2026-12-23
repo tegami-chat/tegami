@@ -40,11 +40,12 @@ export function AiHome({ othersAi = false }: { othersAi?: boolean }) {
   const p = useAiPermissions();
   const failed = useAiSaveFailed();
   const m = useAiMark();
-  const { contacts, stopAi, aiStopped, resumeAi, seenAiWidened, myNoAi, setMyNoAi } = useTegami();
+  const { contacts, stopAi, aiStopped, aiStopUnreached, resumeAi, seenAiWidened, myNoAi, setMyNoAi } = useTegami();
   const phoneKey = usePhoneKeySaved();
   const phoneName = usePhoneAiName();
   const [adding, setAdding] = useState(false);
   const mine = contacts.filter(isMyAi);
+  const unreached = aiStopped ? mine.filter((x) => aiStopUnreached.includes(x.pubkey)).map(displayName) : [];
   const level = effectiveLevel(p, { layer: 'all' });
   const { tick } = useRefreshOnFocus();
   const custom = customTotal(p, m, tick);
@@ -95,7 +96,7 @@ export function AiHome({ othersAi = false }: { othersAi?: boolean }) {
 
       {/* Hidden only when there is no AI of mine (not even the phone AI's key) and nothing is allowed: then there is nothing to stop. */}
       {(mine.length > 0 || phoneKey || level !== 'none' || aiStopped) && (
-        <SettingsSection footer={failed && AI_SAVE_FAILED}>
+        <SettingsSection footer={[failed && AI_SAVE_FAILED, unreached.length > 0 && `${unreached.join('、')}にはまだ届いていません。つながったら送り直します。`]}>
           {aiStopped ? (
             <ActionRow label="すべての友だちAIを再開する" onPress={() => void resumeAi()} />
           ) : (

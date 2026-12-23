@@ -5091,6 +5091,33 @@ async function main() {
       await a.context.close();
     });
 
+    await test('すべての友だちAIを止める that did not arrive is said on the screen, and sent again once connected', async () => {
+      const a = await person(browser, 'あおい');
+      const ai = await fakeAi(a);
+      // The relay stops taking anything from this device until the connection is cut and made again.
+      let deaf = false;
+      const open = [];
+      await a.context.routeWebSocket(new RegExp(`localhost:${RELAY_PORT}`), (ws) => {
+        const server = ws.connectToServer();
+        open.push(ws);
+        ws.onMessage((msg) => {
+          if (!deaf || !String(msg).startsWith('["EVENT"')) server.send(msg);
+        });
+      });
+      const p = a.page;
+      await p.goto(ORIGIN + '/');
+      await waitOpen(p);
+      await p.goto(ORIGIN + '/ai');
+      deaf = true;
+      await button(p, 'すべての友だちAIを止める').click();
+      await waitText(p, 'まだ届いていません');
+      deaf = false;
+      for (const ws of open.splice(0)) await ws.close();
+      await inboxOf(ai.sk, (rs) => rs.some((r) => r.kind === 25069 && JSON.parse(r.content).stop === true));
+      await p.waitForFunction(() => !document.body.innerText.includes('まだ届いていません'), null, { timeout: 30000 });
+      await a.context.close();
+    });
+
     await test('Limits on sending without asking: over the limit the message waits for 送る; the list marks what an AI sent', async () => {
       const a = await person(browser, 'あおい');
       const b = await person(browser, 'テストB');

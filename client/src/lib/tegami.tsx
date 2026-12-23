@@ -493,6 +493,8 @@ type TegamiState = {
   stopAi: () => Promise<void>;
   /** Whether I stopped my AIs (the same on every device of mine; only resumeAi ends it). */
   aiStopped: boolean;
+  /** My AIs the stop did not reach yet (no connection): sent again until it does. */
+  aiStopUnreached: string[];
   /** The stop button pressed again: my AIs may go on (what I allowed before stays as it is). */
   resumeAi: () => Promise<void>;
   /** Asks each of my AIs whether it is running now (lib/ai-alive.ts); an AI asked within a minute is left alone. */
@@ -786,6 +788,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const [myNoAiState, setMyNoAiState] = useState(false);
   // I stopped my AIs (`ai.stopped`, kept in the ledger as "p:stopped" so every device of mine agrees).
   const [aiStoppedState, setAiStoppedState] = useState(false);
+  const [aiStopUnreached, setAiStopUnreached] = useState<string[]>([]);
+  const [aiStopRetry, setAiStopRetry] = useState(0);
   const myNoAiRef = useRef(false);
   myNoAiRef.current = myNoAiState;
   const [stamps, setStamps] = useState<Stamp[]>([]);
@@ -3888,6 +3892,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       const rumor = nip59.createRumor({ kind: AI_STOP_KIND, content: JSON.stringify({ v: 1, stop, at }), tags: [['p', ai]], created_at: at }, secret);
       const ok = await publishOne(pool.current, RELAYS, wrapQuiet(rumor, secret, ai), authRef.current ?? undefined).catch(() => false);
       if (ok && stop) save(k('ai.stopTold'), { ...load<Record<string, number>>(k('ai.stopTold'), {}), [ai]: at });
+      if (stop) setAiStopUnreached((now) => (ok ? now.filter((x) => x !== ai) : now.includes(ai) ? now : [...now, ai]));
     },
     [secret],
   );
@@ -3905,6 +3910,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       save(k('ai.stoppedAt'), at);
       save(k('ai.stopTold'), {});
       setAiStoppedState(stop);
+      setAiStopUnreached([]);
       if (!secret || !pool.current) return;
       const mine = contactsRef.current.filter(isMyAi);
       if (stop) for (const c of mine) takeStop(c.pubkey);
@@ -3964,7 +3970,14 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     const at = load<number>(k('ai.stoppedAt'), 0) || Math.floor(Date.now() / 1000);
     const told = load<Record<string, number>>(k('ai.stopTold'), {});
     for (const c of contacts) if (isMyAi(c) && told[c.pubkey] !== at) void tellStop(c.pubkey, true, at);
-  }, [secret, aiStoppedState, contacts, tellStop]);
+    // syncedAt: again each time the relay is reached anew. aiStopRetry: and while an AI is still not told.
+  }, [secret, aiStoppedState, contacts, tellStop, syncedAt, aiStopRetry]);
+
+  useEffect(() => {
+    if (!aiStopUnreached.length) return;
+    const timer = setTimeout(() => setAiStopRetry((n) => n + 1), 30_000);
+    return () => clearTimeout(timer);
+  }, [aiStopUnreached, aiStopRetry]);
 
   // Who each of my AIs may answer besides me (AI_ALLOW_KIND): sent when the list changes and every 10 days.
   useEffect(() => {
@@ -5069,6 +5082,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     setMyAi,
     stopAi,
     aiStopped: aiStoppedState,
+    aiStopUnreached,
     resumeAi,
     askAlive,
     aiWidenedAt,
