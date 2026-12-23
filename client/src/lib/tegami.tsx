@@ -93,6 +93,7 @@ import { MAX_FILE_BYTES, deleteStampFile, encryptAndUpload, fileFromRumor, fileT
 import { announceOutbox, followedMessages, followedOutbox, onOutboxChange, readCopy, type OutboxChange, announcePhoto, backoff, holdLock, leaveSend, loadOutbox, onPhotoTaken, photoLock, publishOne, readyToSend, receiveLateSends, saveOutbox, sendRound, takenPhoto, type Outgoing, type PhotoTaken, type Tried } from './outbox';
 import { isScopeClosed, keyFor, load, openScope, save as saveDeviceWide, watchKeySlot, type Scope } from './storage';
 import { DeviceKeyUnreadable } from './store-names';
+import { moveToDeviceVault, saveKeyRecord } from './key-record';
 import { flushAtRest, heldText, holdAtRest, openAtRest, type Held, peekStored, readStored, written } from './at-rest';
 import { replaceAiPermissions, useAiPermissions } from './ai-permissions';
 import { adoptChatDefaults, chatDefaultsDone, freezeBeforeAccountChange, migrateChatDefaults } from './ai-chat-defaults';
@@ -891,13 +892,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       } else if (!v && plain) {
         sk = hexToBytes(plain.secretHex);
         if (deviceVaultAvailable()) {
-          try {
-            save(k('device'), await createDeviceVault(sk as Uint8Array<ArrayBuffer>));
-            remove(k('account'));
-            keySlot.refresh();
-          } catch {
-            // Keep the legacy record; try again next time.
-          }
+          // Unless it is stored and opens, the legacy record stays and this is tried again next time.
+          if (await moveToDeviceVault(scope, sk)) keySlot.refresh();
         }
       }
       if (!alive) return;
@@ -1662,7 +1658,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       scope.check();
       beginAccount();
       keySlot.check();
-      save(k('vault'), v);
+      saveKeyRecord(scope, 'vault', v);
       setVault(v);
       setSecret(sk);
       // A passkey chosen at login or made for a moved account gets that account's name now. Not myNameRef:
@@ -1687,8 +1683,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       beginAccount();
       await flushAtRest();
       keySlot.check();
-      if (device) save(k('device'), device);
-      else save(k('account'), { secretHex: bytesToHex(sk) });
+      if (device) saveKeyRecord(scope, 'device', device);
+      else saveKeyRecord(scope, 'account', { secretHex: bytesToHex(sk) });
       setSecret(sk);
     },
     [adopt, forgetRecovery, beginAccount],
@@ -1767,7 +1763,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       await saveLocal(sk, { keys, stale: [], pending: true, ...(wrap ? { wrap } : {}) }, scope);
       setRecoveryOn(true);
       keySlot.check();
-      save(k('vault'), v);
+      saveKeyRecord(scope, 'vault', v);
       setVault(v);
       setSecret(sk);
       void renamePasskey(v.userId, restored.myName || myNameRef.current);

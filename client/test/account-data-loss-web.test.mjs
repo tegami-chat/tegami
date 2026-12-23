@@ -118,6 +118,12 @@ const FAULTS = () => {
     if (window.__slowVault && data?.byteLength === 32) await later(window.__slowVault);
     return encrypt(alg, key, data);
   };
+  // この端末の保存がいっぱい：印に書いた名前の書き込みだけを失敗させる。
+  const setItem = Storage.prototype.setItem;
+  Storage.prototype.setItem = function (key, value) {
+    if (this === window.localStorage && window.sessionStorage.getItem('fullKey') === key) throw new DOMException('full', 'QuotaExceededError');
+    return setItem.call(this, key, value);
+  };
   const put = IDBObjectStore.prototype.put;
   IDBObjectStore.prototype.put = function (value, key) {
     // 追加したアカウントのメッセージの保存だけを失敗させる（最初のアカウントは "tegami." なので当たらない）。
@@ -629,6 +635,42 @@ async function cancelPlainCreate(browser) {
   assert(!problems.length, problems.join('\n'));
 }
 
+// ----- 4. 端末の保存がいっぱい -----
+
+/** 前の形（秘密鍵がそのまま）のアカウントを端末の鍵へ移す時に保存できなくても、鍵は残り、後で移せる。 */
+async function fullWhileMigrating(browser) {
+  const u = await newUser(browser);
+  const p = u.page;
+  const secretHex = Buffer.from(generateSecretKey()).toString('hex');
+  await p.evaluate((secretHex) => {
+    localStorage.setItem('tegami.account', JSON.stringify({ secretHex }));
+    sessionStorage.setItem('fullKey', 'tegami.device');
+  }, secretHex);
+  await p.reload();
+  await waitOpen(p);
+  const full = await p.evaluate(() => [localStorage.getItem('tegami.account') != null, localStorage.getItem('tegami.device') != null]);
+  assert(full[0], `保存できなかったのに、前の鍵が消えた（account=${full[0]} device=${full[1]}）`);
+  await p.evaluate(() => sessionStorage.removeItem('fullKey'));
+  await p.reload();
+  await waitOpen(p);
+  const moved = await p.evaluate(() => [localStorage.getItem('tegami.account') != null, localStorage.getItem('tegami.device') != null]);
+  assert(!moved[0] && moved[1], `空いた後も端末の鍵へ移らない（account=${moved[0]} device=${moved[1]}）`);
+}
+
+/** 新しいアカウントの鍵が保存できなければ、開かずに失敗を出す。 */
+async function fullWhileCreating(browser) {
+  const u = await newUser(browser);
+  const p = u.page;
+  await p.evaluate(() => sessionStorage.setItem('fullKey', 'tegami.device'));
+  await button(p, 'アカウントを作成').click();
+  await button(p, 'パスキーを使わずに始める').click();
+  await p.waitForTimeout(3000);
+  const t = await text(p);
+  const stored = await p.evaluate(() => localStorage.getItem('tegami.device') != null);
+  assert(!stored, '準備：鍵が保存できている');
+  assert(t.includes('パスキーを使わずに始める'), `鍵が保存できていないのに、アカウントが開いた（画面：${await screen(p)}）`);
+}
+
 // ----- 3. 引っ越し -----
 
 /** 引っ越し元：友だちが1人、手紙が1通と写真が1枚。 */
@@ -1055,6 +1097,8 @@ async function main() {
     await test('1f', '片方のタブが圏外で書いて閉じた文を、もう一方が送り、開き直しても残る', () => writtenInClosedTab(browser));
     await test('2', 'パスキーでのログインをキャンセルしても、元のアカウントの鍵は変わらない', () => cancelPasskeyLogin(browser));
     await test('2b', 'パスキーを使わない新規作成をキャンセルしても、元のアカウントの鍵は変わらない', () => cancelPlainCreate(browser));
+    await test('4', '端末の鍵へ移す時に保存できなくても、前の鍵は消えない', () => fullWhileMigrating(browser));
+    await test('4b', '新しいアカウントの鍵が保存できなければ、開かない', () => fullWhileCreating(browser));
     await test('3a', '引っ越し（通常）：手紙と写真が写り、古いアカウントが消える', () => moveNormal(browser));
     await test('3b', '引っ越し中のスタンプの PUT /stamp が中断されても、履歴は失われず、やり直せる', () => moveAborted(browser, 'upload'));
     await test('3c', '引っ越し中のスタンプの GET が中断されても、履歴は失われず、やり直せる', () => moveAborted(browser, 'download'));

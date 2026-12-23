@@ -47,6 +47,32 @@ globalThis.localStorage = {
   },
 };
 
+// Web Locks, shared by all "tabs". Node has its own, but a test must start with none held.
+const holders = [];
+Object.defineProperty(globalThis.navigator, 'locks', {
+  configurable: true,
+  value: {
+    async request(name, options, callback) {
+      if (typeof options === 'function') [callback, options] = [options, {}];
+      const mode = options.mode ?? 'exclusive';
+      const taken = () => holders.some((h) => h.name === name && (mode === 'exclusive' || h.mode === 'exclusive'));
+      await null;
+      while (taken()) {
+        if (options.ifAvailable) return callback(null);
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      const lock = { name, mode };
+      holders.push(lock);
+      try {
+        return await callback(lock);
+      } finally {
+        const i = holders.indexOf(lock);
+        if (i >= 0) holders.splice(i, 1);
+      }
+    },
+  },
+});
+
 const dbs = {};
 const records = (db, store) => dbs[db]?.stores.get(store) ?? new Map();
 globalThis.IDBKeyRange = { bound: (a, b) => ({ bound: [a, b] }) };
@@ -112,6 +138,7 @@ function reset() {
   ls.clear();
   for (const n of Object.keys(dbs)) delete dbs[n];
   fault.idb = fault.ls = null;
+  holders.length = 0;
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** Makes the first `times` reads of `key` in the database fail. */
@@ -218,7 +245,7 @@ test('F3 records of a removed account that is not open are not left behind', asy
   ls.set(`tegami@${B}.drafts`, '{}'); // written back by this page
   storeList('main', [entry('main', 'aa')]);
   p.fire();
-  await sleep(200);
+  await sleep(1300);
   assert.deepEqual([idbOf(B), namesOf(B)], [[], []]);
   assert.equal(p.reloads, 0);
 });
@@ -227,7 +254,7 @@ test('F3 an old list written over a newer one removes nothing', async () => {
   const p = await page('f3b', 'main');
   storeList('main', [entry('main', 'aa')]);
   p.fire();
-  await sleep(200);
+  await sleep(1300);
   assert.ok(idbOf(B).length && namesOf(B).length);
 });
 
@@ -301,6 +328,136 @@ test('F4 a desktop view removes the records of its removed account without reloa
   await sleep(1300);
   assert.equal(p.reloads, 0);
   assert.deepEqual([idbOf(B), storedList()], [[], ['main']]);
+});
+
+// ---------- H1: only a key that reads as "not there" lets data be deleted ----------
+
+const Y = 'cccc2222';
+const two = () => [entry('main', 'aa'), entry(B, 'bb')];
+
+test('H1 an account being added in another tab keeps the key it saves while this tab clears', async () => {
+  const p = await page('h1a', 'main');
+  storeList(Y, [...two(), entry(Y)]);
+  p.fire();
+  storeList('main', two()); // another tab wrote an older list: Y is off it, with no key yet
+  p.fire();
+  records('tegami-store', 'records').set(`tegami@${Y}.contacts`, 'sealed');
+  ls.set(`tegami@${Y}.vault`, '{"x":1}');
+  await sleep(1300);
+  assert.ok(ls.has(`tegami@${Y}.vault`), 'the new key was removed');
+  assert.equal(idbOf(Y).length, 1);
+});
+
+test('H1 records of an account still being made are not removed', async () => {
+  const p = await page('h1b', 'main');
+  storeList(Y, [...two(), entry(Y)]);
+  p.fire();
+  records('tegami-store', 'records').set(`tegami@${Y}.contacts`, 'sealed');
+  storeList('main', two());
+  p.fire();
+  await sleep(200);
+  ls.set(`tegami@${Y}.vault`, '{"x":1}');
+  await sleep(1100);
+  assert.equal(idbOf(Y).length, 1, 'records of the account being made were removed');
+});
+
+test('H1 switching away while the key of the open account cannot be read deletes nothing', async () => {
+  const p = await page('h1c', B);
+  p.A.closeAtRest();
+  fault.ls = (k) => k.startsWith(`tegami@${B}.`);
+  p.acc.switchAccount('main');
+  await sleep(200);
+  fault.ls = null;
+  assert.ok(ls.has(`tegami@${B}.vault`), 'the vault was removed');
+  assert.ok(idbOf(B).length);
+  assert.ok(storedList().includes(B));
+});
+
+test('H1 a key that is back within a second keeps the records of an account that is not open', async () => {
+  const p = await page('h1d', 'main');
+  p.A.closeAtRest();
+  removeKeys();
+  storeList('main', [entry('main', 'aa')]);
+  p.fire();
+  await sleep(300);
+  ls.set(`tegami@${B}.vault`, '{"x":1}');
+  await sleep(1100);
+  assert.ok(idbOf(B).length);
+});
+
+test('H1 clearing unused accounts leaves one that another tab has open', async () => {
+  let release;
+  void navigator.locks.request(`tegami-open:${Y}`, { mode: 'shared' }, () => new Promise((r) => (release = r)));
+  storeList('main', [entry('main', 'aa'), entry(Y)]);
+  ls.set('tegami.vault', '{"x":1}');
+  ls.set(`tegami@${Y}.myName`, '"y"');
+  globalThis.window = undefined;
+  await load('lib/accounts', 'h1e');
+  await sleep(200);
+  assert.ok(ls.has(`tegami@${Y}.myName`), 'storage of an account open in another tab was removed');
+  release();
+});
+
+test('H1 clearing unused accounts still removes one that nothing has open', async () => {
+  storeList('main', [entry('main', 'aa'), entry(Y)]);
+  ls.set('tegami.vault', '{"x":1}');
+  ls.set(`tegami@${Y}.myName`, '"y"');
+  globalThis.window = undefined;
+  await load('lib/accounts', 'h1f');
+  await sleep(200);
+  assert.ok(!ls.has(`tegami@${Y}.myName`));
+  assert.deepEqual(storedList(), ['main']);
+});
+
+// ---------- H5: a secret key counts as kept only once it reads back ----------
+
+/** Runs `fn` with storage full for one name. */
+async function full(name, fn) {
+  const set = localStorage.setItem;
+  localStorage.setItem = (k, v) => {
+    if (k === name) throw new Error('QuotaExceededError');
+    return set(k, v);
+  };
+  try {
+    return await fn();
+  } finally {
+    localStorage.setItem = set;
+  }
+}
+
+test('H5 a key that storage did not take is reported', async () => {
+  const S = await load('lib/storage', 'h5a');
+  const K = await load('lib/key-record', 'h5a');
+  const scope = S.openScope();
+  await full('tegami.vault', () => assert.throws(() => K.saveKeyRecord(scope, 'vault', { v: 1 }), { name: 'KeyNotSaved' }));
+  K.saveKeyRecord(scope, 'vault', { v: 1 });
+  assert.equal(ls.get('tegami.vault'), '{"v":1}');
+});
+
+test('H5 an old key stays when the device record could not be stored', async () => {
+  const S = await load('lib/storage', 'h5b');
+  const K = await load('lib/key-record', 'h5b');
+  ls.set('tegami.account', '{"secretHex":"07"}');
+  assert.equal(await full('tegami.device', () => K.moveToDeviceVault(S.openScope(), SECRET)), false);
+  assert.deepEqual([ls.has('tegami.account'), ls.has('tegami.device')], [true, false]);
+  assert.equal(await K.moveToDeviceVault(S.openScope(), SECRET), true);
+  assert.deepEqual([ls.has('tegami.account'), ls.has('tegami.device')], [false, true]);
+});
+
+test('H5 an old key stays when the stored record does not open to it', async () => {
+  const S = await load('lib/storage', 'h5c');
+  const K = await load('lib/key-record', 'h5c');
+  const D = await load('lib/device-vault', 'h5c-other');
+  const other = JSON.stringify(await D.createDeviceVault(new Uint8Array(32).fill(9)));
+  ls.set('tegami.account', '{"secretHex":"07"}');
+  const set = localStorage.setItem;
+  localStorage.setItem = (k, v) => set(k, k === 'tegami.device' ? other : v);
+  try {
+    assert.equal(await K.moveToDeviceVault(S.openScope(), SECRET), false);
+  } finally {
+    localStorage.setItem = set;
+  }
+  assert.deepEqual([ls.has('tegami.account'), ls.has('tegami.device')], [true, false]);
 });
 
 test('closing to discard waits for the writes under way, then the records are removed', async () => {

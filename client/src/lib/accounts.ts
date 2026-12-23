@@ -74,7 +74,10 @@ openFromAddress();
 if (desktopView) takeViewFromAddress();
 else watchOtherTabs();
 setStorageAccount(index.current);
-noteKey(index.current);
+/** The Web Lock this page holds for the account it has open. */
+let held: { id: string; release: () => void; done: Promise<unknown> } | null = null;
+void holdOpen(index.current);
+for (const a of index.list) noteKey(a.id);
 const listeners = new Set<() => void>();
 
 function read(): Index {
@@ -193,13 +196,62 @@ function takeViewFromAddress() {
   });
 }
 
+/** Web Locks, where there are any (not in the phone apps or old browsers). */
+function locks(): LockManager | undefined {
+  return (globalThis.navigator as { locks?: LockManager } | undefined)?.locks;
+}
+function lockName(id: string) {
+  return `tegami-open:${id}`;
+}
+
+/**
+ * Says to the other tabs which account this page has open (null: none): a shared lock, held until
+ * the next call. Resolves once the lock held before is let go.
+ */
+function holdOpen(id: string | null): Promise<unknown> {
+  if (held && held.id === id) return Promise.resolve();
+  const before = held;
+  before?.release();
+  held = null;
+  const l = locks();
+  if (l && id !== null) {
+    let release = () => {};
+    const until = new Promise<void>((r) => (release = r));
+    const done = l.request(lockName(id), { mode: 'shared' }, () => until).catch(() => {});
+    held = { id, release, done };
+  }
+  return before?.done ?? Promise.resolve();
+}
+
+/**
+ * Deletes what is kept for an account this page does not have open: only while no tab has it open,
+ * and only when its key still reads as not there.
+ */
+async function whenUnused(id: string, forget: () => Promise<unknown>) {
+  const run = async () => {
+    if (keyState(id) === false) await forget();
+  };
+  const l = locks();
+  if (!l) return void (await run());
+  await l.request(lockName(id), { mode: 'exclusive', ifAvailable: true }, async (lock) => {
+    if (lock) await run();
+  });
+}
+
 /** Takes in the list another view or tab stored. The account this page shows stays, in the list too. */
 function takeStored(stored: Index) {
   const mine = index.current;
   // Removed elsewhere while this page shows another account: what this page wrote for it since goes too.
+  // Only for an account whose key this page saw (one being added elsewhere has none yet), after a second
+  // look. Without Web Locks nothing can tell whether another tab has it open: it is left.
   for (const a of index.list) {
-    if (a.id !== mine && !stored.list.some((s) => s.id === a.id) && keyState(a.id) === false) void forgetHere(a.id);
+    const { id } = a;
+    if (id === mine || stored.list.some((s) => s.id === id) || !keySeen.has(id) || keyState(id) !== false) continue;
+    setTimeout(() => {
+      if (locks() && readStored()) void whenUnused(id, () => forgetHere(id));
+    }, RECHECK_MS);
   }
+  for (const s of stored.list) noteKey(s.id);
   const list = stored.list.some((a) => a.id === mine) ? stored.list : [...stored.list, index.list.find((a) => a.id === mine) ?? { id: mine }];
   index = { ...stored, current: mine, list, back: index.back };
   share();
@@ -258,6 +310,7 @@ function followStored(reload: boolean) {
 /** Removes what is kept here for an account. */
 async function forgetHere(id: string) {
   await Promise.allSettled([forgetAccountRecords(id), forgetAccountFiles(id)]);
+  if (keyState(id) !== false) return; // a key was saved while the records were being removed
   for (const n of storageNames(id)) remove(n);
 }
 
@@ -329,9 +382,9 @@ export function hasKey(id: string) {
 function tidy() {
   // A desktop view must not drop an account another view is adding (it has no key yet).
   if (extraView) return;
-  const keep = index.list.filter((a) => a.id === FIRST_ACCOUNT || a.id === index.current || hasKey(a.id));
+  const keep = index.list.filter((a) => a.id === FIRST_ACCOUNT || a.id === index.current || keyState(a.id) !== false);
   if (keep.length !== index.list.length) {
-    for (const a of index.list) if (!keep.includes(a)) forgetStorage(a.id);
+    for (const a of index.list) if (!keep.includes(a)) void whenUnused(a.id, () => forgetStorage(a.id));
     write({ ...index, list: keep });
   }
 }
@@ -339,7 +392,7 @@ tidy();
 share();
 reportToShell();
 
-function forgetStorage(id: string) {
+async function forgetStorage(id: string) {
   if (id === FIRST_ACCOUNT) return;
   try {
     const ls = globalThis.localStorage;
@@ -351,7 +404,7 @@ function forgetStorage(id: string) {
       if (n?.startsWith(prefix)) names.push(n);
     }
     for (const n of names) remove(n);
-    void forgetAccountRecords(id);
+    await forgetAccountRecords(id);
   } catch {
     // Storage unavailable.
   }
@@ -429,7 +482,8 @@ export async function removeAccountHere(id: string) {
   // None left: a new empty account (a new id, so the app mounts again on empty storage).
   const target = next ?? Array.from(crypto.getRandomValues(new Uint8Array(4)), (b) => b.toString(16).padStart(2, '0')).join('');
   setStorageAccount(target);
-  write({ v: 1, current: target, list: next ? rest.filter((a) => a.id === target || hasKey(a.id) || a.pubkey) : [{ id: target }] });
+  void holdOpen(target);
+  write({ v: 1, current: target, list: next ? rest.filter((a) => a.id === target || keyState(a.id) !== false || a.pubkey) : [{ id: target }] });
 }
 
 /** Opens another account: the app remounts on it. */
@@ -441,8 +495,9 @@ export function switchAccount(id: string) {
     // The desktop app: every account stays open in its own view; the shell shows the other one.
     write(index, id); // the next launch starts on it
     void d.showAccount(id);
-    if (leaving !== FIRST_ACCOUNT && !hasKey(leaving)) {
-      forgetStorage(leaving);
+    if (leaving !== FIRST_ACCOUNT && keyState(leaving) === false) {
+      // This view is about to be closed: it lets go of its own lock first.
+      void holdOpen(null).then(() => whenUnused(leaving, () => forgetStorage(leaving)));
       write({ ...index, list: index.list.filter((a) => a.id !== leaving) });
       void d.accountRemoved?.(leaving);
     }
@@ -450,10 +505,11 @@ export function switchAccount(id: string) {
   }
   closeAtRest(); // the open account's key and memory go; its unwritten changes are written first
   setStorageAccount(id);
+  const letGo = holdOpen(id);
   write({ v: 1, current: id, list: index.list });
   // Leaving an account that was being added and never got a key: nothing to keep.
-  if (leaving !== FIRST_ACCOUNT && !hasKey(leaving)) {
-    forgetStorage(leaving);
+  if (leaving !== FIRST_ACCOUNT && keyState(leaving) === false) {
+    void letGo.then(() => whenUnused(leaving, () => forgetStorage(leaving)));
     write({ ...index, list: index.list.filter((a) => a.id !== leaving) });
   }
 }
@@ -474,6 +530,7 @@ export function addAccount(id = newAccountId()) {
   }
   closeAtRest();
   setStorageAccount(id);
+  void holdOpen(id);
   write({ v: 1, current: id, list: [...index.list, { id }], back });
   return id;
 }
