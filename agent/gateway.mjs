@@ -404,6 +404,10 @@ export function createGateway(agent) {
       toldUnreadable = is;
       return is;
     };
+    const stoppedError = () => Object.assign(new Error('stopped by the owner'), { code: 'STOPPED' });
+    // Stopped now, or at any time from `t` (when something was written) until now.
+    const stoppedSince = (t) => agent.stopped || agent.wasStopped(t, Math.max(t, Math.floor(Date.now() / 1000)));
+    let halted = 0;
     const reply = async (prompt, opts) => {
       const halt = new AbortController();
       writing.add(halt);
@@ -415,7 +419,11 @@ export function createGateway(agent) {
       }, 1000);
       try {
         return await write(prompt, { ...opts, signal: halt.signal });
+      } catch (e) {
+        if (halt.signal.aborted) throw stoppedError();
+        throw e;
       } finally {
+        if (halt.signal.aborted) halted++;
         clearInterval(look);
         writing.delete(halt);
       }
@@ -447,14 +455,36 @@ export function createGateway(agent) {
     const queue = [];
     const seen = new Set();
     let busy = false;
+    // What came in and is not judged yet: the relay is read first, as a resume may follow a stop there.
+    const arrived = new Map();
+    let judging = false;
     const consider = (m) => {
-      // `pair` or `add` may have trusted someone since this watcher started.
-      agent.reloadContacts();
       // Only the owner, and the people on the owner's list while that copy and the owner's card are good.
       if (m.from === agent.pubkey || m.at < started || m.stranger) return;
-      // Stopped by the owner, now or when this was written: not answered now, and not later either
-      // (no flood after resume, no reply after a restart).
-      if (agent.stopped || agent.wasStopped(m.at)) {
+      arrived.set(m.id, m);
+      void judge();
+    };
+    const judge = async () => {
+      if (judging) return;
+      judging = true;
+      for (const [id, m] of arrived) {
+        // Nothing is waited for once read: what comes in then is judged at once.
+        while (agent.caughtUp) await agent.synced;
+        arrived.delete(id);
+        try {
+          decide(m);
+        } catch (e) {
+          log(`could not look at a message: ${e.message}`);
+        }
+      }
+      judging = false;
+    };
+    const decide = (m) => {
+      // `pair` or `add` may have trusted someone since this watcher started.
+      agent.reloadContacts();
+      // Stopped by the owner, now or at any time since this was written: not answered now, and not
+      // later either (no flood after resume, no reply after a restart).
+      if (stoppedSince(m.at)) {
         sayUnreadable();
         if (!agent.state.replied.includes(m.id)) markReplied([m]);
         return;
@@ -478,9 +508,9 @@ export function createGateway(agent) {
     /**
      * Nothing goes out while the relay is unread (a "stop" may be there): what was written waits and
      * goes out as it is. `still` is asked right before each try: it throws, or says false to drop it.
-     * `onWait`, at the first refusal, may drop it too. False when dropped.
+     * False when dropped.
      */
-    const onceRead = async (send, still = () => true, onWait = () => true) => {
+    const onceRead = async (send, still = () => true) => {
       // A stop heard while waiting counts, also when a resume follows it.
       const halt = new AbortController();
       writing.add(halt);
@@ -500,7 +530,7 @@ export function createGateway(agent) {
           // Waits (8 s at most) for the relay to be read. Done here and not left to send(): the looks
           // below come after it, with nothing to wait for between them and what goes out.
           await agent.connect().catch(() => {});
-          if (halt.signal.aborted || stoppedMeanwhile()) throw new Error('stopped by the owner');
+          if (halt.signal.aborted || stoppedMeanwhile()) throw stoppedError();
           if (!agent.caughtUp) {
             if (!still()) return false;
             try {
@@ -511,7 +541,6 @@ export function createGateway(agent) {
             }
           }
           if (!waiting) {
-            if (!onWait()) return false;
             log('the relay has not been read yet: what was written waits to be sent');
             waiting = true;
           }
@@ -525,18 +554,15 @@ export function createGateway(agent) {
     // A reply and a draft can fail at once: while one tells, the other does not. Declared here, not
     // beside tellOwnerBroken: a reply can fail while connect() below is still waited for.
     let tellingBroken = false;
-    // The notices waiting for the relay: the same words are not kept twice.
+    // The notices on their way (some waiting for the relay): the same words are not sent twice at once.
     const waitingNotices = new Set();
     const tellOwner = async (text) => {
-      let kept = false;
+      if (waitingNotices.has(text)) return false;
+      waitingNotices.add(text);
       try {
-        return await onceRead(
-          () => agent.send(agent.owner.pubkey, text, { notice: true }),
-          undefined,
-          () => !waitingNotices.has(text) && (kept = !!waitingNotices.add(text)),
-        );
+        return await onceRead(() => agent.send(agent.owner.pubkey, text, { notice: true }));
       } finally {
-        if (kept) waitingNotices.delete(text);
+        waitingNotices.delete(text);
       }
     };
     // A notice is noted as told only once it went out, was dropped by a stop, or failed in a way that
@@ -574,7 +600,8 @@ export function createGateway(agent) {
         return;
       }
       if (tooOld(a)) return;
-      if (agent.stopped) {
+      // Unread, the resume may be on its way.
+      if (!agent.caughtUp && agent.stopped) {
         if (!sayUnreadable()) log('ignored a draft request: stopped by the owner');
         return;
       }
@@ -583,22 +610,31 @@ export function createGateway(agent) {
       // The log names people by a short id, not by name (the log file is not encrypted).
       const name = shortId(a.from);
       drafting = drafting.then(async () => {
-        // It may have waited its turn: the owner may have pressed stop since, or stopped waiting.
-        if (agent.stopped) return void (sayUnreadable() || log(`did not make a reply draft for ${name}: stopped by the owner`));
-        if (tooOld(a)) return void log(`did not make a reply draft for ${name}: the request is too old`);
         const prompt = draftPrompt(ask);
-        try {
-          const text = await reply(prompt, { draft: true });
-          if (agent.stopped) throw new Error('stopped by the owner');
-          const stillWanted = () => {
-            if (agent.stopped) throw new Error('stopped by the owner');
-            return !tooOld(a);
-          };
-          if (text.trim() && !(await onceRead(() => agent.sendDraft(a.from, a.id, text.trim()), stillWanted))) return void log(`did not make a reply draft for ${name}: the request is too old`);
-          log(`made a reply draft for ${name}`);
-        } catch (e) {
-          log(`could not make a reply draft for ${name}: ${e.log ?? e.message}`);
-          if (e.code === 'BACKEND') await tellOwnerBroken();
+        // Again only when writing was ended by a stop that turns out to be over before the request.
+        for (;;) {
+          while (agent.caughtUp) await agent.synced;
+          // It may have waited its turn: the owner may have pressed stop since, or stopped waiting.
+          if (stoppedSince(a.at)) return void (sayUnreadable() || log(`did not make a reply draft for ${name}: stopped by the owner`));
+          if (tooOld(a)) return void log(`did not make a reply draft for ${name}: the request is too old`);
+          try {
+            const text = await reply(prompt, { draft: true });
+            if (agent.stopped) throw stoppedError();
+            const stillWanted = () => {
+              if (agent.stopped) throw stoppedError();
+              return !tooOld(a);
+            };
+            if (text.trim() && !(await onceRead(() => agent.sendDraft(a.from, a.id, text.trim()), stillWanted))) return void log(`did not make a reply draft for ${name}: the request is too old`);
+            log(`made a reply draft for ${name}`);
+          } catch (e) {
+            if (e.code === 'STOPPED' || agent.stopped) {
+              while (agent.caughtUp) await agent.synced;
+              if (!stoppedSince(a.at)) continue;
+            }
+            log(`could not make a reply draft for ${name}: ${e.log ?? e.message}`);
+            if (e.code === 'BACKEND') await tellOwnerBroken();
+          }
+          return;
         }
       });
     };
@@ -640,7 +676,7 @@ export function createGateway(agent) {
     for (const m of agent.messages) consider(m);
     /** Throws when this AI may not answer this person now (stopped, the owner's card ran out, off the owner's list). */
     function assertMayReply(peer) {
-      if (agent.stopped) throw new Error('stopped by the owner');
+      if (agent.stopped) throw stoppedError();
       if (!agent.mayReply(peer)) throw new Error("the owner's card for this AI ran out, or this person is not on the owner's list");
     }
     /**
@@ -648,7 +684,9 @@ export function createGateway(agent) {
      * some of the batch were: those are done with, the rest go back to be answered without them.
      */
     function cutStopped(batch) {
-      const cut = batch.filter((m) => agent.wasStopped(m.at));
+      // Unread, a resume may be on its way: judged once read (onceRead asks again then).
+      if (agent.caughtUp) return false;
+      const cut = batch.filter((m) => stoppedSince(m.at));
       if (!cut.length) return false;
       markReplied(cut);
       queue.unshift(...batch.filter((m) => !cut.includes(m)));
@@ -692,7 +730,10 @@ export function createGateway(agent) {
               if (await holdForOwner(peer, name, why, '', text.trim(), batch)) markReplied(batch);
               continue;
             }
+            const before = halted;
             const c = await check({ text: text.trim(), context: prompt, to: 'trusted' });
+            // A check ended by a stop says nothing about the reply.
+            if (halted !== before) throw stoppedError();
             // The check takes time too: look once more, right before anything goes out (a hold as well).
             assertMayReply(peer);
             if (cutStopped(batch)) continue;
@@ -704,6 +745,17 @@ export function createGateway(agent) {
           if (text.trim() && !(await onceRead(() => agent.send(peer, text.trim()), stillToAnswer(peer, batch)))) continue;
           log(`replied to ${who}`);
         } catch (e) {
+          if (e.code === 'STOPPED' || agent.stopped) {
+            // A stop heard late may be over before these were written: told apart once the relay is read.
+            while (agent.caughtUp) await agent.synced;
+            const cut = batch.filter((m) => stoppedSince(m.at));
+            if (cut.length) {
+              log(`could not reply to ${who}: stopped by the owner`);
+              markReplied(cut);
+            }
+            queue.unshift(...batch.filter((m) => !cut.includes(m)));
+            continue;
+          }
           if (e.code === 'DAILY_LIMIT') await tellOwnerLimit(peer, name);
           else log(`could not reply to ${who}: ${e.log ?? e.message}`);
           if (e.code === 'BACKEND') await tellOwnerBroken();
@@ -725,6 +777,7 @@ export function createGateway(agent) {
       try {
         return await onceRead(() => agent.askOwnerToSend(peer, text, reason, detail, batch.at(-1)?.id), stillToAnswer(peer, batch));
       } catch (e) {
+        if (e.code === 'STOPPED' || agent.stopped) throw e;
         if (e.code === 'GROUP') await tellOwner(heldNotice(name, detail || (reason === 'DRAFT' ? DRAFT_DETAIL : reason), text)).catch((x) => log(`could not tell the owner: ${x.message}`));
         else if (e.code === 'DAILY_LIMIT') await tellOwnerLimit(peer, name);
         else log(`could not ask the owner to send the reply to ${who}: ${e.message}`);

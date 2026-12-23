@@ -65,7 +65,7 @@ writeFileSync(
 let s = '';
 process.stdin.on('data', (d) => (s += d)).on('end', () => {
   appendFileSync(${JSON.stringify(calls)}, JSON.stringify(s) + '\\n');
-  process.stdout.write('へんじ');
+  setTimeout(() => process.stdout.write('へんじ'), ${SCENARIO === 'hold' ? 3000 : 0});
 });
 `,
 );
@@ -74,7 +74,8 @@ const logFile = join(HOME, 'watch.log');
 const log = () => (existsSync(logFile) ? readFileSync(logFile, 'utf8') : '');
 
 // The stored messages come, but never the end of them: unread until subscribed again.
-const R = await fakeRelay(PORT, { noEose: SCENARIO !== 'restart2' });
+// 'hold' is read at first, and becomes unread while the AI writes.
+const R = await fakeRelay(PORT, { noEose: SCENARIO !== 'restart2' && SCENARIO !== 'hold' });
 /** What the owner got of what reached the relay. */
 const got = () =>
   R.got.flatMap((w) => {
@@ -178,6 +179,12 @@ else {
   for (const text of ['よませない1', 'よませない2']) R.events.push(wrap(ownerKey, text, { tags: [['noai']] }));
 }
 await createGateway(agent).watch({ command: `node "${script}"`, logTo: logFile });
+if (SCENARIO === 'hold') {
+  for (let i = 0; i < 100 && !called('ともだちの文'); i++) await sleep(100);
+  R.opt.noEose = true;
+  R.cut();
+  await sleep(8000);
+}
 // Past connect()'s own 8 seconds: whatever was written has been refused at least once.
 await sleep(4000);
 check('nothing goes while unread', got().filter((r) => [14, 25061, 25071].includes(r.kind)).length === 0);
@@ -197,10 +204,11 @@ if (SCENARIO === 'read') {
   check('the draft goes, once', drafts.length === 1, sum);
   check('one notice for two messages kept from AIs', notices.length === 1, sum);
   check('the AI was asked once for each', called('もちぬしの文') === 1 && called('ともだちの文') === 1 && called('したがきのもと') === 1);
-  check('the log says it waits, with no words of anyone', /not been read yet: what was written waits/.test(log()) && !/の文|へんじ|テスト|よませない/.test(log()), log());
+  check('the log has no words of anyone', !/の文|へんじ|テスト|よませない/.test(log()), log());
 } else if (SCENARIO === 'hold') {
   check('an ask that was refused as unread goes later, once', holds.length === 1 && holds[0].to === friend, sum);
   check('the AI was asked once', called('ともだちの文') === 1);
+  check('the log says it waits', /not been read yet: what was written waits/.test(log()), log());
 } else if (SCENARIO === 'stop') {
   check('stopped while waiting: nothing goes', replies.length + notices.length + holds.length + drafts.length === 0, sum);
 } else {
