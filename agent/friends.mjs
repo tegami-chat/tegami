@@ -8,7 +8,7 @@ import { aboutOf, withModel } from './about.mjs';
 import { BACKENDS, backendLabel, loadBackend, loadKeys, saveBackend, saveKey, stopLeftovers } from './backends.mjs';
 import { createGateway, pidIn } from './gateway.mjs';
 import { DEFAULT_INSTRUCTIONS, MAX_INSTRUCTIONS, SAFETY_LINES, loadInstructions, permissions, resetInstructions, saveInstructions } from './instructions.mjs';
-import { Agent, OWNER_CARD_KIND, SETTING_RANGE, agentsRoot, forget, loadSettings, saveSettings } from './lib.mjs';
+import { Agent, OWNER_CARD_KIND, SETTING_RANGE, agentsRoot, forget, loadSettings, saveSettings, stoppedIn } from './lib.mjs';
 import { verifyEvent } from 'nostr-tools/pure';
 
 const read = (dir, file, fallback) => {
@@ -96,7 +96,7 @@ export function listFriends() {
       autostart: loadShell(id).autostart,
       paired: !!read(dir, 'owner-card.json', null) || existsSync(join(dir, 'contacts.json')),
       // The stop the owner's app (or `stop`) set: the process runs, but nothing is answered.
-      stopped: !!read(dir, 'stop.json', null)?.stopped,
+      stopped: stoppedIn(dir),
       alive: read(dir, 'state.json', {}).alive ?? 0,
     });
   }

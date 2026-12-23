@@ -108,6 +108,12 @@ function readStop(dir) {
   }
 }
 
+/** Whether the AI friend in this folder is stopped, read as its Agent reads it, without opening its keys. */
+export function stoppedIn(dir) {
+  const { app, pc } = Agent.prototype.stopFile.call({ dir });
+  return !!(app.stopped || pc.stopped);
+}
+
 /** The sender chooses a message's time: whole seconds, never later than now, and now when it is not a time. */
 const pastTime = (t, now = Math.floor(Date.now() / 1000)) => (Number.isFinite(t) && t >= 0 ? Math.min(Math.floor(t), now) : now);
 /** Group invitations still waiting for someone's yes: kept at most, in all and from one inviter. */

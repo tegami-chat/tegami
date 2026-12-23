@@ -102,6 +102,15 @@ try {
   check('the program a reply left running is stopped, and nothing stays', removed === true && !existsSync(busy) && (await gone(left)));
   left.kill();
 
+  const broke = made('Broke');
+  writeFileSync(join(broke, 'stop.json'), '{');
+  check('a stop.json that cannot be read: listed as stopped', listFriends().find((f) => f.id === 'broke').stopped === true);
+  writeFileSync(join(broke, 'stop.json'), JSON.stringify({ app: { stopped: true, at: 1 } }));
+  check("the app's stop: listed as stopped", listFriends().find((f) => f.id === 'broke').stopped === true);
+  writeFileSync(join(broke, 'stop.json'), JSON.stringify({ stopped: false, at: 1, by: 'owner' }));
+  check('resumed: listed as not stopped', listFriends().find((f) => f.id === 'broke').stopped === false);
+  removeFriend('broke');
+
   // Windows does not delete the folder a program runs in: the removal can be asked again.
   if (process.platform === 'win32') {
     const held = made('Held');
