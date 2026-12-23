@@ -156,6 +156,18 @@ try {
     at(t + 40, () => say(ai, false, t + 40));
     check('and a resume said after both ends it', at(t + 40, () => !ai.stopped));
   }
+  {
+    // Two devices whose clocks differ can name the same second: the later stop is another word.
+    const { ai, say } = setup();
+    const t = now();
+    const first = at(t, () => say(ai, true, t + 3)); // a device 3 s fast
+    at(t + 1, () => say(ai, false, t + 6)); // a resume from a device 5 s fast
+    at(t + 3, () => say(ai, true, t + 3)); // a stop by a device with the clock right
+    check('a later stop that names the same second as an earlier one is not dropped', at(t + 3, () => ai.stopped));
+    at(t + 7, () => say(ai, false, t + 7));
+    at(t + 8, () => ai.receive(first));
+    check('and an envelope delivered again after a resume changes nothing', at(t + 8, () => !ai.stopped));
+  }
 } finally {
   rmSync(ROOT, { recursive: true, force: true });
 }

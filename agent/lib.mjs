@@ -708,17 +708,19 @@ export class Agent {
    * now); `said`: the time it carried. An older word of the same side does not undo a newer one, but it
    * is still logged (wasStopped needs both ends). Where the two cannot be told apart, the stop holds.
    */
-  setStopped(stopped, at = Math.floor(Date.now() / 1000), by = 'owner', said = at) {
+  setStopped(stopped, at = Math.floor(Date.now() / 1000), by = 'owner', said = at, id) {
     const { cur, app, pc, log: before, heard } = this.stopFile();
     const r = { app, pc };
     const side = by === 'owner' ? 'app' : 'pc';
     const saidOf = (w) => w.said ?? w.at;
-    const same = (w) => w.stopped === stopped && saidOf(w) === said;
+    // The app's two devices can send the same words at different times: the envelope tells them apart.
+    // A record from an earlier version has no id.
+    const same = (w) => (id && w.id ? w.id === id : w.stopped === stopped && saidOf(w) === said);
     const seen = before.some((e) => e.side === side && same(e));
     // The relay delivers the app's words again: one heard before changes nothing.
     if (side === 'app' && (seen || heard.some(same))) return false;
-    const word = { stopped, at, ...(said !== at ? { said } : {}) };
-    if (side === 'app' && said > at) heard.push({ stopped, said });
+    const word = { stopped, at, ...(said !== at ? { said } : {}), ...(id ? { id } : {}) };
+    if (side === 'app' && said > at) heard.push({ stopped, said, ...(id ? { id } : {}) });
     // Two words dated ahead by the same clock are in the order it gave them. A word from a clock far
     // ahead and one from a clock set right are ordered by when they came.
     const ahead = (w) => saidOf(w) > w.at + CLOCK_SLACK;
@@ -1111,7 +1113,7 @@ export class Agent {
       // The app says when ({"v":1,"stop":true,"at":unix}); the rumor's own time is the fallback. That
       // device's clock may be ahead: it counts from now at the latest.
       const said = Number.isInteger(s.at) && s.at > 0 ? s.at : Math.floor(Number(rumor.created_at) || 0);
-      if (this.setStopped(stop, pastTime(said), 'owner', said > 0 ? said : pastTime(said))) for (const l of this.stopListeners) l(stop);
+      if (this.setStopped(stop, pastTime(said), 'owner', said > 0 ? said : pastTime(said), wrap.id)) for (const l of this.stopListeners) l(stop);
       return;
     }
     if (rumor.kind === ALIVE_ASK_KIND) {
