@@ -484,13 +484,23 @@ export function createGateway(agent) {
       // A stop heard while waiting counts, also when a resume follows it.
       const halt = new AbortController();
       writing.add(halt);
+      // `stop` then `resume` at this computer may both come between two looks, and nothing tells this
+      // process: stop.json is asked about each second that has passed. A stop over before now is not one.
+      let since = Math.floor(Date.now() / 1000);
+      if (agent.wasStopped(since)) since++;
+      const stoppedMeanwhile = () => {
+        const now = Math.floor(Date.now() / 1000);
+        for (let t = since; t <= now; t++) if (agent.wasStopped(t)) return true;
+        since = Math.max(since, now);
+        return false;
+      };
       try {
         for (let waiting = false; ; ) {
           const from = performance.now();
           // Waits (8 s at most) for the relay to be read. Done here and not left to send(): the looks
           // below come after it, with nothing to wait for between them and what goes out.
           await agent.connect().catch(() => {});
-          if (halt.signal.aborted) throw new Error('stopped by the owner');
+          if (halt.signal.aborted || stoppedMeanwhile()) throw new Error('stopped by the owner');
           if (!agent.caughtUp) {
             if (!still()) return false;
             try {
