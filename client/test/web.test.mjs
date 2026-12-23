@@ -7303,7 +7303,7 @@ async function main() {
         if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
         const body = JSON.parse(req.postData() || '{}');
         asked.push({ key: req.headers()['x-api-key'], body });
-        const answer = String(body.system).includes('返事の案') ? '水曜なら空いています。' : 'こんにちは。テストの答えです。';
+        const answer = String(body.system).includes('返事の下書き') ? '水曜なら空いています。' : 'こんにちは。テストの答えです。';
         // A slow reply, so the stop button can be pressed while it is being written.
         if (body.messages?.at(-1)?.content === 'ゆっくり答えて') await new Promise((r) => setTimeout(r, 8000));
         return route.fulfill({ status: 200, headers: { ...cors, 'content-type': 'application/json' }, body: JSON.stringify({ content: [{ type: 'text', text: answer }] }) }).catch(() => {});

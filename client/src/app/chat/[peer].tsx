@@ -379,7 +379,7 @@ export default function Chat() {
         const answer = await askPhoneAi({ peer, system: built.system, messages: built.messages });
         const text = answer.trim();
         if (!text) {
-          showToast('返事の案が届きませんでした。もう一度試してください。');
+          showToast('返事の下書きが届きませんでした。もう一度試してください。');
           return;
         }
         setDraft((cur) => (cur.trim() ? `${cur}

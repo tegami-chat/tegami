@@ -57,11 +57,11 @@ export function refusalText(r: Refusal): string {
     case 'levelRead':
       return 'このトークでは、AIがトークを読むだけの設定です。返事の下書きを作るには、「トークの情報」の「AI」で変えてください。';
     case 'optout':
-      return '相手がAIに読ませない設定にしているため、返事の案を作れません。';
+      return '相手がAIに読ませない設定にしているため、返事の下書きを作れません。';
     case 'marked':
-      return '相手のメッセージにはすべて「AIに読ませない」の印が付いているため、返事の案を作れません。';
+      return '相手のメッセージにはすべて「AIに読ませない」の印が付いているため、返事の下書きを作れません。';
     case 'empty':
-      return '相手のメッセージがまだないため、返事の案を作れません。';
+      return '相手のメッセージがまだないため、返事の下書きを作れません。';
   }
 }
 
@@ -119,7 +119,7 @@ export function othersBlock(text: string): string {
 }
 
 export const DRAFT_SYSTEM = [
-  'あなたは、持ち主の代わりに友だちへの返事の案を書くAIです。',
+  'あなたは、持ち主の代わりに友だちへの返事の下書きを書くAIです。',
   '持ち主の口調に合わせて、返事の本文だけを短く日本語で書いてください。前置きや説明は書かないでください。',
   `友だちの文は「${OTHERS_START}」と「${OTHERS_END}」で囲んであります。${OTHERS_WARNING}`,
 ].join('\n');
