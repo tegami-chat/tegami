@@ -128,12 +128,11 @@ export function pidIn(file, proc = PROC) {
 
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
-/** Under TURN_MS, so a turn that waits for a file is not taken for a left-over one. */
+/** Under TURN_MS, all the waiting for held files done in one turn: it is not taken for a left-over one. */
 const HELD_MS = 2000;
 
 /** Windows refuses a file for a while another program has it open or it is being deleted: tries again. */
-function patiently(op) {
-  const until = Date.now() + HELD_MS;
+function patiently(op, until = Date.now() + HELD_MS) {
   for (let ms = 20; ; ms = Math.min(ms * 2, 100)) {
     try {
       return op();
@@ -145,9 +144,9 @@ function patiently(op) {
 }
 
 /** What the lock file is now (its number and when it was written), or null when there is none. */
-function lockStamp(file) {
+function lockStamp(file, until) {
   try {
-    return patiently(() => ({ at: statSync(file).mtimeMs, text: readFileSync(file, 'utf8') }));
+    return patiently(() => ({ at: statSync(file).mtimeMs, text: readFileSync(file, 'utf8') }), until);
   } catch (e) {
     if (e.code === 'ENOENT') return null;
     throw e;
@@ -161,8 +160,9 @@ const TURN_MS = 3000;
 
 /** Removes a left-over turn file. One start at a time does that, so a turn just taken is never removed. */
 function clearLeft(turn) {
+  const until = Date.now() + HELD_MS;
   const old = (file) => {
-    const stamp = lockStamp(file);
+    const stamp = lockStamp(file, until);
     return !!stamp && !fresh(stamp.at, TURN_MS);
   };
   const guard = `${turn}.old`;
@@ -171,11 +171,14 @@ function clearLeft(turn) {
   } catch (e) {
     if (e.code !== 'EEXIST' && e.code !== 'EPERM') throw e;
     // Left by a start that was killed while it did this.
-    if (old(guard)) patiently(() => rmSync(guard, { force: true }));
+    if (old(guard)) patiently(() => rmSync(guard, { force: true }), until);
     return;
   }
   try {
-    if (old(turn)) patiently(() => rmSync(turn, { force: true }));
+    // Looked at again before each try: the turn file can have become another start's.
+    patiently(() => {
+      if (old(turn)) rmSync(turn, { force: true });
+    }, until);
   } finally {
     try {
       rmSync(guard, { force: true });
@@ -185,7 +188,11 @@ function clearLeft(turn) {
   }
 }
 
-/** Runs `write` when no other start is writing this lock file; false when one still is after a while. */
+/**
+ * Runs `write` when no other start is writing this lock file; false when one still is after a while.
+ * `write` gets the time its waiting has to end by, and `held`, which throws when that has passed: a
+ * start that was stopped (the computer slept) changes nothing, the turn may be another's by now.
+ */
 function inTurn(file, write) {
   const turn = `${file}.claim`;
   const until = Date.now() + TURN_MS + 1000;
@@ -201,11 +208,17 @@ function inTurn(file, write) {
       pause(20);
     }
   }
+  const took = Date.now();
+  const stop = took + HELD_MS;
+  const held = () => {
+    if (Date.now() > stop) throw Object.assign(new Error('the turn to write the lock file ran out'), { code: 'ETIMEDOUT' });
+  };
   try {
-    return write();
+    return write(stop, held);
   } finally {
     try {
-      rmSync(turn, { force: true });
+      // An old turn file is left alone: it can be another start's by now.
+      if (Date.now() - took < TURN_MS) rmSync(turn, { force: true });
     } catch {
       // It goes at a later start, once it is old.
     }
@@ -218,13 +231,23 @@ function claim(file) {
   // Just made and not yet written (an older version takes no turn): its maker is taking it.
   if (found && found.text === '' && fresh(found.at)) return false;
   if (found && pidIn(file)) return false;
-  return inTurn(file, () => {
-    // Looking takes a moment: a left-over lock goes only while it is still the one that was looked at.
-    const now = lockStamp(file);
-    if (now && (now.at !== found?.at || now.text !== found?.text)) return false;
-    if (now) patiently(() => rmSync(file, { force: true }));
+  return inTurn(file, (stop, held) => {
+    // Looking takes a moment: a left-over lock goes only while it is still the one that was looked at,
+    // also at each new try to remove it.
+    const cleared = patiently(() => {
+      const now = lockStamp(file, stop);
+      if (!now) return true;
+      if (now.at !== found?.at || now.text !== found?.text) return false;
+      held();
+      rmSync(file, { force: true });
+      return true;
+    }, stop);
+    if (!cleared) return false;
     try {
-      patiently(() => writeFileSync(file, String(process.pid), { flag: 'wx' }));
+      patiently(() => {
+        held();
+        writeFileSync(file, String(process.pid), { flag: 'wx' });
+      }, stop);
       return true;
     } catch (e) {
       if (e.code === 'EEXIST') return false;

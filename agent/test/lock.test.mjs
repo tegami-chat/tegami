@@ -1,7 +1,7 @@
 // The lock file of a watcher holds a process number, and that number is given out again: a program
 // that started after the lock was written is not the watcher. Run: node test/lock.test.mjs
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import { tmpdir } from 'node:os';
@@ -187,6 +187,51 @@ setInterval(() => {}, 1000);
         rmSync(`${lock}.claim`, { force: true });
       }
     }
+
+    // The turn has one time limit, not one for each thing done in it: the holder starts after this
+    // start has looked at the lock, and keeps it 1.5 s of the turn from being read and 1.5 s more
+    // from being removed.
+    const waitThenTake = async (script) => {
+      writeFileSync(lock, '999999');
+      const before = new Date(Date.now() - 30_000);
+      utimesSync(lock, before, before);
+      const holder = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { stdio: ['ignore', 'pipe', 'ignore'] });
+      await new Promise((r) => holder.stdout.once('data', r));
+      writeFileSync(`${lock}.claim`, '');
+      const nearlyOld = new Date(Date.now() - 2000);
+      utimesSync(`${lock}.claim`, nearlyOld, nearlyOld);
+      const got = take();
+      const left = existsSync(lock) ? readFileSync(lock, 'utf8') : null;
+      if (holder.exitCode === null) await new Promise((r) => holder.once('exit', r));
+      rmSync(lock, { force: true });
+      rmSync(`${lock}.claim`, { force: true });
+      return { got, left };
+    };
+    const long = await waitThenTake(`'held'; Start-Sleep -Milliseconds 300; $a=[IO.File]::Open('${lock}','Open','Read','None'); Start-Sleep -Milliseconds 2200; $a.Close(); $b=[IO.File]::Open('${lock}','Open','Read','Read'); Start-Sleep -Milliseconds 1500; $b.Close()`);
+    check('held for reading and then for removing, over 2 s together: an error', typeof long.got === 'string');
+    // Another program writes the lock while the removal is tried again: it is not removed.
+    const changed = await waitThenTake(`$f=[IO.File]::Open('${lock}','Open','ReadWrite','ReadWrite'); 'held'; Start-Sleep -Milliseconds 1500; $b=[Text.Encoding]::ASCII.GetBytes('${other.pid}'); $f.SetLength(0); $f.Write($b,0,$b.Length); $f.Flush(); Start-Sleep -Milliseconds 500; $f.Close()`);
+    check('the lock changed while its removal was tried again: left alone, refused', changed.got === false && changed.left === String(other.pid));
+
+    // Stopped for longer than a turn lasts (the computer slept): the turn may be another's now.
+    writeFileSync(lock, '999999');
+    const before = new Date(Date.now() - 30_000);
+    utimesSync(lock, before, before);
+    const { statSync: stat } = fs;
+    const { now } = Date;
+    let slept = 0;
+    Date.now = () => now() + slept;
+    fs.statSync = (file, ...rest) => {
+      if (file === lock && existsSync(`${lock}.claim`)) slept = 10_000;
+      return stat(file, ...rest);
+    };
+    syncBuiltinESMExports();
+    const late = take();
+    fs.statSync = stat;
+    Date.now = now;
+    syncBuiltinESMExports();
+    check('stopped past its turn: nothing is changed, an error', typeof late === 'string' && readFileSync(lock, 'utf8') === '999999');
+    rmSync(`${lock}.claim`, { force: true });
   }
 
   writeFileSync(lock, String(other.pid));
