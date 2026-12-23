@@ -56,9 +56,10 @@ const ATTEMPT_MS = 60_000;
 
 /**
  * For an attempt that does not end (a file or a record this device never answers for): the round goes on
- * without it. Its id is in `ids` (held) until it ends, and `over` runs then.
+ * without it. Its id is in `ids` (held) until it ends, and `over` runs then. One that ends as 'later' goes to
+ * `rest` first, if there is one: it stays held until `free` is called.
  */
-export type Late = { ids: Set<string>; over(): void; ms?: number };
+export type Late = { ids: Set<string>; over(): void; ms?: number; rest?(id: string, free: () => void): void };
 
 /** One round over what is waiting, oldest first. False when something is left to be tried again later. */
 export async function sendRound(list: () => Outgoing[], held: () => ReadonlySet<string>, attempt: (item: Outgoing) => Promise<Tried>, never: (id: string) => void, late?: Late) {
@@ -75,9 +76,13 @@ export async function sendRound(list: () => Outgoing[], held: () => ReadonlySet<
     if (tried === 'slow') {
       late!.ids.add(fresh.id);
       void run
-        .then((t) => t === 'never' && never(fresh.id))
+        .then((t) => (t === 'never' && never(fresh.id), t))
         .catch(() => {})
-        .then(() => (late!.ids.delete(fresh.id), late!.over()));
+        .then((t) => {
+          const free = () => (late!.ids.delete(fresh.id), late!.over());
+          if (t === 'later' && late!.rest) late!.rest(fresh.id, free);
+          else free();
+        });
     }
     if (tried === 'later') return false;
     if (tried === 'never') never(fresh.id);

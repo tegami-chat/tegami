@@ -1005,6 +1005,27 @@ test('an older copy in a third tab is marked by word of the judgement, before it
   c.wait.close();
 });
 
+test("a try past its time that ends as 'later' waits its turn", async () => {
+  const ids = new Set();
+  let over = 0;
+  let free;
+  const attempt = () => new Promise((res) => setTimeout(res, 30, 'later'));
+  await O.sendRound(() => [item('x')], () => ids, attempt, () => {}, { ids, ms: 5, over: () => over++, rest: (id, f) => (free = f) });
+  await sleep(80);
+  assert.deepEqual([[...ids], over], [['x'], 0]);
+  free();
+  assert.deepEqual([[...ids], over], [[], 1]);
+});
+
+test('a try past its time that ends any other way is let go at once', async () => {
+  const ids = new Set();
+  let over = 0;
+  const attempt = () => new Promise((res) => setTimeout(res, 30, 'sent'));
+  await O.sendRound(() => [item('x')], () => ids, attempt, () => {}, { ids, ms: 5, over: () => over++, rest: () => assert.fail('rest') });
+  await sleep(80);
+  assert.deepEqual([[...ids], over], [[], 1]);
+});
+
 // A tab that misses `x`, while another stores `z` between its look and its writing back.
 async function storedMeanwhile(reads) {
   const shared = disk([item('x')], [message('x')]);

@@ -2413,6 +2413,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const flushAgain = useRef(false);
   // Entries whose try has not ended in a long time (lib/outbox.ts, sendRound).
   const slow = useRef(new Set<string>());
+  // Those of them that ended as 'later' and wait out the backoff: each call ends one wait.
+  const resting = useRef(new Map<string, () => void>());
   const outboxTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   /**
@@ -2696,7 +2698,21 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       }
       do {
         flushAgain.current = false;
-        ok = await sendRound(() => (notices.current!.hold() ? [] : outbox.current), held, attempt, never, { ids: slow.current, over: () => void flushRef.current() });
+        ok = await sendRound(() => (notices.current!.hold() ? [] : outbox.current), held, attempt, never, {
+          ids: slow.current,
+          over: () => void flushRef.current(),
+          rest: (id, free) => {
+            const end = () => {
+              clearTimeout(timer);
+              resting.current.delete(id);
+              free();
+            };
+            failures.current += 1;
+            setPending([id], 'unsent');
+            const timer = setTimeout(end, backoff(failures.current));
+            resting.current.set(id, end);
+          },
+        });
       } while (ok && flushAgain.current && outbox.current.length);
     } finally {
       flushing.current = false;
@@ -3362,6 +3378,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     failures.current = 0;
     stuck.current.clear();
     clearTimeout(outboxTimer.current);
+    for (const end of [...resting.current.values()]) end(); // asked for now: no more waiting
     void flushRef.current();
   }, [saveBox, setPending]);
 
