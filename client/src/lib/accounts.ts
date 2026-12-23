@@ -52,6 +52,11 @@ let extraView = false; // this view was made by the shell for ?view=<id>
 
 /** Account ids known to have been in the stored list (read or written by this page). Only these can be "removed by another view". */
 const knownStored = new Set<string>();
+/** Accounts this page has seen a key of. Only such an account can be "removed": one being added has none yet. */
+const keySeen = new Set<string>();
+const RECHECK_MS = 1000;
+let removedElsewhere = false; // this page's account was removed elsewhere: it is on its way out
+let checkingRemoval = false; // it looked removed: nothing is stored until the second look
 
 let index: Index = read();
 // The desktop app used to keep an encrypted copy of every account's key for one passkey prompt. Each account opens with its own passkey now.
@@ -69,6 +74,7 @@ openFromAddress();
 if (desktopView) takeViewFromAddress();
 else watchOtherTabs();
 setStorageAccount(index.current);
+noteKey(index.current);
 const listeners = new Set<() => void>();
 
 function read(): Index {
@@ -135,6 +141,12 @@ function mergeStored(next: Index, prev: Index, stored: Index | null): AccountEnt
 
 function write(next: Index, persistCurrent?: string) {
   if (removedElsewhere) return; // the list must not get the removed account back
+  if (checkingRemoval) {
+    // Kept in this page only.
+    index = next;
+    for (const fn of listeners) fn();
+    return;
+  }
   if (desktopView) {
     const stored = readStored();
     const list = mergeStored(next, index, stored);
@@ -177,15 +189,17 @@ function takeViewFromAddress() {
   }
   // Another view changed the list: follow it (the account this view shows stays).
   window.addEventListener('storage', (e) => {
-    if (e.key !== INDEX) return;
-    const stored = readStored();
-    if (stored) takeStored(stored);
+    if (!removedElsewhere && e.key === INDEX) followStored(false); // the shell closes this view: no reload
   });
 }
 
 /** Takes in the list another view or tab stored. The account this page shows stays, in the list too. */
 function takeStored(stored: Index) {
   const mine = index.current;
+  // Removed elsewhere while this page shows another account: what this page wrote for it since goes too.
+  for (const a of index.list) {
+    if (a.id !== mine && !stored.list.some((s) => s.id === a.id) && keyState(a.id) === false) void forgetHere(a.id);
+  }
   const list = stored.list.some((a) => a.id === mine) ? stored.list : [...stored.list, index.list.find((a) => a.id === mine) ?? { id: mine }];
   index = { ...stored, current: mine, list, back: index.back };
   share();
@@ -193,33 +207,86 @@ function takeStored(stored: Index) {
   reportToShell();
 }
 
-let removedElsewhere = false; // this tab's account was removed in another tab: it is on its way to reload
-
 /** A browser tab: follow the list as other tabs store it. */
 function watchOtherTabs() {
   if (typeof window === 'undefined' || !window.addEventListener) return; // the phone apps have no tabs
   window.addEventListener('storage', (e) => {
-    if (removedElsewhere || e.key !== INDEX) return;
-    const stored = readStored();
-    if (!stored) return;
-    const mine = index.current;
-    // Removed means: off the list, not one still being added (those have no public key), and its keys gone.
-    // Off the list with its keys still here is only an old list written over a newer one.
-    const removed = !stored.list.some((a) => a.id === mine) && !!index.list.find((a) => a.id === mine)?.pubkey && !hasKey(mine);
-    if (removed) void leaveRemoved(mine);
-    else takeStored(stored);
+    if (!removedElsewhere && e.key === INDEX) followStored(true);
   });
 }
 
-async function leaveRemoved(id: string) {
-  removedElsewhere = true;
-  closeAtRest(true);
-  setStorageAccount(id); // the same id: this closes every scope, so work under way stores nothing
-  // This tab may have written after the other one removed everything, and after the reload nothing
-  // names this account any more: remove it here too.
+/** True or false, or null when storage cannot be read (which is not "no key"). */
+function keyState(id: string): boolean | null {
+  try {
+    return KEY_NAMES.some((n) => globalThis.localStorage?.getItem(keyFor(id, n)) != null);
+  } catch {
+    return null;
+  }
+}
+
+function noteKey(id: string) {
+  if (keyState(id)) keySeen.add(id);
+}
+
+/** Whether the key this page saw is gone, in storage that can be read. */
+function keyGone(id: string) {
+  return keySeen.has(id) && readStored() !== null && keyState(id) === false;
+}
+
+/**
+ * The stored list changed. When the open account's key is gone, it was removed elsewhere, whether or not
+ * the list still has it (this page may have written it back). Looked at twice, a second apart.
+ */
+function followStored(reload: boolean) {
+  const stored = readStored();
+  if (!stored) return;
+  const mine = index.current;
+  noteKey(mine);
+  if (!checkingRemoval && keyGone(mine)) {
+    checkingRemoval = true;
+    setTimeout(() => {
+      checkingRemoval = false;
+      if (keyGone(mine)) return void leaveRemoved(mine, reload);
+      const now = readStored();
+      if (now) takeStored(now);
+    }, RECHECK_MS);
+    return;
+  }
+  takeStored(stored);
+}
+
+/** Removes what is kept here for an account. */
+async function forgetHere(id: string) {
   await Promise.allSettled([forgetAccountRecords(id), forgetAccountFiles(id)]);
   for (const n of storageNames(id)) remove(n);
-  window.location.reload();
+}
+
+/** Takes a removed account out of the stored list, where this page may have written it back. */
+function unlist(id: string) {
+  const stored = readStored();
+  if (!stored?.list.some((a) => a.id === id)) return;
+  const rest = stored.list.filter((a) => a.id !== id);
+  const list = rest.length ? rest : [{ id: newAccountId() }];
+  const current = list.some((a) => a.id === stored.current) ? stored.current : (list.find((a) => hasKey(a.id)) ?? list[0]).id;
+  save(INDEX, { ...stored, current, list });
+}
+
+async function leaveRemoved(id: string, reload: boolean) {
+  keySeen.delete(id);
+  const open = index.current === id; // the person may have moved on during the second look
+  if (open) {
+    removedElsewhere = true;
+    closeAtRest(true);
+    setStorageAccount(id); // the same id: this closes every scope, so work under way stores nothing
+  }
+  // This tab may have written after the other one removed everything, and after the reload nothing
+  // names this account any more: remove it here too.
+  await forgetHere(id);
+  unlist(id);
+  if (!open) {
+    const now = readStored();
+    if (now) takeStored(now);
+  } else if (reload) window.location.reload();
 }
 
 /** Tells the service worker who is who, so a notification can carry the account's name. */
@@ -428,6 +495,7 @@ export function adding() {
 
 /** Remembers who the open account is, for the list. */
 export function describeAccount(pubkey: string, name: string) {
+  noteKey(index.current); // an account made in this page has its key by now
   const cur = index.list.find((a) => a.id === index.current);
   if (!cur || (cur.pubkey === pubkey && (cur.name ?? '') === name)) return;
   write({ ...index, back: undefined, list: index.list.map((a) => (a.id === index.current ? { ...a, pubkey, name } : a)) });
