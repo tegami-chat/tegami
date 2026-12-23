@@ -86,6 +86,28 @@ const STOP_LOG_MAX = 50;
 const HEARD_MAX = 1000;
 /** A word said this far ahead of when it came is from a clock that is wrong. */
 const CLOCK_SLACK = 60;
+const isWord = (w) => typeof w?.stopped === 'boolean' && Number.isFinite(w.at);
+const isStopFile = (c) =>
+  !!c && typeof c === 'object' && (c.app || c.pc ? [c.app, c.pc].every((w) => w === undefined || isWord(w)) : typeof c.stopped === 'boolean') &&
+  [c.log, c.heard].every((l) => l === undefined || (Array.isArray(l) && l.every((e) => e && typeof e === 'object')));
+
+/**
+ * stop.json as read: null when there is none, undefined when it is there and cannot be read or is not
+ * what this program writes. On Windows a read fails for a moment while another program replaces the
+ * file, so it is tried a few times.
+ */
+function readStop(dir) {
+  for (let i = 0; i < 4; i++) {
+    if (i) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    try {
+      const cur = JSON.parse(readFileSync(join(dir, 'stop.json'), 'utf8'));
+      if (isStopFile(cur)) return cur;
+    } catch (e) {
+      if (e.code === 'ENOENT') return null;
+    }
+  }
+}
+
 /** The sender chooses a message's time: whole seconds, never later than now, and now when it is not a time. */
 const pastTime = (t, now = Math.floor(Date.now() / 1000)) => (Number.isFinite(t) && t >= 0 ? Math.min(Math.floor(t), now) : now);
 /** Group invitations still waiting for someone's yes: kept at most, in all and from one inviter. */
@@ -632,9 +654,13 @@ export class Agent {
    * carried (left out when the same).
    */
   stopFile() {
-    const cur = read(this.dir, 'stop.json', null);
     const none = { stopped: false, at: 0 };
-    if (!cur) return { cur, app: none, pc: none, log: [], heard: [] };
+    const cur = readStop(this.dir);
+    if (cur === null) return { cur, app: none, pc: none, log: [], heard: [] };
+    const now = Math.floor(Date.now() / 1000);
+    const writtenAt = () => pastTime(statSync(join(this.dir, 'stop.json'), { throwIfNoEntry: false })?.mtimeMs / 1000, now);
+    // Not to be read: stopped, as by the app (only the app's resume ends it, said after the file broke).
+    if (cur === undefined) return { cur: {}, app: { stopped: true, at: writtenAt(), unreadable: true }, pc: none, log: [], heard: [] };
     let sides;
     if (cur.app || cur.pc) sides = { app: cur.app ?? none, pc: cur.pc ?? none };
     else {
@@ -644,11 +670,10 @@ export class Agent {
     const heard = [...(cur.heard ?? [])];
     // An earlier version kept times as they were sent. One ahead of now is not trusted: the time the
     // file was written stands in for it, so that what is said after that counts.
-    const now = Math.floor(Date.now() / 1000);
     let written;
     const past = (w, side) => {
       if (!(w.at > now)) return w;
-      if (written === undefined) written = pastTime(statSync(join(this.dir, 'stop.json'), { throwIfNoEntry: false })?.mtimeMs / 1000, now);
+      written ??= writtenAt();
       if (side === 'app') heard.push({ stopped: w.stopped, said: w.said ?? w.at });
       return { ...w, said: w.said ?? w.at, at: written };
     };
@@ -664,6 +689,11 @@ export class Agent {
   get stopped() {
     const r = this.stopRecord();
     return !!(r.app.stopped || r.pc.stopped);
+  }
+
+  /** Stopped because stop.json is there and cannot be read (for the log). */
+  get stopUnreadable() {
+    return !!this.stopRecord().app.unreadable;
   }
 
   /** The owner's app stopped it: this computer's resume does not end that. */
@@ -688,11 +718,15 @@ export class Agent {
     if (side === 'app' && (seen || heard.some(same))) return false;
     const word = { stopped, at, ...(said !== at ? { said } : {}) };
     if (side === 'app' && said > at) heard.push({ stopped, said });
-    // Two words from a clock that is ahead are in the order that clock gave them.
+    // Two words dated ahead by the same clock are in the order it gave them. A word from a clock far
+    // ahead and one from a clock set right are ordered by when they came.
     const ahead = (w) => saidOf(w) > w.at + CLOCK_SLACK;
     const old = r[side];
-    const [mine, theirs] = ahead(word) && ahead(old) ? [said, saidOf(old)] : [at, old.at];
-    const newer = mine > theirs || (mine === theirs && (stopped || side === 'pc'));
+    const alike = ahead(word) === ahead(old);
+    const bySaid = alike && said > at && saidOf(old) > old.at;
+    const [mine, theirs] = bySaid ? [said, saidOf(old)] : [at, old.at];
+    // In the same second: the one said later where both can be compared, else the stop.
+    const newer = mine > theirs || (mine === theirs && (side === 'pc' || (alike && said !== saidOf(old) ? said > saidOf(old) : stopped)));
     const winner = newer ? word : old;
     const log = seen ? before : [...before, { side, ...word }];
     // The words of a clock ahead keep their distance from the newest one: the span they close stays.
