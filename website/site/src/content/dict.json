@@ -1416,8 +1416,8 @@
   "ja": "エラーの報告"
  },
  "pv.k.9.1": {
-  "en": "The error message, where in the code it occurred, the app version, and the device and browser type. Quoted text and long strings are removed on your device before sending. Keys and chat messages are not included. Sent only if you turn this on in settings (off by default)",
-  "ja": "エラーメッセージ、発生箇所、アプリのバージョン、端末とブラウザの種類。引用符で囲まれた文字列と長い文字列は、端末で削除してから送信します。鍵とメッセージは含まれません。設定で有効にした場合のみ送信します（初期設定は無効）"
+  "en": "The error message, where in the code it occurred, the app version, and the device and browser type. Quoted text and long strings are removed on your device before sending. Keys and chat messages are not included. Sent only if you turn this on in settings (off by default). Section 5 describes what the iPhone app sends to 650 Industries when it fails to start",
+  "ja": "エラーメッセージ、発生箇所、アプリのバージョン、端末とブラウザの種類。引用符で囲まれた文字列と長い文字列は、端末で削除してから送信します。鍵とメッセージは含まれません。設定の「不具合が起きた時に報告を送る」を有効にした場合のみ送信します（初期設定は無効）。iPhone版のアプリが起動に失敗した時に650 Industriesへ送る情報は、第5節に記載しています"
  },
  "pv.k.9.2": {
   "en": "To fix bugs",
@@ -1576,20 +1576,20 @@
   "ja": "アメリカ"
  },
  "pv.c.5.2": {
-  "en": "Delivers updates to the iPhone app, and counts update usage and launch failures",
+  "en": "Delivers updates to the iPhone app, and measures update usage and launch failures",
   "ja": "iPhone版のアプリへの更新の配信と、更新の利用状況や起動の失敗の集計"
  },
  "pv.c.5.3": {
-  "en": "Your IP address, a random number created for each installation of the app, the type of operating system, and the IDs of the app build and its updates. If the app fails to start or crashes right after starting, it also receives the error details and the IDs of the updates that failed. All of this is sent whether or not error reports are turned on in settings",
-  "ja": "IPアドレス、アプリのインストールごとに作るランダムな番号、OSの種類、アプリと更新の識別番号。アプリを起動できなかった場合や、起動した直後に異常終了した場合は、エラーの内容と、起動に失敗した更新の識別番号も送信されます。いずれも、「不具合が起きた時に報告を送る」の設定にかかわらず送信されます"
+  "en": "Each time the iPhone app starts, it sends your IP address, a random number created for each installation of the app, the type of operating system, and the IDs of the app and its updates. If the app fails to start or crashes within 10 seconds after its screen appears, the next update check also sends the error text (up to 1,024 characters) and the IDs of the updates that failed. All of this is sent whether or not error reports are turned on in settings",
+  "ja": "iPhone版のアプリを起動するたびに、IPアドレス、アプリのインストールごとに作るランダムな番号、OSの種類、アプリと更新の識別番号を送信します。アプリを起動できなかった場合や、画面が表示されてから10秒以内に異常終了した場合は、次に更新を確認する時に、エラーの文（1,024文字まで）と、起動に失敗した更新の識別番号も送信します。いずれも、「不具合が起きた時に報告を送る」の設定にかかわらず送信します"
  },
  "pv.co.us": {
-  "en": "Cloudflare, the companies that deliver notifications (Apple, Google, Mozilla and Microsoft), and 650 Industries, which delivers updates to the iPhone app, are based in the United States. Cloudflare's servers are located in the United States and other countries. The United States has no comprehensive federal privacy law like Japan's, and some US laws allow the government to order companies to hand over data. Japan's Personal Information Protection Commission publishes <a href=\"https://www.ppc.go.jp/personalinfo/legal/kaiseihogohou/#gaikoku\">an overview of the US legal system</a>.",
-  "ja": "Cloudflare、通知の配信を担う会社（Apple、Google、Mozilla、Microsoft）、iPhone版のアプリの更新を配信する650 Industriesは、アメリカの会社です。Cloudflareのサーバーは、アメリカとほかの国にあります。アメリカには日本の個人情報保護法のような包括的な連邦法がなく、政府が会社に情報の提出を命じることができる法律があります。アメリカの制度は、<a href=\"https://www.ppc.go.jp/personalinfo/legal/kaiseihogohou/#gaikoku\">個人情報保護委員会がまとめています</a>。"
+  "en": "Cloudflare, the companies that deliver notifications (Apple, Google, Mozilla and Microsoft), and 650 Industries (Expo), which delivers updates to the iPhone app, are based in the United States. Cloudflare's servers are located in the United States and other countries. The United States has no comprehensive federal privacy law like Japan's, and some US laws allow the government to order companies to hand over data. Japan's Personal Information Protection Commission publishes <a href=\"https://www.ppc.go.jp/personalinfo/legal/kaiseihogohou/#gaikoku\">an overview of the US legal system</a>.",
+  "ja": "Cloudflare、通知の配信を担う会社（Apple、Google、Mozilla、Microsoft）、iPhone版のアプリの更新を配信する650 Industries（Expo）は、アメリカの会社です。Cloudflareのサーバーは、アメリカとほかの国にあります。アメリカには日本の個人情報保護法のような包括的な連邦法がなく、政府が会社に情報の提出を命じることができる法律があります。アメリカの制度は、<a href=\"https://www.ppc.go.jp/personalinfo/legal/kaiseihogohou/#gaikoku\">個人情報保護委員会がまとめています</a>。"
  },
  "pv.co.safe": {
-  "en": "Cloudflare's terms include a data processing agreement. In it, Cloudflare commits to follow its customers' instructions for the personal data it handles on their behalf, to keep that data secure, and to tell them if it learns of a data breach. We send the companies that deliver notifications only what they need to deliver them. If you would like to know about the safeguards these companies take, contact us and we will answer.",
-  "ja": "Cloudflareは、利用規約に組み込んだデータ処理の契約で、顧客に代わって取り扱う個人情報について、顧客の指示に従うこと、安全管理の措置をとること、漏えいなどを知った時に顧客へ知らせることを約束しています。通知の配信を担う会社には、通知を届けるために必要な情報だけを送ります。各社の安全管理の措置については、お問い合わせいただければ回答します。"
+  "en": "Cloudflare's terms include a data processing agreement. In it, Cloudflare commits to follow its customers' instructions for the personal data it handles on their behalf, to keep that data secure, and to tell them if it learns of a data breach. We send the companies that deliver notifications only what they need to deliver them. 650 Industries states that it keeps the random number and IP address in its request logs and deletes error text after 3 days. It does not state how long it keeps the number and IP address. If you would like to know about the safeguards these companies take, please contact us.",
+  "ja": "Cloudflareは、利用規約に組み込んだデータ処理の契約で、顧客に代わって取り扱う個人情報について顧客の指示に従うこと、安全管理の措置をとること、漏えいなどを知った時に顧客へ知らせることを約束しています。通知の配信を担う会社には、通知を届けるために必要な情報だけを送ります。650 Industriesは、受け取った番号とIPアドレスを要求の記録に保存し、エラーの文は3日で削除すると説明しています。番号とIPアドレスの保存期間は示していません。各社の安全管理の措置については、お問い合わせいただければ回答します。"
  },
  "pv.call.h": {
   "en": "6. Calls",
@@ -1629,7 +1629,7 @@
  },
  "pv.ai.1": {
   "en": "Reply drafts: up to the 30 most recent text messages in one 1:1 chat with a friend, including your own (each cut to 2,000 characters), and your name and your friend's name as your device knows them (each up to 60 characters). Photos, videos, files, voice messages and calls are not passed",
-  "ja": "返信の下書き：友だちとの1対1のトークの文字のメッセージのうち、新しいものから30通まで（利用者自身のメッセージを含みます。1通あたり2,000文字を超える部分は省きます）。あわせて、端末に登録されている利用者の名前と友だちの名前（それぞれ60文字まで）を渡します。写真、動画、ファイル、音声メッセージ、通話は渡しません"
+  "ja": "返事の下書き：友だちとの1対1のトークの文字のメッセージのうち、新しいものから30通まで（利用者自身のメッセージを含みます。1通あたり2,000文字を超える部分は省きます）。あわせて、端末に登録されている利用者の名前と友だちの名前（それぞれ60文字まで）を渡します。写真、動画、ファイル、音声メッセージ、通話は渡しません"
  },
  "pv.ai.2": {
   "en": "Your friend list: your friends' names and public keys. Other people's AI friends and people you have blocked are not included",
@@ -1640,11 +1640,11 @@
   "ja": "自分のデスクトップ版の友だちAIを呼んだトークとグループ：そのトークやグループのメッセージ。参加者全員が同意している間に限ります。この機能はまだ使えないため、いまは何も渡しません"
  },
  "pv.ai.p3": {
-  "en": "This information is encrypted for your own AI friend's public key. The envelopes for reply drafts and the friend list are delivered for 10 minutes only. After that, the relay deletes them when the next envelope arrives or in its daily cleanup, whichever comes first, so they are gone within a day at the latest. The operator cannot see what is passed.",
-  "ja": "渡す情報は、利用者自身が持つデスクトップ版の友だちAIの公開鍵宛てに暗号化します。返信の下書きと友だちの一覧を渡す封筒は、10分間だけ配信します。10分を過ぎた封筒は、遅くとも1日以内にリレーから削除します。運営者は、渡した情報の中身を閲覧できません。"
+  "en": "This information is encrypted for your own desktop AI friend's public key. The envelopes for reply drafts and the friend list are delivered for 10 minutes only. After that, the relay deletes them when the next envelope arrives or in its daily cleanup, whichever comes first, so they are gone within a day at the latest. The operator cannot see what is passed.",
+  "ja": "渡す情報は、利用者自身が持つデスクトップ版の友だちAIの公開鍵宛てに暗号化します。返事の下書きと友だちの一覧を渡す封筒は、10分間だけ配信します。10分を過ぎた封筒は、遅くとも1日以内にリレーから削除します。運営者は、渡した情報の中身を閲覧できません。"
  },
  "pv.ai.p4": {
-  "en": "The official app does not pass the following to AI friends:",
+  "en": "The official app does not pass the following to your desktop AI friend:",
   "ja": "本サービスの公式のアプリは、次のメッセージをデスクトップ版の友だちAIへ渡しません。"
  },
  "pv.ai.n1": {
@@ -1660,7 +1660,7 @@
   "ja": "「AIに読ませない」の印が付いたメッセージ"
  },
  "pv.ai.p5": {
-  "en": "What your AI friend receives is saved on the computer it runs on, and may be sent to the AI service you use (such as Anthropic, OpenAI or Google). From there, it is handled under your agreement with that service and that service's privacy policy. If you use a model that runs on your own computer, it is not sent outside your computer. The operator is not involved in how the information is managed on your computer or handled by the AI service. Once sent, the messages are no longer protected by Tegami's encryption.",
+  "en": "What your desktop AI friend receives is saved on the computer it runs on, and may be sent to the AI service you use (such as Anthropic, OpenAI or Google). From there, it is handled under your agreement with that service and that service's privacy policy. If you use a model that runs on your own computer, it is not sent outside your computer. The operator is not involved in how the information is managed on your computer or handled by the AI service. Once sent, the messages are no longer protected by Tegami's encryption.",
   "ja": "デスクトップ版の友だちAIが受け取った情報は、利用者のパソコンに保存され、利用者が選んだAIサービス（Anthropic、OpenAI、Googleなど）に送信されることがあります。送信された情報は、利用者とAIサービスとの間の契約と、AIサービスのプライバシーポリシーに従って取り扱われます。利用者のパソコンで動くモデルを使う場合は、パソコンの外へ送信されません。運営者は、利用者のパソコンの中での情報の管理と、AIサービスでの情報の取扱いに関与しません。AIサービスへ送信した後のメッセージは、本サービスの暗号化では保護されません。"
  },
  "pv.ai.p6": {
@@ -1668,16 +1668,16 @@
   "ja": "本サービスのコードを改造したアプリは、本節の定めに従わないことがあります。相手が改造したアプリを使っている場合、「自分の文を相手のAIに読ませない」を選んでいても、利用者のメッセージが相手の友だちAIへ渡ることがあります。また、受信者が手作業でメッセージを書き写すことは防げません。"
  },
  "pv.ai.phone.p1": {
-  "en": "Apart from AI friends added with the desktop app, you can enter an API key from an AI company you signed up with yourself under \"Add with API key\" in the AI tab, and use it as an AI friend. In that case, the official app sends information directly from your device to the AI company you chose, only in the two cases below. You choose which company's AI to use.",
+  "en": "Apart from desktop AI friends, you can enter an API key from an AI company you signed up with yourself under \"Add with API key\" in the AI tab, and use it as an API key AI friend. In that case, the official app sends information directly from your device to the AI company you chose, only in the two cases below. You choose which company's AI to use.",
   "ja": "デスクトップ版の友だちAIとは別に、利用者は「AI」のタブの「APIキーで追加」から自分で契約したAIの会社のAPIキーを入れると、APIキーの友だちAIを使えます。この場合、本サービスの公式のアプリは、次の2つの場面に限り、利用者の端末から利用者が選んだAIの会社へ情報を直接送ります。どの会社のAIを使うかは、利用者が選びます。"
  },
  "pv.ai.phone.1": {
-  "en": "Reply drafts: when you tap 「AIで返事の下書きを作る」 (Draft a reply with AI) in a chat, the app sends up to the 20 most recent text messages in that chat, including your own (each cut to 2,000 characters). The first time you use this with each AI company, the app names the company and asks you before sending",
-  "ja": "返事の案：利用者がトークで「AIで返事の下書きを作る」を押した時は、そのトークの文字のメッセージのうち新しいものから20通までを送ります（利用者自身のメッセージを含みます。1通あたり2,000文字を超える部分は省きます）。AIの会社ごとに、この機能を初めて使う時に、送り先の会社の名前を示して確認の画面を出します"
+  "en": "Reply drafts: in chats where you allow it in the setting for what the AI may do, when you tap \"Draft a reply with AI\", the app sends up to the 20 most recent text messages in that chat, including your own (each cut to 2,000 characters). The first time you use this with each AI company, the app names the company and asks you before sending",
+  "ja": "返事の下書き：「AIに任せること」の設定で許可したトークで、利用者が「AIで返事の下書きを作る」を押した時は、そのトークの文字のメッセージを新しいものから20通まで送ります（利用者自身のメッセージを含みます。1通あたり2,000文字を超える部分は省きます）。この機能を初めて使う時は、AIの会社ごとに、送り先の会社の名前を示して確認の画面を出します"
  },
  "pv.ai.phone.2": {
-  "en": "Your chat with an AI friend added with an API key: when you talk to it, the app sends what you write, together with the earlier messages of that chat (up to 50). The first time you chat with each AI company's AI, the app asks you in the same way before sending",
-  "ja": "APIキーの友だちAIとのトーク：利用者がAPIキーの友だちAIとトークする時に、書いたメッセージと、そのトークのそれまでのやりとり（50件まで）を送ります。AIの会社ごとに、初めてトークする時に、同じ確認の画面を出します"
+  "en": "Your chat with an API key AI friend: the app sends what you write, together with the earlier messages of that chat (up to 50). The first time you chat using each AI company, the app also names the company and asks you before sending",
+  "ja": "APIキーの友だちAIとのトーク：利用者が書いたメッセージと、そのトークのこれまでのメッセージ（50通まで）を送ります。初めてトークする時も、AIの会社ごとに、送り先の会社の名前を示して確認の画面を出します"
  },
  "pv.ai.phone.p2": {
   "en": "Photos, videos, files, voice messages and calls are not sent to the AI company. Nor are messages from people who chose not to let other people's AIs read what they write, messages marked \"Don't let AI read\", or text that looks like a secret key.",
@@ -1685,7 +1685,7 @@
  },
  "pv.ai.phone.p3": {
   "en": "The operator does not receive what is sent to the AI company, or your API key. Your API key is kept on your device only, encrypted in the same way as your messages, and is not included when you move your account to another device or in the recovery code. What you send is handled under your agreement with the AI company and its privacy policy, and is no longer protected by Tegami's encryption.",
-  "ja": "運営者は、AIの会社へ送る情報も、APIキーも受け取りません。APIキーは、利用者の端末の中だけに、メッセージと同じ方法で暗号化して保存し、ほかの端末への引き継ぎと復旧には含めません。AIの会社へ送った情報は、利用者とAIの会社との間の契約と、AIの会社のプライバシーポリシーに従って取り扱われ、Tegamiの暗号化では守られません。"
+  "ja": "運営者は、AIの会社へ送る情報も、APIキーも受け取りません。APIキーは、利用者の端末の中だけに、メッセージと同じ方法で暗号化して保存し、ほかの端末への引き継ぎと復旧には含めません。AIの会社へ送った情報は、利用者とAIの会社との間の契約と、AIの会社のプライバシーポリシーに従って取り扱われ、本サービスの暗号化では保護されません。"
  },
  "pv.never.h": {
   "en": "8. What we never do",
@@ -1700,8 +1700,8 @@
   "ja": "広告の表示"
  },
  "pv.never.3": {
-  "en": "Track you (we do not use analytics in the app or on the website to study what you do)",
-  "ja": "利用者の行動の追跡（アプリとサイトに、利用者の行動を調べるアクセス解析を導入していません）"
+  "en": "Track you (we do not use analytics in the app or on the website to study what you do; section 5 describes what 650 Industries measures when it delivers updates to the iPhone app)",
+  "ja": "利用者の行動の追跡（アプリとサイトに、利用者の行動を調べるアクセス解析を導入していません。iPhone版のアプリの更新で650 Industriesが行う集計は、第5節に記載しています）"
  },
  "pv.never.4": {
   "en": "Use cookies on tegami.chat",
@@ -1748,7 +1748,7 @@
   "ja": "スタンプを削除すると、リレーはスタンプの画像と保存の記録を削除します"
  },
  "pv.del.a.5": {
-  "en": "Tap \"Delete account\" in settings: the relay deletes the envelopes waiting for the account, its stickers, its notification addresses, its registration and its invites, and the data on that device is deleted too. If that device has the recovery code, the recovery backup is deleted first",
+  "en": "Tap \"Delete account\" in settings: the relay deletes the envelopes waiting for the account, its stickers, its notification addresses, its registration and its invite code, and the data on that device is deleted too. If that device has the recovery code, the recovery backup is deleted first",
   "ja": "設定の「アカウントを削除」を押すと、リレーはそのアカウント宛ての封筒、スタンプ、通知の宛先、アカウントの登録、招待コードを削除します。あわせて、操作した端末のデータも削除します。その端末に復旧コードがある場合は、復旧用バックアップも先に削除します"
  },
  "pv.del.a.6": {
@@ -1828,8 +1828,8 @@
   "ja": "12. 安全管理措置"
  },
  "pv.safe.1": {
-  "en": "Messages, photos, videos, files, voice messages, stickers and recovery backups are encrypted on your device before they are sent, except messages attached to reports",
-  "ja": "メッセージ、写真、動画、ファイル、音声メッセージ、スタンプ、復旧用バックアップは、端末で暗号化してから送信します（通報に添付されたメッセージを除く）"
+  "en": "Messages, photos, videos, files, voice messages, stickers and recovery backups are encrypted on your device before they are sent, except messages attached to reports and messages sent to an AI company for an API key AI friend (section 7)",
+  "ja": "メッセージ、写真、動画、ファイル、音声メッセージ、スタンプ、復旧用バックアップは、端末で暗号化してから送信します（通報に添付されたメッセージと、第7節に定めるAPIキーの友だちAIのためにAIの会社へ送るメッセージを除く）"
  },
  "pv.safe.2": {
   "en": "All connections to the website, the app and the relay are encrypted",
@@ -1872,12 +1872,12 @@
   "ja": "サービスの提供に必要な取扱い：公開鍵の登録、メッセージとファイルの送受信、通話の接続、スタンプの保管、復旧用バックアップの保管"
  },
  "pv.eu.2": {
-  "en": "Legitimate interests: preventing abuse (including keeping deleted accounts from registering again), limiting the number of connections and the amount of data sent, compiling usage statistics, delivering updates to the iPhone app, and counting update usage and launch failures",
+  "en": "Legitimate interests: preventing abuse (including keeping deleted accounts from registering again), limiting the number of connections and the amount of data sent, compiling usage statistics, delivering updates to the iPhone app, and measuring update usage and launch failures",
   "ja": "運営者の正当な利益：不正行為の防止（削除したアカウントの再登録の防止を含む）、接続数と送信量の制限、利用状況の統計、iPhone版のアプリの更新の配信と、更新の利用状況や起動の失敗の集計"
  },
  "pv.eu.3": {
-  "en": "Your consent: notifications and error reports. You can withdraw consent in settings at any time. Withdrawing does not affect the lawfulness of processing before withdrawal",
-  "ja": "利用者の同意：通知とエラーの報告。設定からいつでも同意を撤回できます。撤回前の取扱いの適法性には影響しません"
+  "en": "Your consent: notifications and the error reports you turn on in settings (section 3). You can withdraw consent in settings at any time. Withdrawing does not affect the lawfulness of processing before withdrawal",
+  "ja": "利用者の同意：通知と、設定で有効にするエラーの報告（第3節）。設定からいつでも同意を撤回できます。撤回前の取扱いの適法性には影響しません"
  },
  "pv.eu.p2": {
   "en": "Using the service requires a public key and your IP address while connected, and registering also requires an invite or bot verification. We do not make automated decisions about you or build profiles. The European Commission recognizes Japan as providing an adequate level of data protection.",
@@ -1892,7 +1892,7 @@
   "ja": "14. カリフォルニア州にお住まいの方へ"
  },
  "pv.ca.p": {
-  "en": "Tegami doesn't track you across websites and has no ads from other companies and no analytics from other companies that study what you do. A Do Not Track setting in your browser therefore doesn't change anything Tegami does.",
+  "en": "Tegami doesn't track you across websites and has no third-party ads and no third-party analytics that study what you do. A Do Not Track setting in your browser therefore doesn't change anything Tegami does.",
   "ja": "本サービスは、サイトをまたいだ追跡を行わず、他社の広告や、利用者の行動を調べる他社のアクセス解析も導入していません。そのため、ブラウザのDo Not Trackの設定によって本サービスの動作が変わることはありません。"
  },
  "pv.chg.h": {
@@ -1900,8 +1900,8 @@
   "ja": "15. 本ポリシーの変更"
  },
  "pv.chg.p1": {
-  "en": "When this policy changes, we add the date of the change at the end. The full <a href=\"https://github.com/tegami-chat/tegami/commits/main/website/site/src/content/dict.json\">change history</a> is on GitHub. Important changes are announced in advance on tegami.chat and Tegami's official accounts.",
-  "ja": "変更した際は、末尾に改定日を追記します。<a href=\"https://github.com/tegami-chat/tegami/commits/main/website/site/src/content/dict.json\">変更の履歴</a>はGitHubで確認できます。重要な変更は、事前にtegami.chatと本サービスの公式アカウントでお知らせします。"
+  "en": "When this policy changes, we update the \"Last revised\" date at the end. The full <a href=\"https://github.com/tegami-chat/tegami/commits/main/website/site/src/content/dict.json\">change history</a> is on GitHub. Important changes are announced in advance on tegami.chat and Tegami's official accounts.",
+  "ja": "変更した際は、末尾の最終改定日を更新します。<a href=\"https://github.com/tegami-chat/tegami/commits/main/website/site/src/content/dict.json\">変更の履歴</a>はGitHubで確認できます。重要な変更は、事前にtegami.chatと本サービスの公式アカウントでお知らせします。"
  },
  "pv.chg.p2": {
   "en": "If the Japanese and English versions differ, the Japanese version applies.",
@@ -1940,8 +1940,8 @@
   "ja": "<a href=\"mailto:hello@tegami.chat\">hello@tegami.chat</a>"
  },
  "pv.date": {
-  "en": "Established: November 15, 2026<br>Revised: November 20, 2026, November 23, 2026, December 19, 2026, December 21, 2026",
-  "ja": "制定日：2026年11月15日<br>改定日：2026年11月20日、2026年11月23日、2026年12月19日、2026年12月21日"
+  "en": "Established: November 15, 2026<br>Last revised: December 23, 2026",
+  "ja": "制定日：2026年11月15日<br>最終改定日：2026年12月23日"
  },
  "tm.h": {
   "en": "Terms of service",
@@ -2168,8 +2168,8 @@
   "ja": "本サービスと本規約に関するお問い合わせは、hello@tegami.chatで受け付けます。いただいたメールは、対応のためにのみ利用します。運営者の所在地は、求めがあれば遅滞なく回答します。"
  },
  "tm.date": {
-  "en": "Established: November 23, 2026<br>Revised: December 19, 2026",
-  "ja": "制定日：2026年11月23日<br>改定日：2026年12月19日"
+  "en": "Established: November 23, 2026<br>Last revised: December 19, 2026",
+  "ja": "制定日：2026年11月23日<br>最終改定日：2026年12月19日"
  },
  "nav.how": {
   "en": "Security",
