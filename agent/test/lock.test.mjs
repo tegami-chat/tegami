@@ -126,6 +126,18 @@ setInterval(() => {}, 1000);
     syncBuiltinESMExports();
   }
 
+  // A start that was killed just now leaves its turn file behind: waited out, not "already running".
+  rmSync(lock, { force: true });
+  writeFileSync(`${lock}.claim`, '');
+  check('a turn file left just now by a killed start: waited out, then taken', createGateway({}).takeLock(lock) === true);
+  // A start that has its turn now and becomes the watcher.
+  rmSync(lock, { force: true });
+  writeFileSync(`${lock}.claim`, '');
+  const winner = spawn(process.execPath, ['-e', `const fs = require('node:fs'); setTimeout(() => { fs.writeFileSync(${JSON.stringify(lock)}, '${other.pid}'); fs.rmSync(${JSON.stringify(`${lock}.claim`)}); }, 300)`], { stdio: 'ignore' });
+  check('another start takes it while this one waits: refused', createGateway({}).takeLock(lock) === false && pidIn(lock) === other.pid);
+  await new Promise((r) => (winner.exitCode === null ? winner.once('exit', r) : r()));
+  writeFileSync(lock, String(other.pid));
+
   // Another program (Windows: a virus check, a backup) can have a left-over file open for a moment.
   if (process.platform === 'win32') {
     const hold = async (file, ms) => {

@@ -150,22 +150,51 @@ function lockStamp(file) {
   }
 }
 
-const fresh = (at) => Math.abs(Date.now() - at) < 10_000;
+const fresh = (at, ms = 10_000) => Math.abs(Date.now() - at) < ms;
 
-/** Runs `write` when no other start is writing this lock file now; false when one is. */
+/** A turn lasts milliseconds, its retries included: an older turn file was left by a killed start. */
+const TURN_MS = 3000;
+
+/** Removes a left-over turn file. One start at a time does that, so a turn just taken is never removed. */
+function clearLeft(turn) {
+  const old = (file) => {
+    const stamp = lockStamp(file);
+    return !!stamp && !fresh(stamp.at, TURN_MS);
+  };
+  const guard = `${turn}.old`;
+  try {
+    writeFileSync(guard, '', { flag: 'wx' });
+  } catch (e) {
+    if (e.code !== 'EEXIST' && e.code !== 'EPERM') throw e;
+    // Left by a start that was killed while it did this.
+    if (old(guard)) patiently(() => rmSync(guard, { force: true }));
+    return;
+  }
+  try {
+    if (old(turn)) patiently(() => rmSync(turn, { force: true }));
+  } finally {
+    try {
+      rmSync(guard, { force: true });
+    } catch {
+      // Removed by a later start, once it is old.
+    }
+  }
+}
+
+/** Runs `write` when no other start is writing this lock file; false when one still is after a while. */
 function inTurn(file, write) {
   const turn = `${file}.claim`;
-  for (let i = 0; ; i++) {
+  const until = Date.now() + TURN_MS + 1000;
+  for (;;) {
     try {
       writeFileSync(turn, '', { flag: 'wx' });
       break;
     } catch (e) {
       // EPERM: Windows, while the file is being deleted by the start that had the turn.
       if (e.code !== 'EEXIST' && e.code !== 'EPERM') throw e;
-      // One that is not fresh was left by a start that was killed in its turn.
-      const left = lockStamp(turn);
-      if (i || !left || fresh(left.at)) return false;
-      patiently(() => rmSync(turn, { force: true }));
+      if (Date.now() > until) return false;
+      clearLeft(turn);
+      pause(20);
     }
   }
   try {
@@ -174,7 +203,7 @@ function inTurn(file, write) {
     try {
       rmSync(turn, { force: true });
     } catch {
-      // It goes at the next start, once it is not fresh.
+      // It goes at a later start, once it is old.
     }
   }
 }
