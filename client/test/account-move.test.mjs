@@ -219,6 +219,11 @@ test('more envelopes of one second than one answer holds are all read', async ()
   assert.equal(got.length, 601);
 });
 
+test("a friend's notice of a move is taken from the old mailbox too", () => {
+  for (const kind of [14, 15, M.MOVE_KIND]) assert.equal(M.readFromOldMailbox(kind), true, `kind ${kind}`);
+  assert.equal(M.readFromOldMailbox(1059), false);
+});
+
 test('the old mailbox is read to its end, page by page, waiting while the relay is rate-limited', async () => {
   const relay = fakeRelay(envelopes, { refuse: 1 });
   const got = await M.readMailbox('wss://relay.test', key, { open: relay.open, wait: noWait });

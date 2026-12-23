@@ -293,13 +293,14 @@ export function readMovedStates<R extends StateRumor & { kind: number }, T exten
     accept(rumor: R, open: boolean, to: T): boolean;
     validAvatar: ValidAvatar;
     nameOf(pubkey: string): string;
-    /** I left this group on another device, at `at`. */
-    drop(g: Group, at: number): void;
+    /** I left this group on another device, at `at`. Without `at`: it stays left, so cleared up to now. */
+    drop(g: Group, at?: number): void;
     keep(g: Group): void;
     /** The line a chat shows for a change. */
     line(message: Message, group: Group): void;
   },
 ) {
+  const gone = new Map<string, Group>();
   const states = [...held].filter(([, h]) => h.rumor.kind === GROUP_KIND).sort(([, a], [, b]) => a.rumor.created_at - b.rumor.created_at || (a.rumor.id < b.rumor.id ? -1 : 1));
   for (const [wrapId, { rumor, open }] of states) {
     const to = env.reader();
@@ -308,6 +309,7 @@ export function readMovedStates<R extends StateRumor & { kind: number }, T exten
     if (left !== undefined) {
       if (left) {
         env.drop(left, rumor.created_at);
+        gone.set(left.id, left);
         held.delete(wrapId);
       }
       continue;
@@ -328,6 +330,8 @@ export function readMovedStates<R extends StateRumor & { kind: number }, T exten
     env.keep(group);
     env.line({ id: rumor.id, from: rumor.pubkey, peer: room, text, at: rumor.created_at, notice: true }, group);
   }
+  // Cleared only up to the leaving while I might have been added again: what is not back stays cleared.
+  for (const [room, g] of gone) if (!env.reader().groups.some((x) => x.id === room)) env.drop(g);
 }
 
 /**

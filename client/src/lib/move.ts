@@ -20,6 +20,7 @@ import { makeAuthEvent } from 'nostr-tools/nip42';
 import { getPublicKey, finalizeEvent, verifyEvent, type NostrEvent } from 'nostr-tools/pure';
 
 import { catchUp, type Page } from './catch-up';
+import { GROUP_KIND } from './groups';
 import type { AiGroups } from './ai-actions';
 import type { History } from './history';
 import type { Message } from './tegami';
@@ -224,6 +225,9 @@ export async function deleteMailbox(ids: Iterable<string>, send: (body: string) 
   const out = res.ok ? ((await res.json().catch(() => ({}))) as { deleted?: boolean }) : {};
   return out.deleted === true;
 }
+
+/** What is taken from the old mailbox: messages, group states, and a friend's notice of their own move. */
+export const readFromOldMailbox = (kind: number) => [14, 15, GROUP_KIND, MOVE_KIND].includes(kind);
 
 /** How long the relay may stay silent while the old mailbox is read. */
 const SILENCE_MS = 20_000;

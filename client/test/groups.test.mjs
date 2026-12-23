@@ -167,6 +167,13 @@ test('a group left and joined again during a move is there', () => {
   assert.equal(rec.groups[0].since, 300);
 });
 
+test('a group left during a move and not joined again is cleared up to now', () => {
+  const now = Math.floor(Date.now() / 1000);
+  const rec = moved([mine({ admins: [B] })], [{ id: 'x2', pubkey: A, created_at: 200, state: state({ mode: 'admin', admins: [B], members: [B, C], op: 'leave' }) }]);
+  assert.equal(rec.groups.length, 0);
+  assert.ok(rec.cleared[groupRoom(GID)] >= now);
+});
+
 test('a deleted chat is cleared up to now, and a later clear is never moved back', () => {
   const now = Math.floor(Date.now() / 1000);
   assert.ok(G.clearedUpTo([], 'r', {}) >= now);

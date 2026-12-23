@@ -11,7 +11,7 @@ import { AppState, Platform } from 'react-native';
 
 import { accounts, addAccount, describeAccount, newAccountId, readyAccounts, removeAccountHere } from './accounts';
 import { passkeyStoreName } from './passkey-stores';
-import { deleteMailbox, MOVE_KIND, MOVE_MAX_AGE_SECONDS, UnsentError, clearPendingMove, discardMoveFrom, getPendingMove, mergeMoved, missingMoved, movedHistory, readMailbox, readMove, runMove, setPendingMove, signMove, type MoveSteps } from './move';
+import { deleteMailbox, MOVE_KIND, MOVE_MAX_AGE_SECONDS, UnsentError, clearPendingMove, discardMoveFrom, getPendingMove, mergeMoved, missingMoved, movedHistory, readFromOldMailbox, readMailbox, readMove, runMove, setPendingMove, signMove, type MoveSteps } from './move';
 import { FEEDBACK_NAME, FEEDBACK_PUBKEY } from './feedback';
 import { AI_DRAFT_ASK_KIND, AI_DRAFT_KIND, draftAsk, parseDraft, wrapExpiring } from './ai-draft';
 import { pairWrap } from './ai-pair';
@@ -4318,7 +4318,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
           if (alreadyOpened(opened, wrap.id, copied) || !verifyEvent(wrap)) continue;
           try {
             const rumor = unwrapEnvelope(wrap, job.oldSecret);
-            if (rumor && [14, 15, GROUP_KIND].includes(rumor.kind)) held.set(wrap.id, { rumor, open: (wrap as { tegami_open?: number }).tegami_open === 1 });
+            if (rumor && readFromOldMailbox(rumor.kind)) held.set(wrap.id, { rumor, open: (wrap as { tegami_open?: number }).tegami_open === 1 });
           } catch {
             // Not for this key or malformed.
           }
@@ -4367,6 +4367,15 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         for (const [wrapId, { rumor, open }] of held) {
           if (rumor.kind === GROUP_KIND) continue;
           try {
+            // A friend moved to a new key meanwhile: checked and kept as on arrival.
+            if (rumor.kind === MOVE_KIND) {
+              if (!acceptEnvelope(rumor, open, to)) continue;
+              held.delete(wrapId);
+              const before = movesRef.current;
+              moveRumorRef.current(rumor);
+              if (movesRef.current !== before) changes++;
+              continue;
+            }
             if (have.has(rumor.id)) {
               held.delete(wrapId);
               continue;
@@ -4388,6 +4397,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         }
         brought = movedHistory({ messages: found, cleared: {}, deleted: [] }, oldPub, job.newPub).messages;
         job.history.messages = [...job.history.messages, ...brought];
+        if (!(await written(k('moves')))) throw new Error('notices not stored');
         if (regrouped) {
           // The groups are saved inside a state update: let it run first, then see that it is written.
           await new Promise<void>((done, fail) => {
@@ -4453,6 +4463,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     if (!mv || mv.old !== rumor.pubkey || Math.floor(Date.now() / 1000) - mv.at > MOVE_MAX_AGE_SECONDS) return;
     if ((movesRef.current[mv.old]?.at ?? 0) >= mv.at || contactsRef.current.some((c) => c.pubkey === mv.new)) return;
     const next = { ...movesRef.current, [mv.old]: { to: mv.new, at: mv.at } };
+    // Also for the next notice read before the screen is drawn again.
+    movesRef.current = next;
     save(k('moves'), next);
     setMoves(next);
   };
