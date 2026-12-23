@@ -1079,6 +1079,9 @@ export class Agent {
     // could pass a "stop" not read yet. A dropped line ends the subscription instead.
     this.pool = new SimplePool({ enableReconnect: false });
     this.pool.automaticallyAuth = () => onauth;
+    // Never let an idle relay go: a dead one, told to later, takes the new one of the same
+    // address out of the pool, which then opens a second connection. (0 is ignored as an option.)
+    this.pool.idleTimeout = 0;
     this.subs = new Map();
     this.retries = new Map();
     // Per relay: null until it has answered, true while it is being read, false once lost.
