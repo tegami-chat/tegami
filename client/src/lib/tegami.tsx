@@ -234,7 +234,7 @@ export const PROFILE_KIND = 10100;
  * name: what I call them (may be empty). profileName: the name in their own profile card. What
  * the screen shows is displayName(): my name for them, else their own, else a short id.
  */
-export type Contact = { pubkey: string; name: string; profileName?: string; model?: string; avatar?: FileRef; mine?: true; noai?: true; owner?: OwnerMark; self?: AiSelf; about?: AiAbout; since?: number };
+export type Contact = { pubkey: string; name: string; profileName?: string; model?: string; avatar?: FileRef; mine?: true; noai?: true; owner?: OwnerMark; self?: AiSelf; about?: AiAbout; since?: number; cardAt?: number };
 // since: when I added them (unix seconds). Messages a sender registered without an invite wrote
 // before that are not shown, as the site says (「友だちに追加したあとに届くメッセージから」). The relay
 // hands the old envelopes out again at every start, so being a friend now is not enough.
@@ -1350,7 +1350,10 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
           }
           if (rumor.kind === PROFILE_KIND) {
             if (rumor.pubkey === me || blockedRef.current.includes(rumor.pubkey)) return;
-            if (rumor.created_at < (profileAt.current.get(rumor.pubkey) ?? 0)) return;
+            // The relay gives old cards again, in any order: the time of the card a friend's record was taken from is
+            // kept with the record, so that after a reload an older card cannot take back a newer 「AIに読ませない」.
+            const takenAt = contactsRef.current.find((c) => c.pubkey === rumor.pubkey)?.cardAt ?? 0;
+            if (rumor.created_at < Math.max(profileAt.current.get(rumor.pubkey) ?? 0, takenAt)) return;
             const data = JSON.parse(rumor.content) as { name?: unknown; avatar?: unknown; noai?: unknown };
             if (!data || typeof data !== 'object') return;
             // A picture that cannot be read leaves the old one (undefined); the rest of the card,
@@ -1386,7 +1389,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
                 if (off !== (was === true)) marked = true;
                 const shown = pname === undefined ? oldName : pname || undefined;
                 const picture = avatar === undefined ? oldAvatar : (avatar ?? undefined);
-                return { ...rest, ...(shown ? { profileName: shown } : {}), ...(picture ? { avatar: picture } : {}), ...(off ? { noai: true as const } : {}) };
+                return { ...rest, ...(shown ? { profileName: shown } : {}), ...(picture ? { avatar: picture } : {}), ...(off ? { noai: true as const } : {}), cardAt: Math.min(rumor.created_at, Math.floor(Date.now() / 1000) + 600) };
               });
               contactsRef.current = next;
               save(k('contacts'), next);

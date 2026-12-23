@@ -562,4 +562,10 @@ test('taking back a backup: a friend\'s mark against AIs stays, whether the devi
   }
 });
 
+test('the time of the last profile card stays with a friend when the lists are rebuilt', () => {
+  const mine = lists({ contacts: [{ pubkey: X, name: 'X さん', noai: true, cardAt: 1234 }] });
+  const out = S.materialize(all(null, mine, 1000), mine);
+  assert.equal(out.contacts[0].cardAt, 1234);
+});
+
 console.log(`${n} passed`);

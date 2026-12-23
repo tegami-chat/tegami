@@ -4752,6 +4752,41 @@ async function main() {
       }
     });
 
+    await test('AI opt-out: after a reload, an older profile card does not take back a newer 「AIに読ませない」', async () => {
+      const a = await person(browser, 'あおい');
+      const sk = generateSecretKey();
+      const hex = getPublicKey(sk);
+      await devTrust(sk);
+      await befriend(a, `${ORIGIN}/i#${nip19.npubEncode(hex)}&n=${encodeURIComponent('テストB')}`);
+      const now = Math.floor(Date.now() / 1000);
+      const card = (noai, at) => nip59.wrapEvent({ kind: 10100, content: JSON.stringify({ name: 'テストB', noai }), tags: [['p', a.hex]], created_at: at }, sk, a.hex);
+      const newer = card(true, now);
+      // After the reload the relay gives the older card again and not (yet) the newer one.
+      let held = false;
+      await a.context.routeWebSocket(new RegExp(`localhost:${RELAY_PORT}`), (ws) => {
+        const server = ws.connectToServer();
+        server.onMessage((msg) => {
+          if (!held || !String(msg).includes(newer.id)) ws.send(msg);
+        });
+      });
+      const p = a.page;
+      const stored = () => p.evaluate((h) => !!JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').find((c) => c.pubkey === h)?.noai, hex);
+      await p.goto(ORIGIN + '/');
+      await waitOpen(p);
+      await relaySend(sk, newer);
+      await p.waitForFunction((h) => JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').some((c) => c.pubkey === h && c.noai), hex, { timeout: 15000 });
+      held = true;
+      await p.goto(ORIGIN + '/');
+      await waitOpen(p);
+      await relaySend(sk, card(false, now - 100));
+      await p.waitForTimeout(3000);
+      assert(await stored(), 'an older card let their messages be read again');
+      // A card newer than the refusal still turns it off.
+      await relaySend(sk, card(false, now + 1));
+      await p.waitForFunction((h) => !JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').find((c) => c.pubkey === h)?.noai, hex, { timeout: 15000 });
+      await a.context.close();
+    });
+
     await test('Chat AI answer: the 「相手のAIに読ませない」 of one chat reaches my other device, and following the account again removes it there', async () => {
       const a = await person(browser, 'あおい');
       const b = await person(browser, 'テストB');
