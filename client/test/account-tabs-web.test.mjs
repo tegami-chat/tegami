@@ -956,7 +956,9 @@ async function restoredKeysStay(browser) {
   await waitOpen(c.page);
   await nameSelf(c.page, 'テストB');
   await c.page.goto(ORIGIN + '/settings/devices');
-  await unlockIfAsked(c.page);
+  const lock = c.page.getByRole('button', { name: 'ロックを解除', exact: true });
+  await lock.or(c.page.getByText('ほかの端末でも使う')).first().waitFor();
+  if (await lock.isVisible()) await lock.click();
   await c.page.getByText('ほかの端末でも使う').click();
   await waitText(c.page, 'まで有効です');
   const link = (await text(c.page)).match(/http:\/\/localhost:\d+\/link#k=[A-Za-z0-9_-]+/)?.[0];
@@ -994,7 +996,7 @@ async function restorePressedTwice(browser) {
   await waitOpen(p);
   await nameSelf(p, 'テストA');
   await p.waitForTimeout(5000);
-  await p.reload();
+  await p.goto(ORIGIN + '/');
   await p.getByRole('button', { name: 'パスキーを使えない時は復旧コードで戻す', exact: true }).click();
   await p.getByPlaceholder('復旧コード', { exact: true }).fill(code);
   const before = await p.evaluate(() => window.__creates || 0);
