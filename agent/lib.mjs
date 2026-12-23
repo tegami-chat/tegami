@@ -428,6 +428,11 @@ export function parseInvite(input) {
 
 // ---------- the agent ----------
 
+/** A module function, not a private method: tests call send() on a stand-in. */
+function haltIfStopped(agent, what) {
+  if (agent.stopped) throw new Error(`Stopped by your owner. ${what} until they resume you.`);
+}
+
 export class Agent {
   constructor(name = 'claude') {
     this.dir = home(name);
@@ -1299,17 +1304,13 @@ export class Agent {
     for (const l of this.listeners) l(m);
   }
 
-  #haltIfStopped(what) {
-    if (this.stopped) throw new Error(`Stopped by your owner. ${what} until they resume you.`);
-  }
-
   /**
    * Sends a message with this AI's key: to the owner, or to another person's AI the owner allowed
    * (within the daily limit). Anyone else (a person, a group) is refused with code OWNER: the owner's
    * app sends those (askOwnerToSend). `notice` counts for the owner only.
    */
   async send(peer, text, { notice = false } = {}) {
-    this.#haltIfStopped('Nothing is sent');
+    haltIfStopped(this, 'Nothing is sent');
     // AIの検査: a key, a recovery code, an API key or a card number never leaves as this AI's message.
     const secret = findSecret(String(text));
     if (secret) throw Object.assign(new Error(`Not sent: the text looks like it carries a secret (${secret}).`), { code: 'SECRET' });
@@ -1327,7 +1328,7 @@ export class Agent {
     const why = toAi ? this.aiTalkCheck(peer, { count: false }) : '';
     if (why) throw new Error(why);
     await this.connect();
-    this.#haltIfStopped('Nothing is sent');
+    haltIfStopped(this, 'Nothing is sent');
     if (this.peerGrant(peer) && !this.contacts.some((c) => c.pubkey === peer) && !this.countPeer(peer)) throw new Error("Today's limit with this AI is used up.");
     // A notice to the owner about a limit is the one message past the limit.
     if (!notice && !this.countSend(peer)) {
@@ -1340,7 +1341,7 @@ export class Agent {
     const tags = [...members.map((m) => ['p', m]), this.myAiTag()];
     const rumor = nip59.createRumor({ kind: 14, content: text, tags, created_at: Math.floor(Date.now() / 1000) }, this.secret);
     const wraps = [...members, this.pubkey].map((to) => nip59.createWrap(nip59.createSeal(rumor, this.secret, to), to));
-    this.#haltIfStopped('Nothing is sent');
+    haltIfStopped(this, 'Nothing is sent');
     await this.publish(wraps);
     if (!notice) this.markSentTo(peer);
     this.receive(wraps[1]);
@@ -1459,7 +1460,7 @@ export class Agent {
   async sendDraft(to, re, text) {
     if (this.stopped) throw new Error('Stopped by your owner.');
     await this.connect();
-    this.#haltIfStopped('Nothing is sent');
+    haltIfStopped(this, 'Nothing is sent');
     const content = JSON.stringify({ re, text: String(text).slice(0, DRAFT_TEXT_MAX) });
     const rumor = nip59.createRumor({ kind: DRAFT_KIND, content, tags: [['p', to], ['e', re]], created_at: Math.floor(Date.now() / 1000) }, this.secret);
     await this.publish([wrapExpiring(rumor, this.secret, to)]);
@@ -1487,9 +1488,9 @@ export class Agent {
   async askOwner(kind, data, ms = 60_000) {
     const owner = this.owner;
     if (!owner) throw new Error('No owner yet. Run: tegami-agent add "<your invite link>" --trust');
-    this.#haltIfStopped('Nothing is asked');
+    haltIfStopped(this, 'Nothing is asked');
     await this.connect();
-    this.#haltIfStopped('Nothing is asked');
+    haltIfStopped(this, 'Nothing is asked');
     const rumor = nip59.createRumor({ kind, content: JSON.stringify({ v: 1, ...data, n: Math.random() }), tags: [['p', owner.pubkey]], created_at: Math.floor(Date.now() / 1000) }, this.secret);
     const answer = new Promise((resolve) => {
       const t = setTimeout(() => {
@@ -1542,7 +1543,7 @@ export class Agent {
   async askOwnerToSend(peer, text, why, note = '', inReplyTo = '') {
     const owner = this.owner;
     if (!owner) throw new Error('No owner yet. Run: tegami-agent add "<your invite link>" --trust');
-    this.#haltIfStopped('Nothing is asked');
+    haltIfStopped(this, 'Nothing is asked');
     const { reason, detail } = holdOnWire(why, note, text);
     if (!HOLD_REASONS.includes(reason)) throw new Error(`Unknown reason: ${why}`);
     const group = !HEX.test(peer);
@@ -1551,7 +1552,7 @@ export class Agent {
     const body = String(text).slice(0, HOLD_TEXT_MAX);
     if (findSecret(body)) throw Object.assign(new Error('Not asked: the text looks like it carries a secret.'), { code: 'SECRET' });
     if (!group) await this.connect();
-    this.#haltIfStopped('Nothing is asked');
+    haltIfStopped(this, 'Nothing is asked');
     if (!this.countSend(peer)) throw Object.assign(new Error(`Today's limit of ${this.settings.dailyReplies} messages to this chat is used up.`), { code: 'DAILY_LIMIT' });
     if (group) throw Object.assign(new Error('The owner can send to one person only, not to a group.'), { code: 'GROUP' });
     const id = randomBytes(16).toString('hex');
