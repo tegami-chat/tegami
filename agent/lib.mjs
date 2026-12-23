@@ -1193,16 +1193,16 @@ export class Agent {
             } catch (e) {
               console.error(`Could not take in a message: ${e.message}`);
               // Anyone can send one that fails: only the owner's holds up what is said (a "stop" may
-              // follow it), and only until it has failed twice.
-              if (!this.#fromOwner(wrap)) return;
-              if (!this.failed.has(wrap.id)) {
+              // follow it), and only until it has failed twice. Left out of `opened`, so the next
+              // subscription takes it again.
+              if (this.#fromOwner(wrap) && !this.failed.has(wrap.id)) {
                 this.failed.add(wrap.id);
                 if (!current()) return;
                 again();
                 this.subs.set(url, {});
                 mine.sub.close();
-                return;
               }
+              return;
             }
             // Only once it went through: one that failed midway is taken again.
             this.opened.add(wrap.id);

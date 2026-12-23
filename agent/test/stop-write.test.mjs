@@ -41,6 +41,20 @@ async function on(wraps, setup = () => {}) {
   await end();
 }
 {
+  // Two failures in one run (the disk stays full for a while): the next subscription takes it again,
+  // and one that goes on failing does not start subscriptions by itself.
+  const word = (agent) => [fromOwner(agent, 'hello again')];
+  const { R, agent, sent, end, times } = await on(word, (a, [w], failing) => failing.add(w.id));
+  await sleep(2500);
+  const asked = R.filters.length;
+  await sleep(2500);
+  check('one that goes on failing is left until the line is asked again', times(sent[0]) === 2 && R.filters.length === asked, `${times(sent[0])}, ${R.filters.length - asked} more subscriptions`);
+  R.cut();
+  await sleep(3000);
+  check('and taken again then, once', times(sent[0]) === 3, `${times(sent[0])}`);
+  await end();
+}
+{
   const sk = generateSecretKey();
   const theirs = (a) => [nip59.createWrap(nip59.createSeal(nip59.createRumor({ kind: 14, content: 'x', tags: [['p', a.pubkey]] }, sk), sk, a.pubkey), a.pubkey)];
   const { agent, sent, end, times } = await on(theirs, (a, [w], failing) => failing.add(w.id));
