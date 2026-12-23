@@ -19,7 +19,7 @@ export const TOOLS_NO_EFFECT = 'The tools setting is on, but this backend has no
 // silence would look like a broken AI.
 const NOT_READ_NOTICE = 'AIに読ませない相手の文か、「AIに読ませない」が付いた文なので、読みませんでした。';
 // What the AI's owner gets, once a day, when the AI's setting cannot be read.
-const BROKEN_NOTICE = 'AIの設定が読めないので、返事を作っていません。パソコンでAIを選び直してください。';
+const BROKEN_NOTICE = '使うAIの設定を読み込めないため、返事を止めています。パソコンのTegamiでAIを選び直してください。';
 // What the AI's owner gets, once a day per chat, when the daily limit stops the replies.
 const limitNotice = (name, n) =>
   `今日は${name}への返事が上限の${n}通に達したので、明日まで返事を止めます。上限は tegami-agent setting dailyReplies <数> で変えられます。`;

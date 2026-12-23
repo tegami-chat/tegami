@@ -11,7 +11,7 @@ const check = (name, ok) => {
   console.log(`${ok ? 'PASS' : 'FAIL'} ${name}`);
   if (!ok) failures++;
 };
-const NOTICE = 'AIの設定が読めないので、返事を作っていません。パソコンでAIを選び直してください。';
+const NOTICE = '使うAIの設定を読み込めないため、返事を止めています。パソコンのTegamiでAIを選び直してください。';
 
 const h = await setup(7652);
 const ai = slowAi(h.TOOLS);
