@@ -195,7 +195,8 @@ function clearLeft(turn) {
  */
 function inTurn(file, write) {
   const turn = `${file}.claim`;
-  const until = Date.now() + TURN_MS + 1000;
+  // Longer than twice a turn: a turn file from just ahead (the clock set back) gets old before this ends.
+  const until = Date.now() + 2 * TURN_MS + 1000;
   for (;;) {
     try {
       writeFileSync(turn, '', { flag: 'wx' });

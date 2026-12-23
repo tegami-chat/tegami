@@ -234,6 +234,14 @@ setInterval(() => {}, 1000);
     rmSync(`${lock}.claim`, { force: true });
   }
 
+  // The clock was set back a little: the turn file seems to be from 2 seconds ahead.
+  rmSync(lock, { force: true });
+  writeFileSync(`${lock}.claim`, '');
+  const ahead = new Date(Date.now() + 2000);
+  utimesSync(`${lock}.claim`, ahead, ahead);
+  check('a turn file from 2 seconds ahead: waited out, then taken', createGateway({}).takeLock(lock) === true);
+  rmSync(`${lock}.claim`, { force: true });
+
   writeFileSync(lock, String(other.pid));
 
   other.kill();
