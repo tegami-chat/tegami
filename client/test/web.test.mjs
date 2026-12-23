@@ -5189,6 +5189,32 @@ async function main() {
       for (const u of [a, a2, b]) await u.context.close();
     });
 
+    await test('友だちAI: while stopped, no draft is asked of an AI even with a switch turned on again', async () => {
+      const a = await person(browser, 'あおい');
+      const b = await person(browser, 'テストB');
+      await befriend(b, a);
+      await b.page.getByPlaceholder('メッセージ').fill('明日はどう？');
+      await button(b.page, '送る').click();
+      await befriend(a, b);
+      await waitText(a.page, '明日はどう？');
+      const ai = await fakeAi(a);
+      await a.page.goto(ORIGIN + '/ai');
+      await button(a.page, 'すべての友だちAIを止める').click();
+      await a.page.waitForTimeout(500);
+      await setPerms(a.page, { all: { read: true, draft: true } });
+      await a.page.evaluate(() => localStorage.setItem('tegami.ai.readNotice', 'true'));
+      await a.page.goto(`${ORIGIN}/chat/${b.hex}`);
+      await waitText(a.page, '明日はどう？');
+      await button(a.page, 'その他').click();
+      await button(a.page, 'クロードに下書きを頼む').click();
+      const notice = button(a.page, '許可して送る');
+      if (await notice.isVisible().catch(() => false)) await notice.click();
+      await a.page.waitForTimeout(2500);
+      assert(!(await inboxOf(ai.sk)).some((r) => r.kind === 25060), 'a draft was asked of a stopped AI');
+      await a.context.close();
+      await b.context.close();
+    });
+
     await test('Limits on sending without asking: over the limit the message waits for 送る; the list marks what an AI sent', async () => {
       const a = await person(browser, 'あおい');
       const b = await person(browser, 'テストB');

@@ -3630,6 +3630,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       // Only a friend (a person, not another AI) in a 1:1 chat, not blocked. Never a stranger.
       const isFriend = (pk: string) => people.some((c) => c.pubkey === pk && isPerson(c)) && !blockedRef.current.includes(pk);
       if (!aiContact || !friendContact || isGroup(friend)) throw new AiNotAllowedError('not an AI friend and a friend');
+      if (load<boolean>(k('ai.stopped'), false) === true) throw new AiNotAllowedError('stopped');
       // Only what may be read (lib/ai-optout.ts): not marked, not from a friend who said no.
       const chat = all.filter((m) => m.peer === friend);
       const why = nothingToRead(chat, friendContact, me);

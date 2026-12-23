@@ -383,7 +383,8 @@ export default function Chat() {
           setAiNothing(nothingToReadText(e.reason, contact ? displayName(contact) : ''));
           return;
         }
-        showToast(e instanceof AiNotAllowedError ? 'AIの権限で止めました。「AI」のタブで許可を変えられます。' : '頼めませんでした。もう一度試してください。');
+        if (e instanceof AiNotAllowedError && e.message === 'stopped') showToast(refusalText('stopped'), 5000);
+        else showToast(e instanceof AiNotAllowedError ? 'AIの権限で止めました。「AI」のタブで許可を変えられます。' : '頼めませんでした。もう一度試してください。');
       } finally {
         if (askingFor.current === peer) askingFor.current = null;
       }
