@@ -175,17 +175,30 @@ export async function putWrap(keys: RecoveryKeys, slotId: string, body: string) 
   if (!res.ok) throw refused(res.status, res);
 }
 
+// How long the backup or a wrapped code may take to arrive, body included (the same wait as for the inbox read).
+const RESTORE_WAIT_MS = 20_000;
+
 /** Fetches a wrapped code. Null when there is none for this slot. */
 export async function getWrap(slotId: string): Promise<string | null> {
-  let res: Response;
+  const give = new AbortController();
+  const late = setTimeout(() => give.abort(), RESTORE_WAIT_MS);
   try {
-    res = await fetch(`${relayHttp()}/wrap/${slotId}`);
-  } catch (e) {
-    throw new RecoveryError(`network: ${(e as Error)?.message ?? e}`);
+    let res: Response;
+    try {
+      res = await fetch(`${relayHttp()}/wrap/${slotId}`, { signal: give.signal });
+    } catch (e) {
+      throw new RecoveryError(`network: ${(e as Error)?.message ?? e}`);
+    }
+    if (res.status === 404) return null;
+    if (!res.ok) throw refused(res.status, res);
+    try {
+      return await res.text();
+    } catch (e) {
+      throw new RecoveryError(`network: ${(e as Error)?.message ?? e}`);
+    }
+  } finally {
+    clearTimeout(late);
   }
-  if (res.status === 404) return null;
-  if (!res.ok) throw refused(res.status, res);
-  return res.text();
 }
 
 /** The relay was not reached, or could not answer for now: says nothing about the code or the passkey. */
@@ -193,8 +206,6 @@ export function isUnreachable(e: unknown) {
   return /^(network|relay said (429|5\d\d)\b)/.test(String((e as Error)?.message));
 }
 
-// How long the backup may take to arrive, body included (the same wait as for the inbox read).
-const RESTORE_WAIT_MS = 20_000;
 
 /** On a new device: fetches and opens the backup for this code. */
 export async function restoreFromCode(code: string): Promise<{ bundle: Bundle; keys: RecoveryKeys }> {

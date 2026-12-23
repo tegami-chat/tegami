@@ -1043,6 +1043,22 @@ async function relayTroubleIsNotAWrongCode(browser) {
   assert(!problems.length, problems.join('\n'));
 }
 
+async function wrapNeverAnswers(browser) {
+  const u = await newUser(browser, { prf: true });
+  const p = u.page;
+  await button(p, 'アカウントを作成').click();
+  await p.getByTestId('recovery-code').waitFor();
+  await waitOpen(p);
+  await p.waitForTimeout(3000);
+  await startAdding(p);
+  // 包んだコードの答えを返さない。
+  await p.route('**/wrap/*', (route) => (route.request().method() === 'GET' ? undefined : route.continue()));
+  await button(p, 'パスキーでログイン').click();
+  await waitText(p, '通信できませんでした', 24_000);
+  assert(!(await button(p, 'パスキーでログイン').isDisabled()), '時間切れの後も「パスキーでログイン」が押せない');
+  assert(!(await button(p, 'アカウントを作成').isDisabled()), '時間切れの後も「アカウントを作成」が押せない');
+}
+
 async function restoreNeverAnswers(browser) {
   const u = await newUser(browser, { prf: true });
   const p = u.page;
@@ -1171,6 +1187,7 @@ async function main() {
     await test('10', '片方のタブだけにある受信済みの文は、そのタブの送信の後も残る', () => onlyOneTabHasIt(browser));
     await test('16', '復旧コードの確認が返らなければ時間切れで失敗になり、ボタンが戻る', () => restoreNeverAnswers(browser));
     await test('18', '復旧で通信に失敗した時は、コードの誤りと言わない', () => relayTroubleIsNotAWrongCode(browser));
+    await test('19', 'パスキーのログインで答えが返らなければ時間切れになり、ボタンが戻る', () => wrapNeverAnswers(browser));
     await test('9', '「パスキーを使わずに始める」を2回押しても、1回だけ始まる', () => pressedTwice(browser));
     await test('14', 'パスキーのログインに失敗した画面で別のアカウントを受け取っても、戻した鍵の控えは変わらない', () => restoredKeysStay(browser));
     await test('15', 'ロック画面の「復旧する」を2回押しても、パスキーは1回だけ作る', () => restorePressedTwice(browser));
