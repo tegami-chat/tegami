@@ -1822,7 +1822,7 @@ export class Agent {
 
   #takenBackSince(peer, at) {
     // A grant dated ahead comes from a fast clock too: it is held against the date as written.
-    const ahead = at > Math.floor(Date.now() / 1000);
+    const ahead = at > Math.floor(Date.now() / 1000) + CLOCK_SLACK;
     return [peer, '*'].some((k) => {
       const back = this.state.peerTakenBack?.[k];
       return (back !== undefined && at <= back) || (ahead && at <= (this.state.peerTakenBackAhead?.[k] ?? 0));
