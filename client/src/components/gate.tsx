@@ -1,5 +1,5 @@
 import { getPublicKey } from 'nostr-tools/pure';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Image, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 
 import { AccountList, LogoutFlow, accountName, goToAccount } from '@/components/account-list';
@@ -170,6 +170,29 @@ export function Gate({ locked }: { locked: boolean }) {
     }
   }
 
+  // A second press before the screen has been drawn again must not start a second account.
+  const starting = useRef(false);
+
+  async function beginWithoutPasskey() {
+    if (starting.current) return;
+    starting.current = true;
+    setBusy(true);
+    setFailed(false);
+    setUnreadable(false);
+    try {
+      if (moved) arrival.moved = true;
+      await startWithoutPasskey(moved);
+    } catch (e) {
+      if (dropped()) return;
+      report(e);
+      if (e instanceof StorageUnreadable) setUnreadable(true);
+      else setFailed(true);
+    } finally {
+      starting.current = false;
+      setBusy(false);
+    }
+  }
+
   async function go() {
     setBusy(true);
     setFailed(false);
@@ -266,15 +289,7 @@ export function Gate({ locked }: { locked: boolean }) {
               <Text style={s.primaryText}>保存先を選び直す</Text>
             </Pressable>
           )}
-          <Pressable style={s.secondary} onPress={() => {
-              if (moved) arrival.moved = true;
-              setUnreadable(false);
-              startWithoutPasskey(moved).catch((e) => {
-                if (dropped()) return;
-                report(e);
-                setUnreadable(true);
-              });
-            }} disabled={busy} role="button">
+          <Pressable style={s.secondary} onPress={beginWithoutPasskey} disabled={busy} role="button">
             <Text style={s.secondaryText}>パスキーを使わずに始める</Text>
           </Pressable>
           <Text style={s.small}>{Platform.OS === 'web' ? 'パスキーを使わない時は、秘密鍵をこのブラウザの中だけに保存します。' : 'パスキーを使わない時は、秘密鍵をこの端末の中だけに保存します。'}</Text>

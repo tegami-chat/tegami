@@ -19,6 +19,18 @@ export function saveKeyRecord(scope: Scope, name: 'vault' | 'device' | 'account'
   if (rawOf(key) !== JSON.stringify(value)) throw new KeyNotSaved();
 }
 
+/** Rewrites the vault an account has. When that does not take, the old one is put back and false is returned. */
+export function rewriteVault(scope: Scope, next: unknown, prev: unknown): boolean {
+  try {
+    saveKeyRecord(scope, 'vault', next);
+    return true;
+  } catch (e) {
+    if (!(e instanceof KeyNotSaved)) throw e;
+    scope.save(scope.k('vault'), prev);
+    return false;
+  }
+}
+
 /**
  * Moves a legacy key record under the device key. The old record goes only once the stored new one
  * opens to the same secret key; otherwise it stays and false is returned (tried again next time).

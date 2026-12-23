@@ -713,6 +713,27 @@ async function unreadableKeyWithoutPasskey(browser) {
   assert((await plain(p)) === '{"plain":1}', '鍵が読めないのに、前の形の記録が動いた');
 }
 
+// ----- 9. 二度押し -----
+
+async function pressedTwice(browser) {
+  const u = await newUser(browser);
+  const p = u.page;
+  await button(p, 'アカウントを作成').click();
+  await button(p, 'パスキーを使わずに始める').waitFor();
+  await p.evaluate(() => (window.__slowVault = 1500));
+  // 同じ描画の中で2回押す。
+  await button(p, 'パスキーを使わずに始める').evaluate((el) => {
+    el.click();
+    el.click();
+  });
+  await p.waitForTimeout(100);
+  await button(p, 'パスキーを使わずに始める').click({ timeout: 500 }).catch(() => {});
+  await waitOpen(p);
+  await p.waitForTimeout(3000);
+  const times = await p.evaluate(() => window.__sealedKeys);
+  assert(times === 1, `始める処理が ${times} 回走った`);
+}
+
 // ---------- 実行 ----------
 
 async function main() {
@@ -746,6 +767,7 @@ async function main() {
     await test('8b', '復旧でパスキーを作らなければ、記録は開いたままにならない', () => cancelledRecovery(browser));
     await test('8c', '復旧の時に記録が読めなければ、パスキーを作らない', () => unreadableRecovery(browser));
     await test('8d', '端末の鍵が読めない時、「パスキーを使わずに始める」は何も残さない', () => unreadableKeyWithoutPasskey(browser));
+    await test('9', '「パスキーを使わずに始める」を2回押しても、1回だけ始まる', () => pressedTwice(browser));
   } finally {
     await browser?.close();
     server?.closeAllConnections?.();

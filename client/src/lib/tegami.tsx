@@ -93,7 +93,7 @@ import { MAX_FILE_BYTES, deleteStampFile, encryptAndUpload, fileFromRumor, fileT
 import { announceOutbox, followedMessages, followedOutbox, onOutboxChange, readCopy, type OutboxChange, announcePhoto, backoff, holdLock, leaveSend, loadOutbox, onPhotoTaken, photoLock, publishOne, readyToSend, receiveLateSends, saveOutbox, sendRound, takenPhoto, type Outgoing, type PhotoTaken, type Tried } from './outbox';
 import { isScopeClosed, keyFor, load, openScope, save as saveDeviceWide, watchKeySlot, type Scope } from './storage';
 import { DeviceKeyUnreadable } from './store-names';
-import { moveToDeviceVault, saveKeyRecord } from './key-record';
+import { moveToDeviceVault, rewriteVault, saveKeyRecord } from './key-record';
 import { checkAtRest, closeAtRest, flushAtRest, heldText, holdAtRest, openAtRest, type Held, peekStored, readStored, written } from './at-rest';
 import { replaceAiPermissions, useAiPermissions } from './ai-permissions';
 import { adoptChatDefaults, chatDefaultsDone, freezeBeforeAccountChange, migrateChatDefaults } from './ai-chat-defaults';
@@ -1738,8 +1738,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     // carries no AAGUID, so this is all an older vault can learn). The encrypted parts stay as they are.
     const current = { ...vault, ...(userId && !vault.userId ? { userId } : {}), ...(attachment && vault.attachment !== attachment ? { attachment } : {}) };
     const changed = current.userId !== vault.userId || current.attachment !== vault.attachment;
-    if (changed) {
-      save(k('vault'), current);
+    // A rewrite that does not take is not a reason to stay locked: the vault stays as it was.
+    if (changed && rewriteVault(scope, current, vault)) {
       keySlot.refresh();
       setVault(current);
     }
@@ -1794,9 +1794,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   // A ceremony that returns the passkey's user handle teaches an older vault its handle.
   const learnHandle = useCallback((c: Ceremony) => {
     const cur = vaultRef.current;
-    if (!c.userId || !cur || cur.userId || cur.credentialId !== c.credentialId) return;
+    if (!c.userId || !cur || cur.userId || cur.credentialId !== c.credentialId || !scope.alive()) return;
     const v = { ...cur, userId: c.userId };
-    save(k('vault'), v);
+    if (!rewriteVault(scope, v, cur)) return;
     keySlot.refresh();
     setVault(v);
   }, []);

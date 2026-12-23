@@ -534,6 +534,23 @@ test('H5 an old key stays when the stored record does not open to it', async () 
   assert.deepEqual([ls.has('tegami.account'), ls.has('tegami.device')], [true, false]);
 });
 
+test('H5 a vault rewrite that does not take puts the old vault back', async () => {
+  const S = await load('lib/storage', 'h5d');
+  const K = await load('lib/key-record', 'h5d');
+  const scope = S.openScope();
+  ls.set('tegami.vault', '{"v":1}');
+  const set = localStorage.setItem;
+  localStorage.setItem = (k, v) => set(k, v === '{"v":2}' ? '{"v"' : v);
+  try {
+    assert.equal(K.rewriteVault(scope, { v: 2 }, { v: 1 }), false);
+  } finally {
+    localStorage.setItem = set;
+  }
+  assert.equal(ls.get('tegami.vault'), '{"v":1}');
+  assert.equal(K.rewriteVault(scope, { v: 2 }, { v: 1 }), true);
+  assert.equal(ls.get('tegami.vault'), '{"v":2}');
+});
+
 test('closing to discard waits for the writes under way, then the records are removed', async () => {
   const S = await load('lib/storage', 'cl');
   const A = await load('lib/at-rest', 'cl');
