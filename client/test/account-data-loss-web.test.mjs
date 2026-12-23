@@ -5,7 +5,7 @@
 // どの場合も「直した後のあるべき動き」を確かめる。
 //
 // 使い方：node test/account-data-loss-web.test.mjs [--skip-build] [--only=1,3b]
-//   --only は場合の番号の前方一致（1 は 1 から 1d、3 は 3a から 3g）。
+//   --only は場合の番号の前方一致（1 は 1 から 1d、3 は 3a から 3h）。
 //   番地は RELAY_PORT（既定 7481）と WEB_PORT（既定 7482）で変える。書き出しに番地が焼き込まれるので、
 //   変えた時は書き出し直す。手元のリレー（dev/relay.mjs、保存はメモリの中だけ）を毎回新しく起動する。
 //   localhost 以外の名前は引けないようにした Chrome を使う。Google Chrome が要る（CHROME_PATH で変えられる）。
@@ -318,8 +318,11 @@ const photosAt = async (friend) => (await inbox(friend.secret)).filter((r) => r.
 
 /** 鍵だけの友だちから、この公開鍵へ手紙を1通送る。 */
 async function sendFrom(friend, to, words) {
+  await publishFrom(friend, nip17.wrapEvent(friend.secret, { publicKey: to }, words));
+}
+
+async function publishFrom(friend, wrap) {
   await fetch(`${RELAY}/_trust`, { method: 'POST', body: JSON.stringify({ pubkey: friend.hex }) });
-  const wrap = nip17.wrapEvent(friend.secret, { publicKey: to }, words);
   await new Promise((ok, fail) => {
     const ws = new WebSocket(`ws://localhost:${RELAY_PORT}`);
     const timer = setTimeout(() => (ws.close(), fail(new Error('リレーが答えない'))), 5000);
@@ -822,6 +825,29 @@ async function moveFullMailbox(browser) {
   assert(s.deleted && !s.onDevice && !s.missing.length, `引っ越しが終わらない。${stateText(u, s)}`);
 }
 
+/** 引っ越しの間に、友だちがグループを作って発言する（どちらも古い公開鍵あて）。 */
+async function moveNewGroup(browser) {
+  const u = await mover(browser);
+  const gid = 'ab'.repeat(16);
+  const state = { gid, name: 'ひっこし中のグループ', avatar: null, members: [u.friend.hex, u.hex], admins: [], mode: 'open', op: 'create' };
+  const toOld = (kind, content, tags, at) =>
+    publishFrom(u.friend, nip59.createWrap(nip59.createSeal(nip59.createRumor({ kind, content, tags, created_at: at }, u.friend.secret), u.friend.secret, u.hex), u.hex));
+  await move(u, undefined, async () => {
+    const at = Math.floor(Date.now() / 1000);
+    await toOld(10103, JSON.stringify(state), [['tegami-group', gid]], at);
+    await toOld(14, 'グループの最初の発言', [['p', u.hex], ['tegami-group', gid]], at + 1);
+  });
+  await moveOutcome(u, 40000);
+  const s = await moveState(u);
+  assert(s.deleted && !s.onDevice, `引っ越しが終わらない。${stateText(u, s)}`);
+  assert(!s.missing.length, `元の履歴が欠けた。${stateText(u, s)}`);
+  assert(s.now.texts.includes('グループの最初の発言'), `引っ越し中に作られたグループの発言が新しいアカウントに無い。${stateText(u, s)}`);
+  await u.page.goto(ORIGIN + '/');
+  await unlockIfAsked(u.page);
+  await openChatFromList(u.page, 'ひっこし中のグループ');
+  await waitText(u.page, 'グループの最初の発言');
+}
+
 // ---------- 実行 ----------
 
 async function main() {
@@ -853,6 +879,7 @@ async function main() {
     await test('3e', '新しいアカウントの保存に失敗したら古いアカウントが残り、「もう一度」で写る', () => moveSaveFails(browser));
     await test('3f', '引っ越しの間に古いアカウントに届いた手紙が、新しいアカウントにある', () => moveLateMessage(browser));
     await test('3g', '受信箱が満杯の友だちがいても、ほかの友だちに知らせが届き、引っ越しが終わる', () => moveFullMailbox(browser));
+    await test('3h', '引っ越しの間に友だちが作ったグループと発言が、新しいアカウントにある', () => moveNewGroup(browser));
   } finally {
     await browser?.close();
     server?.closeAllConnections?.();

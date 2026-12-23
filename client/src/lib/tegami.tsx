@@ -2421,13 +2421,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const takeGroupState = useCallback(
     (rumor: { id: string; pubkey: string; created_at: number; content: string }, pending?: true): string | null => {
       if (!me) return null;
-      const st = parseGroupState(rumor.content, validFileRef);
-      if (!st) return null;
-      const room = groupRoom(st.gid);
-      if (rumor.created_at <= (clearedRef.current[room] ?? 0)) return null;
-      const prev = groupsRef.current.find((g) => g.id === room);
-      const isFriend = (pk: string) => contactsRef.current.some((c) => c.pubkey === pk);
-      const done = applyGroupState(prev, st, rumor.pubkey, rumor.created_at, rumor.id, me, isFriend);
+      const judged = judgeGroupState(rumor, { me, groups: groupsRef.current, contacts: contactsRef.current, cleared: clearedRef.current });
+      if (!judged) return null;
+      const { room, prev, done, since } = judged;
       const notice = (text: string): Message => ({
         id: rumor.id,
         from: rumor.pubkey,
@@ -2438,7 +2434,6 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         ...(pending ? { pending: 'sending' as const } : {}),
       });
       if (!done) {
-        const since = earlierJoin(prev, st, rumor.pubkey, rumor.created_at, me);
         if (prev && since !== null) putGroup({ ...prev, since });
         // The group was saved but its line was not (the page closed in between): the relay's
         // replay brings the same state again, so the line comes back.
@@ -2455,16 +2450,20 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     },
     [me, putGroup, addMessage, groupNameOf],
   );
+  /** Takes out a group left on another device, with its chat. */
+  const dropGroup = useCallback(
+    (g: Group) => {
+      deleteChatRef.current(g.id);
+      groupsRef.current = groupsRef.current.filter((x) => x.id !== g.id);
+      saveGroups((prev) => prev.filter((x) => x.id !== g.id));
+    },
+    [saveGroups],
+  );
   takeGroupStateRef.current = (rumor) => {
     // My other device left this group: leave here too.
-    const st = rumor.pubkey === me ? parseGroupState(rumor.content, validFileRef) : null;
-    if (st?.op === 'leave') {
-      const g = groupsRef.current.find((x) => x.gid === st.gid);
-      if (g && rumor.created_at > (g.v ?? 0)) {
-        deleteChatRef.current(g.id);
-        groupsRef.current = groupsRef.current.filter((x) => x.id !== g.id);
-        saveGroups((prev) => prev.filter((x) => x.id !== g.id));
-      }
+    const left = me ? leftElsewhere(rumor, me, groupsRef.current) : undefined;
+    if (left !== undefined) {
+      if (left) dropGroup(left);
       return null;
     }
     return takeGroupState(rumor);
@@ -4084,6 +4083,11 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       return raw ? (JSON.parse(raw) as T) : none;
     };
     const old = { ...scope, k: (name: string) => keyFor(job.oldId, name) };
+    // For collect, over its rounds: the envelopes already opened, and among them what is not taken yet.
+    const seen = new Set<string>();
+    const held = new Map<string, { rumor: Rumor; open: boolean }>();
+    /** The messages the last collect brought: the only ones whose files are still to copy. */
+    let brought: Message[] | null = null;
     const steps: MoveSteps = {
       copy: async () => {
         for (const [room, at] of Object.entries(job.history.cleared)) clearedRef.current[room] = Math.max(clearedRef.current[room] ?? 0, at);
@@ -4110,13 +4114,15 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       },
       files: async () => {
         const ids = new Set<string>();
-        for (const m of job.history.messages) {
+        for (const m of brought ?? job.history.messages) {
           if (!m.file) continue;
           ids.add(m.id);
           if (m.stamp) ids.add(`stamp:${m.file.sha256}`);
         }
-        for (const st of job.bundle.stamps ?? []) ids.add(`stamp:${st.sha256}`);
-        for (const x of [...job.bundle.contacts, ...job.bundle.groups]) if (x.avatar?.sha256) ids.add(`avatar:${x.avatar.sha256}`);
+        if (!brought) {
+          for (const st of job.bundle.stamps ?? []) ids.add(`stamp:${st.sha256}`);
+          for (const x of [...job.bundle.contacts, ...job.bundle.groups]) if (x.avatar?.sha256) ids.add(`avatar:${x.avatar.sha256}`);
+        }
         for (const id of ids) {
           scope.check();
           await copyKept(id, { account: job.oldId, secret: job.oldSecret }, scope.id);
@@ -4158,28 +4164,86 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         const opened = new Map(Object.entries(job.opened ?? {}));
         const copied = shortIds(job.history.messages);
         const have = new Set(job.history.messages.map((m) => m.id));
-        // The contacts, groups and blocked people are the ones the new account was given; "me" is the old key.
-        const reader: Reader = {
+        let n = 0;
+        for (const wrap of wraps) {
+          if (seen.has(wrap.id)) continue;
+          // A full mailbox takes a while: let the screen answer in between.
+          if (++n % 20 === 0) await new Promise((res) => setTimeout(res, 0));
+          scope.check();
+          seen.add(wrap.id);
+          if (alreadyOpened(opened, wrap.id, copied) || !verifyEvent(wrap)) continue;
+          try {
+            const rumor = unwrapEnvelope(wrap, job.oldSecret);
+            if (rumor && [14, 15, GROUP_KIND].includes(rumor.kind)) held.set(wrap.id, { rumor, open: (wrap as { tegami_open?: number }).tegami_open === 1 });
+          } catch {
+            // Not for this key or malformed.
+          }
+        }
+        // Judged as the old key, the one these were written to: the contacts, groups and blocked people are
+        // the ones the new account was given. What it keeps names the new key.
+        const reader = (): Reader => ({
           me: oldPub,
           contacts: contactsRef.current,
-          groups: groupsRef.current,
+          groups: groupsRef.current.map((g) => rekeyed(g, job.newPub, oldPub)),
           blocked: blockedRef.current,
           cleared: clearedRef.current,
           deleted: deletedRef.current,
           aiGroups: job.aiGroups ?? {},
-        };
+        });
         const found: Message[] = [];
-        let n = 0;
-        for (const wrap of wraps) {
-          // A full mailbox takes a while: let the screen answer in between.
-          if (++n % 20 === 0) await new Promise((res) => setTimeout(res, 0));
-          scope.check();
-          if (alreadyOpened(opened, wrap.id, copied) || !verifyEvent(wrap)) continue;
+        let changes = 0;
+        let regrouped = false;
+        const keepGroup = (g: Group) => {
+          regrouped = true;
+          putGroup(rekeyed(g, oldPub, job.newPub));
+        };
+        const nameOf = (pubkey: string) => (pubkey === oldPub || pubkey === job.newPub ? myNameRef.current || '自分' : personName(pubkey, contactsRef.current));
+        // Group states first, oldest first, as on arrival: the messages below may belong to these groups.
+        const states = [...held].filter(([, h]) => h.rumor.kind === GROUP_KIND).sort(([, a], [, b]) => a.rumor.created_at - b.rumor.created_at || (a.rumor.id < b.rumor.id ? -1 : 1));
+        for (const [wrapId, { rumor, open }] of states) {
+          const to = reader();
+          if (!acceptEnvelope(rumor, open, to)) continue;
+          const left = leftElsewhere(rumor, oldPub, to.groups);
+          if (left !== undefined) {
+            if (left) {
+              dropGroup(left);
+              regrouped = true;
+              changes++;
+              held.delete(wrapId);
+            }
+            continue;
+          }
+          const judged = judgeGroupState(rumor, to);
+          if (!judged) continue;
+          const { room, prev, done, since } = judged;
+          if (!done) {
+            if (prev && since !== null) keepGroup({ ...prev, since });
+            // A group not known yet: an earlier state of it may still come.
+            if (prev) held.delete(wrapId);
+            continue;
+          }
+          held.delete(wrapId);
+          changes++;
+          const text = changeText(done.change, nameOf);
+          keepGroup({ ...done.group, note: text });
+          if (done.group.avatar) void openFile(`avatar:${done.group.avatar.sha256}`, done.group.avatar).catch(() => {});
+          if (!have.has(rumor.id) && !deletedRef.current.has(rumor.id)) {
+            have.add(rumor.id);
+            found.push({ id: rumor.id, from: rumor.pubkey, peer: room, text, at: rumor.created_at, notice: true });
+          }
+        }
+        const to = reader();
+        for (const [wrapId, { rumor, open }] of held) {
+          if (rumor.kind === GROUP_KIND) continue;
           try {
-            const rumor = openEnvelope(wrap, job.oldSecret, reader);
-            if (!rumor || (rumor.kind !== 14 && rumor.kind !== 15) || have.has(rumor.id)) continue;
-            const read = chatMessage(rumor, reader);
+            if (have.has(rumor.id)) {
+              held.delete(wrapId);
+              continue;
+            }
+            // One that does not count now stays: a group state read later may let it in.
+            const read = acceptEnvelope(rumor, open, to) ? chatMessage(rumor, to) : null;
             if (!read || 'waitFor' in read) continue;
+            held.delete(wrapId);
             have.add(rumor.id);
             found.push(read.message);
             const { peer } = read.message;
@@ -4188,10 +4252,20 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
               rememberGroup(peer, subject, rumor.pubkey === oldPub ? job.newPub : rumor.pubkey);
             }
           } catch {
-            // Not for this key or malformed.
+            // Malformed.
           }
         }
-        job.history.messages = [...job.history.messages, ...movedHistory({ messages: found, cleared: {}, deleted: [] }, oldPub, job.newPub).messages];
+        brought = movedHistory({ messages: found, cleared: {}, deleted: [] }, oldPub, job.newPub).messages;
+        job.history.messages = [...job.history.messages, ...brought];
+        if (regrouped) {
+          // The groups are saved inside a state update: let it run first, then see that it is written.
+          await new Promise<void>((done, fail) => {
+            const late = setTimeout(() => fail(new Error('not written')), 10_000);
+            setGroups((prev) => (clearTimeout(late), done(), prev));
+          });
+          if (!(await written(k('groups')))) throw new Error('groups not stored');
+        }
+        return found.length + changes;
       },
       tell: async (friend) => {
         job.at ??= Math.floor(Date.now() / 1000);
@@ -4232,7 +4306,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     if (result === 'done') clearPendingMove();
     if (result === 'failed') job.failed = true;
     if (result !== 'stopped') setMoveUnfinished(result === 'failed' ? 'failed' : null);
-  }, [secret, me, commitStamps, rememberGroup]);
+  }, [secret, me, commitStamps, rememberGroup, putGroup, dropGroup]);
   const continueMoveRef = useRef(continueMove);
   continueMoveRef.current = continueMove;
   const retryMove = useCallback(() => void continueMoveRef.current(), []);
@@ -4523,24 +4597,68 @@ function groupOfMembers(groups: Group[], members: string, me: string) {
   return groups.find((g) => g.gid && !g.left && aiMembers(groups, g.id, me) === members)?.id ?? null;
 }
 
-/** Opens an envelope and applies what holds for every kind. Throws when it is not for this key. */
-function openEnvelope(wrap: Parameters<typeof nip17.unwrapEvent>[0], secret: Uint8Array, to: Reader): Rumor | null {
+type StateRumor = { id: string; pubkey: string; created_at: number; content: string };
+
+/**
+ * What a group state means for these records. null: not a state, or older than the cleared chat. done: the
+ * group after it; otherwise since: the time I joined, when this older state moves it back.
+ */
+function judgeGroupState(rumor: StateRumor, to: Pick<Reader, 'me' | 'groups' | 'contacts' | 'cleared'>) {
+  const st = parseGroupState(rumor.content, validFileRef);
+  if (!st) return null;
+  const room = groupRoom(st.gid);
+  if (rumor.created_at <= (to.cleared[room] ?? 0)) return null;
+  const prev = to.groups.find((g) => g.id === room);
+  const isFriend = (pk: string) => to.contacts.some((c) => c.pubkey === pk);
+  const done = applyGroupState(prev, st, rumor.pubkey, rumor.created_at, rumor.id, to.me, isFriend);
+  return { room, prev, done, since: done ? null : earlierJoin(prev, st, rumor.pubkey, rumor.created_at, to.me) };
+}
+
+/**
+ * A state of mine that says I left (on another device): the group to take out, or null when there is none or
+ * it has changed since. undefined: any other state.
+ */
+function leftElsewhere(rumor: StateRumor, me: string, groups: Group[]): Group | null | undefined {
+  const st = rumor.pubkey === me ? parseGroupState(rumor.content, validFileRef) : null;
+  if (st?.op !== 'leave') return undefined;
+  const g = groups.find((x) => x.gid === st.gid);
+  return g && rumor.created_at > (g.v ?? 0) ? g : null;
+}
+
+/** A group with my key written as another one (a move), where a group names me. */
+function rekeyed(g: Group, from: string, to: string): Group {
+  const swap = (xs: string[]) => xs.map((x) => (x === from ? to : x));
+  return { ...g, ...(g.admins ? { admins: swap(g.admins) } : {}), ...(g.past ? { past: swap(g.past) } : {}) };
+}
+
+/** Unseals an envelope. Throws when it is not for this key. */
+function unwrapEnvelope(wrap: Parameters<typeof nip17.unwrapEvent>[0], secret: Uint8Array): Rumor | null {
   const rumor = nip17.unwrapEvent(wrap, secret);
   // The id comes from the sender; recompute it, or a copy of someone else's id hides the real one.
-  if (!rumorIdMatches(rumor)) return null;
-  if (rumor.pubkey !== to.me && to.blocked.includes(rumor.pubkey)) return null;
+  return rumorIdMatches(rumor) ? rumor : null;
+}
+
+/** Opens an envelope and applies what holds for every kind. Throws when it is not for this key. */
+function openEnvelope(wrap: Parameters<typeof nip17.unwrapEvent>[0], secret: Uint8Array, to: Reader): Rumor | null {
+  const rumor = unwrapEnvelope(wrap, secret);
+  return rumor && acceptEnvelope(rumor, (wrap as { tegami_open?: number }).tegami_open === 1, to) ? rumor : null;
+}
+
+/** Whether a rumor is taken at all. open: written by a key registered without an invite. */
+function acceptEnvelope(rumor: Rumor, open: boolean, to: Reader) {
+  if (rumor.pubkey !== to.me && to.blocked.includes(rumor.pubkey)) return false;
   // Written by a key registered without an invite: only from friends and groups I know.
   // Keys made in bulk cannot reach strangers this way (relay/src/members.ts).
-  if ((wrap as { tegami_open?: number }).tegami_open === 1 && rumor.pubkey !== to.me) {
+  if (open && rumor.pubkey !== to.me) {
     const friend = to.contacts.find((c) => c.pubkey === rumor.pubkey);
     const beforeAdded = (rumor.kind === 14 || rumor.kind === 15) && !!friend?.since && rumor.created_at < friend.since - SINCE_SLACK;
     const known = !!friend && !beforeAdded;
     const room = roomOf([rumor.pubkey, ...rumor.tags.filter((t) => t[0] === 'p').map((t) => t[1])].filter((x) => x !== to.me));
     const gidHere = groupTagOf(rumor.tags);
     const inGroup = gidHere ? to.groups.some((g) => g.gid === gidHere) : isGroup(room) && to.groups.some((g) => g.id === room);
-    if (!known && !inGroup && rumor.kind !== GROUP_KIND) return null;
+    if (!known && !inGroup && rumor.kind !== GROUP_KIND) return false;
   }
-  return rumor;
+  return true;
 }
 
 /**

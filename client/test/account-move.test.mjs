@@ -63,7 +63,8 @@ function steps(log, fail = new Set()) {
     ready: step('ready'),
     stamps: step('stamps'),
     tell: (friend) => answer(`tell ${friend}`)(),
-    collect: step('collect'),
+    // Nothing more has arrived.
+    collect: async () => (await step('collect')(), 0),
     deleteRelay: answer('deleteRelay'),
     deleteBackups: step('deleteBackups'),
     removeHere: step('removeHere'),
@@ -71,7 +72,7 @@ function steps(log, fail = new Set()) {
 }
 const run = (job, s, alive = () => true) => M.runMove(job, s, alive, async () => {});
 
-const ALL = ['copy', 'verify', 'files', 'ready', 'stamps', 'tell f1', 'tell f2', 'tell f3', 'collect', 'copy', 'files', 'verify', 'deleteRelay', 'deleteBackups', 'verify', 'removeHere'];
+const ALL = ['copy', 'verify', 'files', 'ready', 'stamps', 'tell f1', 'tell f2', 'tell f3', 'collect', 'deleteRelay', 'deleteBackups', 'verify', 'removeHere'];
 
 test('the steps run in order', async () => {
   const log = [];
@@ -113,7 +114,8 @@ test('what came to the old key meanwhile is stored and read back before the old 
   const job = newJob([]);
   const stored = new Set();
   const s = steps([]);
-  s.collect = async () => void (job.history = { ...job.history, messages: [...job.history.messages, msg('late')] });
+  let rounds = 0;
+  s.collect = async () => (++rounds > 1 ? 0 : ((job.history = { ...job.history, messages: [...job.history.messages, msg('late')] }), 1));
   s.copy = async () => job.history.messages.forEach((m) => stored.add(m.id));
   s.deleteRelay = async () => stored.has('late');
   assert.equal(await run(job, s), 'done');
@@ -136,6 +138,39 @@ test('no answer on the second try stops the move, and that friend is asked again
   s.tell = async (friend) => (friend === 'f1' ? (++f1 === 1 ? 'full' : false) : true);
   assert.equal(await run(job, s), 'failed');
   assert.deepEqual([...job.told], ['f2']);
+  assert.equal(job.relayGone, false);
+});
+
+test('what arrives while the collected part is read back is brought over by the next round', async () => {
+  const log = [];
+  const job = newJob([]);
+  const mailbox = ['first'];
+  const stored = new Set();
+  const s = steps(log);
+  s.collect = async () => {
+    log.push('collect');
+    const fresh = mailbox.splice(0);
+    job.history = { ...job.history, messages: [...job.history.messages, ...fresh.map((id) => msg(id))] };
+    return fresh.length;
+  };
+  s.copy = async () => (log.push('copy'), void job.history.messages.forEach((m) => stored.add(m.id)));
+  s.verify = async () => {
+    log.push('verify');
+    if (stored.has('first') && !stored.has('second')) mailbox.push('second');
+  };
+  s.deleteRelay = async () => (log.push('deleteRelay'), stored.has('second') && !mailbox.length);
+  assert.equal(await run(job, s), 'done');
+  assert.deepEqual(log.slice(log.indexOf('collect'), log.indexOf('deleteRelay') + 1), ['collect', 'copy', 'files', 'verify', 'collect', 'copy', 'files', 'verify', 'collect', 'deleteRelay']);
+});
+
+test('a mailbox that keeps filling stops the move after ten rounds, and the old account stays', async () => {
+  const log = [];
+  const job = newJob([]);
+  const s = steps(log);
+  s.collect = async () => (log.push('collect'), 1);
+  assert.equal(await run(job, s), 'failed');
+  assert.equal(log.filter((x) => x === 'collect').length, 10);
+  assert.ok(!log.includes('deleteRelay') && !log.includes('removeHere'));
   assert.equal(job.relayGone, false);
 });
 
@@ -182,6 +217,12 @@ test('reading the old mailbox fails when the relay sends no EOSE, refuses, or ca
     return ws;
   };
   await assert.rejects(M.readMailbox('wss://relay.test', key, { open: gone }), /connection lost/);
+});
+
+test('reading the old mailbox fails when the limit of pages is reached before its end', async () => {
+  await assert.rejects(M.readMailbox('wss://relay.test', key, { open: fakeRelay(envelopes).open, maxPages: 2 }), /not read to the end/);
+  const all = await M.readMailbox('wss://relay.test', key, { open: fakeRelay(envelopes).open, maxPages: 10 });
+  assert.equal(all.length, 5);
 });
 
 test('a recovery backup that cannot be deleted is tried a few times and does not hold the rest back', async () => {

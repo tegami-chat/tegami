@@ -126,14 +126,19 @@ export type MoveSteps = {
   stamps(): Promise<void>;
   /** 'full': the friend's mailbox is full, so this notice was not taken. */
   tell(friend: string): Promise<boolean | 'full'>;
-  /** Reads the old mailbox and adds to the job's history what arrived after the history was taken. */
-  collect(): Promise<void>;
+  /**
+   * Reads the old mailbox and adds to the job's history what arrived after the history was taken. Answers how
+   * many things it had not seen before (messages and group changes).
+   */
+  collect(): Promise<number>;
   deleteRelay(): Promise<boolean>;
   deleteBackups(): Promise<void>;
   removeHere(): Promise<void>;
 };
 
 const BACKUP_TRIES = 3;
+/** Times the old mailbox is read at most: still more coming in by then, and the move stops to be tried again. */
+const COLLECT_ROUNDS = 10;
 
 /**
  * Runs the second half of a move in order. 'failed': a step did not succeed and nothing after it ran.
@@ -170,12 +175,15 @@ export async function runMove(job: PendingMove, steps: MoveSteps, alive: () => b
       job.told.add(friend);
     }
     if (!job.relayGone) {
-      // What came to the old key meanwhile, stored like the rest.
-      await run(steps.collect);
-      await run(steps.copy);
-      await run(steps.files);
-      // Read back once more right before what cannot be undone.
-      await run(steps.verify);
+      // What came to the old key meanwhile, stored like the rest. Storing it takes a while too, so the mailbox
+      // is read again until it brings nothing new, and the old account goes right after that.
+      for (let round = 1; ; round++) {
+        if (round > COLLECT_ROUNDS) throw new Error('still arriving');
+        if (!(await run(steps.collect))) break;
+        await run(steps.copy);
+        await run(steps.files);
+        await run(steps.verify);
+      }
       if (!(await run(steps.deleteRelay))) throw new Error('not deleted');
       job.relayGone = true;
     }
@@ -205,7 +213,7 @@ const SILENCE_MS = 20_000;
  * a time limit or a lost connection; this ends only on the relay's own EOSE and throws otherwise, because
  * what is not read here goes with the old account.
  */
-export async function readMailbox(url: string, secret: Uint8Array, opts: { open?: (url: string) => WebSocket; silence?: number; wait?: (ms: number) => Promise<void> } = {}): Promise<NostrEvent[]> {
+export async function readMailbox(url: string, secret: Uint8Array, opts: { open?: (url: string) => WebSocket; silence?: number; wait?: (ms: number) => Promise<void>; maxPages?: number } = {}): Promise<NostrEvent[]> {
   const ws = (opts.open ?? ((u: string) => new WebSocket(u)))(url);
   const found = new Map<string, NostrEvent>();
   let authId = '';
@@ -253,6 +261,7 @@ export async function readMailbox(url: string, secret: Uint8Array, opts: { open?
     });
   let pages = 0;
   let refused: string | null = null;
+  let cut = false;
   try {
     await until(() => loggedIn);
     const me = getPublicKey(secret);
@@ -260,6 +269,8 @@ export async function readMailbox(url: string, secret: Uint8Array, opts: { open?
       seen: new Set(),
       oldest: Infinity,
       wait: opts.wait,
+      maxPages: opts.maxPages,
+      onLimit: () => (cut = true),
       page: async (before): Promise<Page> => {
         page = { id: `move${++pages}`, events: [], closed: null, ended: false };
         ws.send(JSON.stringify(['REQ', page.id, { kinds: [1059], '#p': [me], ...(before === Infinity ? {} : { until: before }) }]));
@@ -272,6 +283,8 @@ export async function readMailbox(url: string, secret: Uint8Array, opts: { open?
     });
     // catchUp gives up quietly when the relay keeps refusing.
     if (refused !== null) throw new Error(`refused: ${refused}`);
+    // Or at its limit of pages, with more behind: what was not read would go with the old account.
+    if (cut) throw new Error('not read to the end');
     return [...found.values()];
   } finally {
     ws.onclose = ws.onerror = ws.onmessage = null;
