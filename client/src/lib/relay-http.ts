@@ -3,7 +3,7 @@
 
 import { finalizeEvent } from 'nostr-tools/pure';
 
-import { RELAYS } from './tegami';
+import { RELAYS } from './relays';
 
 /** The relay's HTTP address (wss://relay.tegami.chat → https://relay.tegami.chat). A function: tegami.tsx imports this file. */
 export const relayHttp = () => RELAYS[0].replace(/^ws/, 'http');

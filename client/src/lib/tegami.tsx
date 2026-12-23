@@ -144,10 +144,8 @@ import { exportEncryptedKey as sealKey } from './key-export';
 import { TURNSTILE_SITEKEY, askRelay, forgetInviteCode, keptInviteCode, type Registration } from './register';
 import { signedFetch } from './relay-http';
 import { STUN, iceServers } from './turn';
+import { RELAYS } from './relays';
 import { GROUP_KIND, GROUP_TAG, acceptsMessage, applyGroupState, canManage, changeText, earlierJoin, everyone, gidOf, groupRoom, groupTagOf, newGid, parseGroupState, stateOf, type GroupMode, type GroupOp } from './groups';
-
-// Tegami relays. In development: the relay in app/relay started with `npm run dev`.
-export const RELAYS = (process.env.EXPO_PUBLIC_TEGAMI_RELAYS ?? 'wss://relay.tegami.chat').split(',');
 
 export type Message = {
   id: string;
