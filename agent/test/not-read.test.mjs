@@ -25,8 +25,13 @@ check('nothing reached the relay', R.got.length === 0, `${R.got.length}`);
 check('the day count is untouched', !agent.state.sendCount[owner]);
 // Not words to anyone: the owner's app must hear offline right after a stop.
 check('announceAlive still goes', (await agent.announceAlive(false)) === true && R.got.length === 1);
+// "Online" waits for the read (a "stop" may be there), past the 8 seconds connect() waits.
+const online = agent.announceAlive(true);
+await sleep(9000);
+check('announceAlive does not say online while unread', R.got.length === 1, `${R.got.length}`);
 R.opt.closed = undefined;
 await sleep(2500);
+check('once read, it says online', (await online) === true && R.got.length === 2, `${R.got.length}`);
 check('once read, it sends', (await outcome(agent.send(owner, 'now'))) === 'sent');
 agent.close();
 await R.stop();

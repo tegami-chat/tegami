@@ -1631,13 +1631,18 @@ export class Agent {
   /**
    * Tells the owner's app whether this AI is running ({"online"} only, no words). Not send(): it
    * must also go out right after the owner stopped this AI (offline). Nothing without an owner.
-   * It does not wait for the relay to be read either: it carries no words, and it is how the owner
-   * learns that a stop was heard.
+   * "Offline" does not wait for the relay to be read: it carries no words, and it is how the owner
+   * learns that a stop was heard. "Online" waits: a "stop" may be there.
    */
   async announceAlive(online) {
     const owner = this.owner;
     if (!owner) return false;
     await this.connect();
+    if (online && this.caughtUp) {
+      while (this.caughtUp) await this.synced;
+      // Closed meanwhile, or the "stop" was there.
+      if (!this.pool || this.stopped) return false;
+    }
     const now = Math.floor(Date.now() / 1000);
     const rumor = nip59.createRumor({ kind: ALIVE_KIND, content: JSON.stringify({ v: 1, online: !!online, at: now }), tags: [['p', owner.pubkey]], created_at: now }, this.secret);
     await this.publish([wrapExpiring(rumor, this.secret, owner.pubkey, ALIVE_TTL, now)]);
