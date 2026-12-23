@@ -1408,10 +1408,18 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
           if (rumor.kind !== 14 && rumor.kind !== 15) return;
           // My other device already sent what my AI asked: the same waiting message here goes. Looked at also
           // when the chat was cleared since and the copy itself is not shown.
-          if (rumor.pubkey === me && rumor.kind === 14 && aiProposalsRef.current.length) {
+          if (rumor.pubkey === me && rumor.kind === 14 && (aiProposalsRef.current.length || aiHoldsRef.current.length)) {
             const copy = chatMessage(rumor, { ...reader, cleared: {}, deleted: new Set() });
             if (copy && !('waitFor' in copy)) {
               const { peer: to, ai: marked } = copy.message;
+              // A reply that waited for me (lib/ai-hold.ts) is sent with the time the AI asked, so the same
+              // words at that time are the reply already sent: it stops waiting here too.
+              const held = aiHoldsRef.current.filter((h) => !(h.to === to && h.text === rumor.content && h.askAt === rumor.created_at));
+              if (held.length !== aiHoldsRef.current.length) {
+                aiHoldsRef.current = held;
+                saveHolds(held);
+                setAiHolds(held);
+              }
               const taken = takeSent(aiProposalsRef.current, { to, text: rumor.content, at: rumor.created_at, ai: marked?.pubkey });
               if (taken) {
                 const { gone, left } = taken;
@@ -4075,6 +4083,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       if (!freshHold(rumor.created_at) || handledAsk(rumor.id)) return;
       markHandled(rumor.id);
       const r = receiveHold(aiHoldsRef.current, ai, rumor, { stopped: load<boolean>(k('ai.stopped'), false) });
+      // Already sent from another of my devices (its copy came first): it does not wait here.
+      const sent = r.holds.find((h) => h.id === r.id && messagesRef.current.some((m) => m.from === me && m.peer === h.to && m.text === h.text && m.at === h.askAt));
+      if (sent) return;
       if (r.holds !== aiHoldsRef.current) putHolds(r.holds);
       if (r.id && r.result) tellHold(ai.pubkey, r.id, r.result);
       return;

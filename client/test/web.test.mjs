@@ -5155,6 +5155,40 @@ async function main() {
       await a.context.close();
     });
 
+    /** Another device of a's, linked from the devices page. Waits until the AI is marked as mine there. */
+    const linkDevice = async (a, ai) => {
+      await a.page.goto(ORIGIN + '/settings/devices');
+      await a.page.getByText('ほかの端末でも使う').click();
+      await waitText(a.page, 'まで有効です');
+      const moveLink = (await text(a.page)).match(/http:\/\/localhost:\d+\/link#k=[A-Za-z0-9_-]+/)?.[0];
+      const a2 = await newUser(browser, { prf: false });
+      await a2.page.goto(moveLink);
+      await button(a2.page, 'この端末で使う').click();
+      await button(a2.page, 'パスキーを使わずに始める').click();
+      await waitOpen(a2.page);
+      await a2.page.waitForFunction((h) => JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').some((c) => c.pubkey === h && c.mine), ai.hex, { timeout: 15000 });
+      return a2;
+    };
+    await test('友だちAI: a waiting reply sent on one of my devices leaves the other; the friend gets one', async () => {
+      const a = await person(browser, 'あおい');
+      const b = await person(browser, 'テストB');
+      await befriend(b, a);
+      await befriend(a, b);
+      const ai = await fakeAi(a);
+      const a2 = await linkDevice(a, ai);
+      await a.page.goto(ORIGIN + '/');
+      await a2.page.goto(ORIGIN + '/');
+      await ai.ask(25071, { id: 'ab'.repeat(16), to: b.hex, toName: 'テストB', text: '伺いは一通だけ', reason: 'CHECK' });
+      await a.page.getByTestId('ai-hold').waitFor({ timeout: 15000 });
+      await a2.page.getByTestId('ai-hold').waitFor({ timeout: 15000 });
+      await button(a.page, '送る').click();
+      await b.page.goto(`${ORIGIN}/chat/${a.hex}`);
+      await waitText(b.page, '伺いは一通だけ');
+      await a2.page.getByTestId('ai-hold').waitFor({ state: 'detached', timeout: 10000 }).catch(() => {});
+      assert((await a2.page.getByTestId('ai-hold').count()) === 0, 'the waiting reply stayed on the other device: 送る there would send it again');
+      for (const u of [a, a2, b]) await u.context.close();
+    });
+
     await test('Limits on sending without asking: over the limit the message waits for 送る; the list marks what an AI sent', async () => {
       const a = await person(browser, 'あおい');
       const b = await person(browser, 'テストB');
