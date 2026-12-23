@@ -79,7 +79,15 @@ test('a rumor id must be the hash of its content', () => {
 test('a pairing code in a scanned picture does not switch on "my AI"', () => {
   const src = readFileSync(new URL('../src/app/add.tsx', import.meta.url), 'utf8');
   assert.equal(/setAsMine\(\s*!!/.test(src), false);
-  assert.equal(/setAsMine\(\s*true/.test(src), false);
+  // One `true` is allowed: the desktop app, for the link it opened itself. It asks the shell for
+  // the code and compares it with the one in the link that was opened, never with a scanned or
+  // pasted one (`invite` changes with those; `opened` does not).
+  const desktop = /const code = pairCodeOf\(opened\);\s*if \(Platform\.OS !== 'web' \|\| !own \|\| !code\) return;[\s\S]{0,300}?mine === code && setAsMine\(true\)[\s\S]{0,200}?\}, \[opened\]\);/;
+  assert.match(src, desktop);
+  assert.equal(src.match(/setAsMine\(\s*true/g).length, 1);
+  // Scanning or pasting switches it off.
+  assert.match(src, /function applyScannedQr[\s\S]{0,600}?setAsMine\(false\);/);
+  assert.match(src, /function changeInvite\(text: string\) \{\s*setInvite\(text\);\s*setAsMine\(false\);/);
   assert.match(src, /\[asMine, setAsMine\] = useState\(false\)/);
 });
 
