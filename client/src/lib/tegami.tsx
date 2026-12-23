@@ -91,8 +91,8 @@ import { createDeviceVault, deviceVaultAvailable, openDeviceVault, type DeviceVa
 import { setCrashReports } from './crash';
 import { MAX_FILE_BYTES, deleteStampFile, encryptAndUpload, fileFromRumor, fileTags, forgetFile, isKeptStamp, isStampRumor, keepSent, keptFile, openFile, sealLegacyFiles, shrinkAvatar, shrinkImage, shrinkStamp, uploadStamp, validFileName, validFileRef, type FileRef } from './files';
 import { backoff, loadOutbox, publishOne, saveOutbox, type Outgoing } from './outbox';
-import { k, keyFor, load, remove, save, storageAccount } from './storage';
-import { openAtRest } from './at-rest';
+import { isScopeClosed, keyFor, load, openScope, save as saveDeviceWide, watchKeySlot, type Scope } from './storage';
+import { flushAtRest, openAtRest } from './at-rest';
 import { replaceAiPermissions, useAiPermissions } from './ai-permissions';
 import { adoptChatDefaults, chatDefaultsDone, freezeBeforeAccountChange, migrateChatDefaults } from './ai-chat-defaults';
 import { chatReadTable, onChatReadChanged, replaceChatReadTable } from './ai-optout';
@@ -700,7 +700,37 @@ export function inviteFromQr(text: string): string | null {
   return parsePubkey(trimmed) ? trimmed : null;
 }
 
+/** The kept files (lib/files.ts) for one account: after a switch they read nothing and keep nothing. */
+function filesOf(scope: Scope) {
+  return {
+    openFile: async (id: string, f: FileRef) => {
+      scope.check();
+      const blob = await openFile(id, f);
+      scope.check();
+      return blob;
+    },
+    keptFile: async (id: string) => {
+      if (!scope.alive()) return undefined;
+      const blob = await keptFile(id);
+      return scope.alive() ? blob : undefined;
+    },
+    keepSent: async (id: string, bytes: Uint8Array<ArrayBuffer>, type: string) => {
+      if (scope.alive()) await keepSent(id, bytes, type);
+    },
+    forgetFile: async (id: string) => {
+      if (scope.alive()) await forgetFile(id);
+    },
+  };
+}
+
 export function TegamiProvider({ children }: { children: React.ReactNode }) {
+  // The account this provider was made for (lib/storage.ts, openScope). Work that waits (a passkey, the
+  // network) can come back after a switch: everything stored from here goes through this scope, so nothing
+  // lands in another account. k, save, remove and the kept files below are this account's, not the open one's.
+  const [scope] = useState(openScope);
+  const { k, save, remove } = scope;
+  const [{ openFile, keptFile, keepSent, forgetFile }] = useState(() => filesOf(scope));
+  const [keySlot] = useState(() => watchKeySlot(scope));
   const [secret, setSecret] = useState<Uint8Array | null>(null);
   const [vault, setVault] = useState<Vault | null>(null);
   const vaultRef = useRef<Vault | null>(null);
@@ -766,7 +796,10 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   // that sets the secret key calls it first, and sets the secret key only after it finishes, so
   // nothing can be saved from a screen that has not loaded yet.
   const loadPrivate = useCallback(async (sk: Uint8Array) => {
-    await openAtRest(storageAccount(), sk);
+    // Not after a switch: opening this account again would close the one now on the screen.
+    scope.check();
+    await openAtRest(scope.id, sk);
+    scope.check();
     const loadedContacts = load<Contact[]>(k('contacts'), []);
     contactsRef.current = loadedContacts;
     setContacts(loadedContacts);
@@ -845,6 +878,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
           try {
             save(k('device'), await createDeviceVault(sk as Uint8Array<ArrayBuffer>));
             remove(k('account'));
+            keySlot.refresh();
           } catch {
             // Keep the legacy record; try again next time.
           }
@@ -853,8 +887,15 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       if (!alive) return;
       // The secret key is here (no passkey, or the device key): load what it protects first.
       // With a passkey it is not here yet, and unlock() does this once the passkey is used.
-      if (sk) await loadPrivate(sk);
-      if (!alive) return;
+      if (sk) {
+        try {
+          await loadPrivate(sk);
+        } catch (e) {
+          if (isScopeClosed(e)) return;
+          throw e;
+        }
+      }
+      if (!alive || !scope.alive()) return;
       setVault(v);
       if (sk) setSecret(sk);
       myNoAiRef.current = myNoAi();
@@ -872,7 +913,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       const crash = load<boolean>('tegami.crashReports', false);
       setCrashReportsState(crash);
       setCrashReports(crash);
-      setRecoveryOn(recoveryOnHere());
+      setRecoveryOn(recoveryOnHere(scope));
       setLoaded(true);
     })();
     return () => {
@@ -884,7 +925,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const me = useMemo(() => (secret ? getPublicKey(secret) : null), [secret]);
   // The account list (lib/accounts.ts) shows each account's name without opening it.
   useEffect(() => {
-    if (me) describeAccount(me, myName);
+    // describeAccount writes on the open account's entry.
+    if (me && scope.alive()) describeAccount(me, myName);
   }, [me, myName]);
   // The open account has nothing new waiting in the account list: its chats are on screen.
   useEffect(() => {
@@ -1107,6 +1149,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     /** Opens an envelope in its turn, unless its message is already here. */
     const take = (wrap: NostrEvent) =>
       inbox.add(() => {
+        if (!scope.alive()) return;
         if (here?.of !== messagesRef.current) here = { of: messagesRef.current, ids: shortIds(messagesRef.current) };
         if (!alreadyOpened(opened, wrap.id, here.ids) && verifyEvent(wrap)) onevent(wrap);
       });
@@ -1524,7 +1567,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   // An account moved from another device brings its name, contacts and groups.
   // A new account: nothing from an earlier account on this browser applies.
   const forgetRecovery = useCallback(() => {
-    clearLocal();
+    clearLocal(scope);
     setRecoveryOn(false);
     // Nothing of an earlier account on this browser is synced either.
     ledgerRef.current = null;
@@ -1581,15 +1624,15 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     const movedCode = ledgerRef.current?.['r:code']?.v;
     if (restored) {
       // With a new passkey's wrapped code to put on the relay, the upload is done again (the create path).
-      await saveLocal(sk, { keys: restored, stale: [], ...(wrap ? { pending: true, wrap } : {}) });
+      await saveLocal(sk, { keys: restored, stale: [], ...(wrap ? { pending: true, wrap } : {}) }, scope);
       setRecoveryOn(true);
     } else if (typeof movedCode === 'string') {
       // The link brought my current recovery code (the ledger's r:code): this device keeps the backup up to date too.
-      await saveLocal(sk, { keys: await deriveKeys(movedCode), stale: [], pending: true, ...(wrap ? { wrap } : {}) });
+      await saveLocal(sk, { keys: await deriveKeys(movedCode), stale: [], pending: true, ...(wrap ? { wrap } : {}) }, scope);
       setRecoveryOn(true);
     } else {
       // An account moved by link without a code starts without recovery on this device.
-      clearLocal();
+      clearLocal(scope);
       setRecoveryOn(false);
     }
   }, []);
@@ -1611,8 +1654,10 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       // Logging in with an existing passkey seals the key with that passkey; otherwise a new passkey is made
       // (named after the account when it is known).
       const c = login ?? (await createPasskey(moved?.myName));
+      scope.check();
       const v = await seal(sk as Uint8Array<ArrayBuffer>, c.prf1, c.credentialId, c.userId, c.aaguid);
-      const restored = takeRestoredKeys();
+      scope.check();
+      const restored = takeRestoredKeys(scope.id);
       // A new passkey's wrapped copy of the current recovery code, so this passkey can log in later.
       let wrap: { id: string; body: string } | undefined;
       const known = restored?.code ?? ((moved?.sync?.['r:code'] as [number, unknown] | undefined)?.[1] as string | undefined);
@@ -1625,7 +1670,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         }
       }
       // Open the encrypted records first: adopt() and the code after it save into them.
-      await openAtRest(storageAccount(), sk);
+      keySlot.check();
+      await openAtRest(scope.id, sk);
+      scope.check();
       if (moved) await adopt(moved, sk, restored, wrap);
       else {
         forgetRecovery();
@@ -1638,12 +1685,14 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
           const slot = await slotFor(c.prf2);
           first = { id: slot.slotId, body: await wrapCode(code, slot) };
         }
-        await saveLocal(sk, { keys, stale: [], pending: true, ...(first ? { wrap: first } : {}) });
+        await saveLocal(sk, { keys, stale: [], pending: true, ...(first ? { wrap: first } : {}) }, scope);
         setRecoveryOn(true);
         save(k('codeUnsaved'), true);
         setNewCode(formatCode(keys.code ?? code));
       }
+      scope.check();
       beginAccount();
+      keySlot.check();
       save(k('vault'), v);
       setVault(v);
       setSecret(sk);
@@ -1657,12 +1706,19 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const startWithoutPasskey = useCallback(
     async (moved?: Bundle) => {
       const sk = moved ? bundleSecret(moved) : generateSecretKey();
-      if (deviceVaultAvailable()) save(k('device'), await createDeviceVault(sk as Uint8Array<ArrayBuffer>));
-      else save(k('account'), { secretHex: bytesToHex(sk) });
-      await openAtRest(storageAccount(), sk);
-      if (moved) await adopt(moved, sk, takeRestoredKeys());
+      // The data first, the key last: a switch in between leaves no account that opens empty.
+      keySlot.check();
+      await openAtRest(scope.id, sk);
+      scope.check();
+      if (moved) await adopt(moved, sk, takeRestoredKeys(scope.id));
       else forgetRecovery();
+      scope.check();
       beginAccount();
+      await flushAtRest();
+      const device = deviceVaultAvailable() ? await createDeviceVault(sk as Uint8Array<ArrayBuffer>) : null;
+      keySlot.check();
+      if (device) save(k('device'), device);
+      else save(k('account'), { secretHex: bytesToHex(sk) });
       setSecret(sk);
     },
     [adopt, forgetRecovery, beginAccount],
@@ -1696,12 +1752,14 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const unlock = useCallback(async () => {
     if (!vault) return;
     const { secret: sk, userId, attachment } = await unlockVaultWithHandle(vault);
+    scope.check();
     // A vault from before user handles were kept learns its passkey's handle here, and where the passkey sits (an assertion
     // carries no AAGUID, so this is all an older vault can learn). The encrypted parts stay as they are.
     const current = { ...vault, ...(userId && !vault.userId ? { userId } : {}), ...(attachment && vault.attachment !== attachment ? { attachment } : {}) };
     const changed = current.userId !== vault.userId || current.attachment !== vault.attachment;
     if (changed) {
       save(k('vault'), current);
+      keySlot.refresh();
       setVault(current);
     }
     // What the passkey protects is read now, before anything can save (see loadPrivate).
@@ -1715,11 +1773,13 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       const cur = vaultRef.current;
       if (!cur) throw new Error('not locked');
       const sk = bundleSecret(restored);
-      const mine = accounts().list.find((a) => a.id === accounts().current)?.pubkey;
+      const mine = accounts().list.find((a) => a.id === scope.id)?.pubkey;
       if (!mine || getPublicKey(sk) !== mine) throw new Error('other-account');
       // A new passkey for this account (the old one stays where it is; the vault now points at the new one).
       const c = await createPasskey(restored.myName || myNameRef.current);
+      scope.check();
       const v = await seal(sk as Uint8Array<ArrayBuffer>, c.prf1, c.credentialId, c.userId, c.aaguid);
+      keySlot.check();
       // What was kept on this device stays: it is read as an unlock reads it, and the backup is not adopted over it.
       await loadPrivate(sk);
       let wrap: { id: string; body: string } | undefined;
@@ -1731,8 +1791,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
           // Not a code: no wrapped copy.
         }
       }
-      await saveLocal(sk, { keys, stale: [], pending: true, ...(wrap ? { wrap } : {}) });
+      await saveLocal(sk, { keys, stale: [], pending: true, ...(wrap ? { wrap } : {}) }, scope);
       setRecoveryOn(true);
+      keySlot.check();
       save(k('vault'), v);
       setVault(v);
       setSecret(sk);
@@ -1747,11 +1808,12 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     if (!c.userId || !cur || cur.userId || cur.credentialId !== c.credentialId) return;
     const v = { ...cur, userId: c.userId };
     save(k('vault'), v);
+    keySlot.refresh();
     setVault(v);
   }, []);
 
   const setCrashReportsOn = useCallback((on: boolean) => {
-    save('tegami.crashReports', on);
+    saveDeviceWide('tegami.crashReports', on);
     setCrashReportsState(on);
     setCrashReports(on);
   }, []);
@@ -1819,6 +1881,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       const dim = `${small.width}x${small.height}`;
       const ref = await encryptAndUpload(small.bytes, small.type, secret, dim);
       await keepSent(`avatar:${ref.sha256}`, small.bytes, small.type);
+      if (!scope.alive()) return;
       save(k('avatar'), ref);
       save(k('avatarAt'), Math.floor(Date.now() / 1000));
       myAvatarRef.current = ref;
@@ -2113,6 +2176,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
 
   // ---------- outbox ----------
   const saveBox = useCallback((list: Outgoing[]) => {
+    if (!scope.alive()) return; // saveOutbox writes into the open account
     outbox.current = list;
     saveOutbox(list);
   }, []);
@@ -2124,7 +2188,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   /** One try at one waiting message. True when everything in it was accepted. */
   const attempt = useCallback(
     async (item: Outgoing): Promise<boolean> => {
-      if (!secret || !pool.current) return false;
+      if (!secret || !pool.current || !scope.alive()) return false;
       let cur = item;
       if (cur.photo && !cur.wraps.length) {
         // The upload failed earlier: upload again, then build the message once.
@@ -2149,6 +2213,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
           cur.at,
         );
         await keepSent(rumor.id, bytes, cur.photo.type);
+        if (!scope.alive()) return false;
         const localId = cur.id;
         cur = { id: rumor.id, peer: cur.peer, at: cur.at, wraps, done: [] };
         const next = cur;
@@ -2159,6 +2224,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       for (const wrap of cur.wraps) {
         if (cur.done.includes(wrap.id)) continue;
         if (!(await publishOne(pool.current, RELAYS, wrap, authRef.current ?? undefined))) return false;
+        if (!scope.alive()) return false;
         cur = { ...cur, done: [...cur.done, wrap.id] };
         const next = cur;
         // Given up while sending: the rest stays unsent.
@@ -2179,7 +2245,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       flushAgain.current = true;
       return;
     }
-    if (!pool.current || !outbox.current.length) return;
+    if (!pool.current || !outbox.current.length || !scope.alive()) return;
     flushing.current = true;
     clearTimeout(outboxTimer.current);
     let ok = true;
@@ -2196,6 +2262,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     } finally {
       flushing.current = false;
     }
+    if (!scope.alive()) return;
     if (!outbox.current.length) {
       failures.current = 0;
       return;
@@ -2374,6 +2441,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         ref = await encryptAndUpload(small.bytes, small.type, secret, `${small.width}x${small.height}`);
         await keepSent(`avatar:${ref.sha256}`, small.bytes, small.type);
       }
+      if (!scope.alive()) return;
       sendGroupChange(room, 'icon', (g) => {
         const { avatar: _, ...rest } = g;
         return ref ? { ...rest, avatar: ref } : rest;
@@ -2403,16 +2471,21 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       } catch {
         // Offline or the file server refused: keep the file here and upload it later.
       }
+      if (!scope.alive()) return; // switched while uploading: build() and saveBox() below belong to this account
       if (file) {
         const { rumor, wraps } = build(peer, 15, file.url, [...fileTags(file), ...reply, ...(noaiNow ? [['noai']] : allowNow ? [['readok']] : [])], at);
         await keepSent(rumor.id, bytes, type);
+        if (!scope.alive()) return;
         saveBox([...outbox.current, { id: rumor.id, peer, at, wraps, done: [] }]);
         addMessage({ id: rumor.id, from: me, peer, text: '', at, file, pending: 'sending', ...(replyTo ? { replyTo } : {}) });
       } else {
         const id = `local:${bytesToHex(crypto.getRandomValues(new Uint8Array(16)))}`;
         await keepSent(id, bytes, type);
+        if (!scope.alive()) return;
         // Without a place to keep it (no IndexedDB), the file cannot wait: say it was not sent.
-        if (!(await keptFile(id))) throw new Error('could not keep the file');
+        const stored = await keptFile(id);
+        if (!scope.alive()) return;
+        if (!stored) throw new Error('could not keep the file');
         const info = {
           type,
           size: bytes.byteLength,
@@ -2640,6 +2713,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       if (!isGroup(peer) && blockedRef.current.includes(peer)) return;
       const now = Math.floor(Date.now() / 1000);
       const { uploadedAt: _, ...file }: Stamp = await keepStamp(stamp);
+      if (!scope.alive()) return;
       setStampsUsed((prev) => {
         const next = { ...prev, [file.sha256]: Date.now() };
         save(k('stampsUsed'), next);
@@ -2649,6 +2723,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       const { rumor, wraps } = build(peer, 15, file.url, [...fileTags(file, true), ...reply], now);
       const kept = await keptFile(`stamp:${file.sha256}`);
       if (kept) await keepSent(rumor.id, new Uint8Array(await kept.arrayBuffer()), file.type);
+      if (!scope.alive()) return;
       saveBox([...outbox.current, { id: rumor.id, peer, at: now, wraps, done: [] }]);
       addMessage({
         id: rumor.id,
@@ -2860,6 +2935,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   );
 
   const putProposals = useCallback((next: AiProposal[]) => {
+    if (!scope.alive()) return; // saveProposals writes into the open account
     aiProposalsRef.current = next;
     saveProposals(next);
     setAiProposals(next);
@@ -2893,6 +2969,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   );
 
   const putHolds = useCallback((next: AiHold[]) => {
+    if (!scope.alive()) return; // saveHolds writes into the open account
     aiHoldsRef.current = next;
     saveHolds(next);
     setAiHolds(next);
@@ -2968,7 +3045,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         auto = { verdict: 'deny', by: 'limit' };
       }
       if (auto.verdict !== 'deny') {
-        if (await askAi({ ...r, action: 'autosend' }, isPersonFriend)) {
+        const yes = await askAi({ ...r, action: 'autosend' }, isPersonFriend);
+        if (!scope.alive()) return; // the answer and the log below belong to this account
+        if (yes) {
           sendFromAi(ask.to, ask.text, ai, rumor.created_at);
           return void tellAi(ai.pubkey, AI_SEND_RESULT_KIND, { re: rumor.id, status: 'sent' });
         }
@@ -2993,6 +3072,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const handleContactsAsk = useCallback(
     async (rumor: ReturnType<typeof nip59.createRumor>, ai: Contact) => {
       const ok = await askAi({ ai: ai.pubkey, model: ai.model, action: 'contacts' }, isPersonFriend);
+      if (!scope.alive()) return;
       const friends = ok
         ? contactsRef.current.filter((c) => isPerson(c) && !blockedRef.current.includes(c.pubkey)).map((c) => ({ pubkey: c.pubkey, name: displayName(c) }))
         : undefined;
@@ -3008,6 +3088,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       if (!peer) return;
       rememberPeerAi(peer.pubkey, { name: peer.name, model: peer.model });
       const ok = await askAi({ ai: ai.pubkey, model: ai.model, action: 'otherAi', peer }, isPersonFriend);
+      if (!scope.alive()) return;
       // 今回だけ keeps nothing: the AI may talk for the next 10 minutes only.
       const until = ok ? (getAiPermissions().peerAis[`${ai.pubkey}>${peer.pubkey}`]?.until ?? Math.floor(Date.now() / 1000) + 600) : 0;
       void tellAi(ai.pubkey, AI_PEER_RESULT_KIND, { re: rumor.id, peer: peer.pubkey, until, limit: PEER_AI_DAILY_LIMIT });
@@ -3477,7 +3558,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       if (rec.wrap) await putWrap(rec.keys, rec.wrap.id, rec.wrap.body);
       const left: BackupRef[] = [];
       for (const ref of rec.stale) await deleteBackup(ref).catch(() => left.push(ref));
-      await saveLocal(sk, { keys: rec.keys, stale: left });
+      await saveLocal(sk, { keys: rec.keys, stale: left }, scope);
       lastUploaded.current = JSON.stringify(bundle);
       refreshed(true);
       // Changes made while it was pending go up with the next refresh.
@@ -3495,7 +3576,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     const run = () => {
       clearTimeout(pendingTimer.current);
       void enqueue(async () => {
-        const rec = await loadLocal(secret);
+        const rec = await loadLocal(secret, scope);
         if (rec?.pending) await finishPending(secret, rec);
       }).catch(() => {
         if (alive) pendingTimer.current = setTimeout(run, 60_000);
@@ -3518,10 +3599,10 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     async (code: string | undefined) => {
       if (!secret) return;
       await enqueue(async () => {
-        const rec = await loadLocal(secret);
+        const rec = await loadLocal(secret, scope);
         if (!code) {
           if (rec) {
-            clearLocal();
+            clearLocal(scope);
             lastUploaded.current = '';
             setRecoveryOn(false);
           }
@@ -3530,7 +3611,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         if (rec?.keys.code === code) return;
         const keys = await deriveKeys(code);
         const stale = [...(rec?.stale ?? []), ...(rec ? [{ id: rec.keys.id, signer: rec.keys.signer }] : [])];
-        await saveLocal(secret, { keys, stale, pending: true });
+        await saveLocal(secret, { keys, stale, pending: true }, scope);
         lastUploaded.current = '';
         setRecoveryOn(true);
         setRecoveryRetry((n) => n + 1);
@@ -3543,18 +3624,22 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   // This device's code is in the ledger (a code made before the ledger carried it, or restored from a backup).
   useEffect(() => {
     if (!secret || !loaded || !recoveryOn) return;
-    void loadLocal(secret).then((rec) => {
-      if (rec?.keys.code) stampCodeRef.current(rec.keys.code, true);
-    });
+    void loadLocal(secret, scope)
+      .then((rec) => {
+        if (rec?.keys.code) stampCodeRef.current(rec.keys.code, true);
+      })
+      .catch(() => {});
   }, [secret, loaded, recoveryOn]);
 
   // The code screen of a new account stays until the person says it is kept, also across a reload.
   useEffect(() => {
     if (!secret || !loaded || !load<boolean>(k('codeUnsaved'), false)) return;
-    void loadLocal(secret).then((rec) => {
-      if (rec?.keys.code) setNewCode(formatCode(rec.keys.code));
-      else remove(k('codeUnsaved'));
-    });
+    void loadLocal(secret, scope)
+      .then((rec) => {
+        if (rec?.keys.code) setNewCode(formatCode(rec.keys.code));
+        else remove(k('codeUnsaved'));
+      })
+      .catch(() => {});
   }, [secret, loaded]);
   const dismissNewCode = useCallback(() => {
     remove(k('codeUnsaved'));
@@ -3582,23 +3667,24 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     const keys = await deriveKeys(code);
     const slot = await passkeyWrapSlot();
     const wrapBody = slot ? await wrapCode(code, slot) : null;
+    scope.check();
     const bundle = currentBundle(secret);
     await enqueue(async () => {
-      const old = await loadLocal(secret);
+      const old = await loadLocal(secret, scope);
       await putBackup(keys, bundle, false, secret);
       lastUploaded.current = JSON.stringify(bundle);
       const stale = [...(old?.stale ?? []), ...(old ? [old.keys] : [])].map(({ id, signer }) => ({ id, signer }));
       // The wrapped code of this passkey. When it cannot be put, the code still works typed in.
       let wrapDone = true;
       if (slot && wrapBody) await putWrap(keys, slot.slotId, wrapBody).catch(() => (wrapDone = false));
-      await saveLocal(secret, { keys, stale, ...(slot && wrapBody && !wrapDone ? { pending: true, wrap: { id: slot.slotId, body: wrapBody } } : {}) });
+      await saveLocal(secret, { keys, stale, ...(slot && wrapBody && !wrapDone ? { pending: true, wrap: { id: slot.slotId, body: wrapBody } } : {}) }, scope);
       setRecoveryOn(true);
       refreshed(true);
       stampCodeRef.current(keys.code ?? code, false);
       // The old code stops working. If the relay cannot be reached now, the next refresh tries again.
       const left: BackupRef[] = [];
       for (const ref of stale) await deleteBackup(ref).catch(() => left.push(ref));
-      if (left.length !== stale.length && !(slot && wrapBody && !wrapDone)) await saveLocal(secret, { keys, stale: left });
+      if (left.length !== stale.length && !(slot && wrapBody && !wrapDone)) await saveLocal(secret, { keys, stale: left }, scope);
     });
     return formatCode(keys.code ?? code);
   }, [secret, currentBundle, enqueue, refreshed, passkeyWrapSlot]);
@@ -3614,9 +3700,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const turnOffRecovery = useCallback(async () => {
     if (!secret) throw new Error('not open');
     await enqueue(async () => {
-      const rec = await loadLocal(secret);
+      const rec = await loadLocal(secret, scope);
       if (rec) for (const ref of [rec.keys, ...rec.stale]) await deleteBackup(ref);
-      clearLocal();
+      clearLocal(scope);
       remove(k('codeUnsaved'));
       setNewCode(null);
       refreshed(true);
@@ -3636,7 +3722,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     if (json === lastUploaded.current) return refreshed(true);
     const t = setTimeout(() => {
       void enqueue(async () => {
-        const rec = await loadLocal(secret);
+        const rec = await loadLocal(secret, scope);
         if (!rec) return; // turned off meanwhile
         // Not uploaded yet: the pending upload above does it (a refresh would meet a backup that is not there and 412).
         if (rec.pending) return;
@@ -3645,7 +3731,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         } catch (e) {
           if (!(e instanceof BackupGoneError)) throw e;
           // Turned off, or a new code was made, on another device.
-          clearLocal();
+          clearLocal(scope);
           setRecoveryOn(false);
           refreshed(true);
           return;
@@ -3655,7 +3741,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         if (rec.stale.length) {
           const left: BackupRef[] = [];
           for (const ref of rec.stale) await deleteBackup(ref).catch(() => left.push(ref));
-          await saveLocal(secret, { keys: rec.keys, stale: left });
+          await saveLocal(secret, { keys: rec.keys, stale: left }, scope);
         }
       }).catch((e) => {
         // Offline or the relay refused (503 "not now", 507): try again in a minute, or when the relay said (Retry-After), and at the next change or start.
@@ -3673,7 +3759,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   // Only the safety that keeps data from being lost: a backup that never went up cannot bring anyone back.
   const prepareLogout = useCallback(async (): Promise<'ok' | 'pending'> => {
     if (!secret || !me) return 'ok';
-    const rec = await loadLocal(secret);
+    const rec = await loadLocal(secret, scope);
     if (rec?.pending) {
       const done = await enqueue(() => finishPending(secret, rec)).then(
         () => true,
@@ -3686,7 +3772,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
 
   const codeForLogout = useCallback(async () => {
     if (!secret) throw new Error('not open');
-    const rec = await loadLocal(secret);
+    const rec = await loadLocal(secret, scope);
     const code = rec?.keys.code;
     if (!rec || !code || rec.pending) return makeRecoveryCode();
     // This device's code: it must still open a backup, or the code on paper would be dead.
@@ -3704,8 +3790,13 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   // ---------- removing and deleting the account ----------
   const removeFromDevice = useCallback(
     async (id?: string) => {
-      const target = id ?? accounts().current;
-      if (target === accounts().current) {
+      const target = id ?? scope.id;
+      // After a switch the push address is left alone: the calls below work on the open account.
+      if (!scope.alive()) {
+        await removeAccountHere(target);
+        return;
+      }
+      if (target === scope.id) {
         // Tell the relay to stop notifying this device for this account (best effort: the
         // relay also forgets addresses the push service reports as gone).
         if (secret && load<string | null>(k('push'), null)) await disablePush(secret).catch(() => undefined);
@@ -3722,13 +3813,14 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const deleteAccount = useCallback(async () => {
     if (!secret) throw new Error('not open');
     // The backup is signed with a key from the recovery code, not the account's: delete it first.
-    if (recoveryOnHere()) await turnOffRecovery();
+    if (recoveryOnHere(scope)) await turnOffRecovery();
+    // The passkey that opens this account (none when a device key guards it): read before anything waits, and
+    // before the device forgets the vault.
+    const passkey = load<Vault | null>(k('vault'), null)?.credentialId;
     const res = await signedFetch('DELETE', '/account', JSON.stringify({ delete: 'account' }), secret);
     const out = res.ok ? ((await res.json().catch(() => ({}))) as { deleted?: boolean }) : {};
     if (!out.deleted) throw new Error(`relay said ${res.status}`);
-    // The passkey that opens this account (none when a device key guards it): read before the device forgets the vault.
-    const passkey = load<Vault | null>(k('vault'), null)?.credentialId;
-    await removeFromDevice();
+    await removeFromDevice(scope.id);
     // Only here, not in "remove from this device": that passkey may still open the same account on another device.
     await forgetPasskey(passkey);
   }, [secret, turnOffRecovery, removeFromDevice]);
@@ -3739,6 +3831,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     if (!secret || !me) throw new Error('not open');
     // The recovery backup is tied to the old key: it goes now, and the new account starts without a code.
     if (recoveryOn) await turnOffRecovery();
+    scope.check();
     const sk = generateSecretKey();
     const newPub = getPublicKey(sk);
     const fresh = await keepStampsRef.current();
@@ -3747,6 +3840,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       { messages: messagesRef.current.map((m) => (m.from === me ? { ...m, from: newPub } : m)), cleared: clearedRef.current, deleted: [...deletedRef.current] },
       secret,
     ).catch(() => []);
+    scope.check(); // setPendingMove and addAccount below act on the account that is open now
     const { 'r:code': _code, ...sync } = ledgerForBundle(ledgerRef.current) ?? {};
     const bundle: Bundle = {
       v: 1,
@@ -3763,7 +3857,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     };
     setPendingMove({
       oldSecret: secret,
-      oldId: storageAccount(),
+      oldId: scope.id,
       bundle,
       newPub,
       friends: contacts.filter((c) => isPerson(c)).map((c) => c.pubkey),

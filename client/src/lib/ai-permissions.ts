@@ -29,7 +29,7 @@ import { useSyncExternalStore } from 'react';
 
 import { findContact, findMoney, findSecret } from './ai-screen';
 import { onSealedChange } from './at-rest';
-import { k, load, rawOf, save } from './storage';
+import { k, load, openScope, rawOf, save } from './storage';
 
 /** Actions, from the least to the most power. */
 export const AI_ACTIONS = ['contacts', 'read', 'draft', 'send', 'autosend', 'otherAi'] as const;
@@ -616,15 +616,19 @@ export function askAi(r: AiRequest, isFriend: (pubkey: string) => boolean): Prom
     return Promise.resolve(d.verdict === 'allow');
   }
   // One window at a time: the next request waits for the answer to this one.
+  // The answer can come after a switch of account: then it counts as no and nothing is written.
+  const here = openScope();
   const next = queue.then(
     () =>
       new Promise<boolean>((done) => {
+        if (!here.alive()) return done(false);
         asking = {
           request: r,
           why: d.by ?? 'ask',
           answer: (a) => {
             asking = null;
             for (const l of askListeners) l();
+            if (!here.alive()) return done(false);
             const yes = a !== 'no';
             if (yes && r.action === 'otherAi' && r.peer && a !== 'once') {
               const p = getAiPermissions();

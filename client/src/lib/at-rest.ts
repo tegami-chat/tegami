@@ -26,7 +26,7 @@
 // a person): the vault, the device vault, the account's name for the list, switches and
 // stamps of time, the notification registration, and the service worker's store (sw-store.ts).
 
-import { keyFor } from './store-names';
+import { keyFor, ScopeClosed } from './store-names';
 import { fromB64u, toB64u } from './vault';
 
 /** The names (without the account prefix) that are kept encrypted. */
@@ -336,6 +336,8 @@ export function closeAtRest(discard = false) {
   const s = cur;
   cur = null;
   opening = null;
+  // An opening still under way belongs to what is being closed: it must not come in later.
+  latest++;
   if (!s) return;
   if (discard) {
     if (s.timer !== undefined) clearTimeout(s.timer);
@@ -343,8 +345,17 @@ export function closeAtRest(discard = false) {
     s.dirty.clear();
     return;
   }
-  void flush(s);
+  const writes = flush(s);
+  closing.set(s.account, writes);
+  void writes.then(() => {
+    if (closing.get(s.account) === writes) closing.delete(s.account);
+  });
 }
+
+// Counts the openings and closings: only the latest opening may become the open account.
+let latest = 0;
+// Writes still under way for accounts just closed: opening one again reads after them.
+const closing = new Map<string, Promise<void>>();
 
 /**
  * Opens an account: makes its key from the secret key, reads and decrypts each name into
@@ -356,14 +367,15 @@ export function openAtRest(account: string, secret: Uint8Array): Promise<void> {
   if (cur && cur.account === account && cur.fingerprint === fingerprint) return Promise.resolve();
   if (opening && opening.account === account && opening.fingerprint === fingerprint) return opening.promise;
   if (cur) closeAtRest();
-  const promise: Promise<void> = readAll(account, fingerprint, secret).finally(() => {
+  const promise: Promise<void> = readAll(account, fingerprint, secret, ++latest).finally(() => {
     if (opening?.promise === promise) opening = null;
   });
   opening = { account, fingerprint, promise };
   return promise;
 }
 
-async function readAll(account: string, fingerprint: string, secret: Uint8Array) {
+async function readAll(account: string, fingerprint: string, secret: Uint8Array, mine: number) {
+  await closing.get(account);
   const key = await deriveKey(secret);
   const cache = new Map<string, string | null>();
   const unwritten: string[] = [];
@@ -407,6 +419,7 @@ async function readAll(account: string, fingerprint: string, secret: Uint8Array)
   const s: Session = { account, fingerprint, key, cache, dirty: new Set(), timer: undefined, chain: Promise.resolve() };
   // What could not be written yet is tried again with the next write.
   for (const k of unwritten) s.dirty.add(k);
+  if (mine !== latest) throw new ScopeClosed();
   cur = s;
   if (s.dirty.size) s.timer = setTimeout(() => void flush(s), 0);
 }
@@ -452,10 +465,13 @@ export async function forgetAccountRecords(account: string) {
 
 // ---------- bytes for other stores (photos, lib/files.ts) ----------
 
-/** Encrypts bytes for another store, bound to `aad` (the place they are kept under). Null when no account is open. */
-export async function sealBytes(aad: string, data: Uint8Array<ArrayBuffer>): Promise<SealedRecord | null> {
+/**
+ * Encrypts bytes for another store, bound to `aad` (the place they are kept under). Null when no account is open,
+ * or the open one is not `account`: the bytes of one account are never sealed with another's key.
+ */
+export async function sealBytes(aad: string, data: Uint8Array<ArrayBuffer>, account?: string): Promise<SealedRecord | null> {
   const s = cur;
-  if (!s) return null;
+  if (!s || (account !== undefined && s.account !== account)) return null;
   return encryptWith(s.key, aad, data);
 }
 

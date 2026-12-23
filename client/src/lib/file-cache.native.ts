@@ -72,18 +72,17 @@ function unpack(bytes: Uint8Array): { type: string; body: Uint8Array } | null {
   return { type: new TextDecoder().decode(bytes.subarray(2, 2 + n)), body: bytes.subarray(2 + n) };
 }
 
-async function placeOf(id: string): Promise<{ dir: Directory; file: File; aad: string } | null> {
-  const account = atRestAccount();
+async function placeOf(id: string, account = atRestAccount()): Promise<{ dir: Directory; file: File; aad: string; account: string } | null> {
   if (!account) return null; // no key: nothing here can be sealed or read
   const dir = await folderOf(account);
   const name = await sha256Hex(new TextEncoder().encode(id));
-  return { dir, file: new File(dir, name), aad: `file:${account}|${id}` };
+  return { dir, file: new File(dir, name), aad: `file:${account}|${id}`, account };
 }
 
-async function keep(id: string, type: string, body: Uint8Array) {
-  const place = await placeOf(id);
+async function keep(account: string | null, id: string, type: string, body: Uint8Array) {
+  const place = await placeOf(id, account);
   if (!place) return;
-  const sealed = await sealBytes(place.aad, pack(type, body));
+  const sealed = await sealBytes(place.aad, pack(type, body), place.account);
   if (!sealed) return;
   const out = new Uint8Array(sealed.iv.length + sealed.ct.length);
   out.set(sealed.iv, 0);
@@ -126,11 +125,12 @@ function dropTemp(uri: string) {
 }
 
 async function plainOf(id: string, f?: FileRef): Promise<{ type: string; body: Uint8Array }> {
+  const account = atRestAccount(); // the download takes a while: keep it for the account that asked
   const hit = await kept(id).catch(() => undefined);
   if (hit) return hit;
   if (!f) throw new Error('not kept');
   const body = new Uint8Array(await downloadPlain(f));
-  await keep(id, f.type, body).catch(() => {});
+  await keep(account, id, f.type, body).catch(() => {});
   return { type: f.type, body };
 }
 
@@ -183,7 +183,7 @@ export async function openFile(id: string, f: FileRef): Promise<Blob> {
 
 /** Keeps a file I sent, so it shows without downloading it again. */
 export async function keepSent(id: string, bytes: Uint8Array<ArrayBuffer>, type: string) {
-  await keep(id, type, bytes).catch(() => {});
+  await keep(atRestAccount(), id, type, bytes).catch(() => {});
 }
 
 /** A file kept on this phone under this id, if any. */

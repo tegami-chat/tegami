@@ -61,7 +61,8 @@ function unpack(bytes: Uint8Array): Blob | null {
 
 async function seal(account: string, id: string, blob: Blob) {
   const place = placeOf(account, id);
-  return sealBytes(`file:${place}`, await pack(blob));
+  // The account is the one the caller began with: by now another may be open.
+  return sealBytes(`file:${place}`, await pack(blob), account);
 }
 
 async function cached(id: string): Promise<Blob | undefined> {
@@ -88,8 +89,7 @@ async function cached(id: string): Promise<Blob | undefined> {
   }
 }
 
-async function keep(id: string, blob: Blob) {
-  const account = atRestAccount();
+async function keep(account: string | null, id: string, blob: Blob) {
   if (!account) return; // no key: not kept (it is fetched again when needed)
   const sealed = await seal(account, id, blob);
   if (!sealed) return;
@@ -104,11 +104,12 @@ async function keep(id: string, blob: Blob) {
 /** Returns the decrypted file, from this device if kept, otherwise from the server. */
 // (openFile is also used for avatars, cached under avatar:<sha256>.)
 export async function openFile(id: string, f: FileRef): Promise<Blob> {
+  const account = atRestAccount(); // the download takes a while: keep it for the account that asked
   const hit = await cached(id).catch(() => undefined);
   if (hit) return hit;
   const plain = await downloadPlain(f);
   const blob = new Blob([plain], { type: f.type });
-  await keep(id, blob).catch(() => {});
+  await keep(account, id, blob).catch(() => {});
   return blob;
 }
 
@@ -123,7 +124,7 @@ export function releaseFileUri(uri: string) {
 
 /** Keeps a file I sent, so it shows without downloading it again. */
 export async function keepSent(id: string, bytes: Uint8Array<ArrayBuffer>, type: string) {
-  await keep(id, new Blob([bytes], { type })).catch(() => {});
+  await keep(atRestAccount(), id, new Blob([bytes], { type })).catch(() => {});
 }
 
 /** A file kept on this device under this id, if any. */

@@ -16,7 +16,7 @@
 import { Platform } from 'react-native';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 
-import { k, load, save } from './storage';
+import { load, openScope, type Scope } from './storage';
 import { useTegami, type Signal } from './tegami';
 import { getCallNetwork, hasTurn, ownServers } from './call-network';
 import { STUN, within } from './turn';
@@ -168,19 +168,19 @@ const OFFER_SETTLE_MS = 1200;
 const LIVE_SECONDS = 3;
 
 // Ended call ids, kept on this device for a few minutes (longer than a signal lives).
-const DONE_KEY = () => k('calls.done');
+const DONE_KEY = 'calls.done';
 const DONE_SECONDS = 5 * 60;
 type DoneRow = { id: string; at: number };
-function loadDone(): string[] {
+function loadDone(scope: Scope): string[] {
   const now = Math.floor(Date.now() / 1000);
-  return load<DoneRow[]>(DONE_KEY(), [])
+  return load<DoneRow[]>(scope.k(DONE_KEY), [])
     .filter((r) => r && now - r.at < DONE_SECONDS)
     .map((r) => r.id);
 }
-function saveDone(id: string) {
+function saveDone(scope: Scope, id: string) {
   const now = Math.floor(Date.now() / 1000);
-  const rows = load<DoneRow[]>(DONE_KEY(), []).filter((r) => r && now - r.at < DONE_SECONDS && r.id !== id);
-  save(DONE_KEY(), [...rows, { id, at: now }].slice(-100));
+  const rows = load<DoneRow[]>(scope.k(DONE_KEY), []).filter((r) => r && now - r.at < DONE_SECONDS && r.id !== id);
+  scope.save(scope.k(DONE_KEY), [...rows, { id, at: now }].slice(-100));
 }
 
 export function CallProvider({ children }: { children: React.ReactNode }) {
@@ -196,11 +196,13 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
 
   // Calls already over. The relay hands a minute of signals out again after a reload, so
   // without this an ended call would ring again when the app is reopened right after it.
-  const done = useRef<Set<string>>(new Set(loadDone()));
+  // A call that ends after a switch of account is not written into the new one.
+  const [scope] = useState(openScope);
+  const done = useRef<Set<string>>(new Set(loadDone(scope)));
   const markDone = useCallback((id: string) => {
     if (done.current.has(id)) return;
     done.current.add(id);
-    saveDone(id);
+    saveDone(scope, id);
   }, []);
 
   const signal = useCallback(
