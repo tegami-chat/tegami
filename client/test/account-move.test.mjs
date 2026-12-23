@@ -3,6 +3,7 @@
 // encrypted records (at-rest.ts).
 // Run:  node test/account-move.test.mjs   (Node 24 strips the TypeScript types)
 
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { register } from 'node:module';
 
@@ -175,8 +176,10 @@ test('a mailbox that keeps filling stops the move after ten rounds, and the old 
 });
 
 /** A relay with these envelopes that asks for a login and hands out `most` per request, newest first. */
-function fakeRelay(events, { most = 2, eose = true, refuse = 0, reason = 'rate-limited: slow down' } = {}) {
+function fakeRelay(events, { most = 2, eose = true, refuse = 0, reason = 'rate-limited: slow down', late = null } = {}) {
   const asked = [];
+  const subs = [];
+  const closed = new Set();
   const open = () => {
     const ws = {
       close() {},
@@ -184,9 +187,13 @@ function fakeRelay(events, { most = 2, eose = true, refuse = 0, reason = 'rate-l
         const [type, a, filter] = JSON.parse(text);
         const say = (...m) => queueMicrotask(() => ws.onmessage?.({ data: JSON.stringify(m) }));
         if (type === 'AUTH') return say('OK', a.id, true, '');
+        if (type === 'CLOSE') closed.add(a);
         if (type !== 'REQ') return;
+        subs.push(a);
         asked.push(filter);
         if (refuse && refuse--) return say('CLOSED', a, reason);
+        // One more arrives while the second page is asked for: it goes to the first subscription, if open.
+        if (late && asked.length === 2 && !closed.has(subs[0])) say('EVENT', subs[0], late);
         for (const e of events.filter((e) => e.created_at <= (filter.until ?? Infinity)).sort((x, y) => y.created_at - x.created_at).slice(0, most)) say('EVENT', a, e);
         if (eose) say('EOSE', a);
       },
@@ -223,6 +230,44 @@ test('reading the old mailbox fails when the limit of pages is reached before it
   await assert.rejects(M.readMailbox('wss://relay.test', key, { open: fakeRelay(envelopes).open, maxPages: 2 }), /not read to the end/);
   const all = await M.readMailbox('wss://relay.test', key, { open: fakeRelay(envelopes).open, maxPages: 10 });
   assert.equal(all.length, 5);
+});
+
+test('an envelope that arrives while the later pages are read is read too', async () => {
+  const relay = fakeRelay(envelopes, { late: { id: 'late', created_at: 9 } });
+  const got = await M.readMailbox('wss://relay.test', key, { open: relay.open });
+  assert.deepEqual(got.map((e) => e.id).sort(), ['e1', 'e2', 'e3', 'e4', 'e5', 'late']);
+});
+
+test('the deletion names the envelopes read, and a relay that holds others keeps the account', async () => {
+  const sent = [];
+  const answer = (status, obj) => async (body) => (sent.push(JSON.parse(body)), new Response(JSON.stringify(obj), { status }));
+  assert.equal(await M.deleteMailbox(['b', 'a', 'b'], answer(409, { error: 'new-messages' })), 'more');
+  assert.equal(await M.deleteMailbox([], answer(200, { deleted: true })), true);
+  assert.equal(await M.deleteMailbox([], answer(500, {})), false);
+  const sha = (text) => createHash('sha256').update(text).digest('hex');
+  assert.deepEqual(sent.slice(0, 2), [{ delete: 'account', seen: sha('a\nb') }, { delete: 'account', seen: sha('') }]);
+});
+
+test('when the relay holds more, the mailbox is read again before the deletion is asked again', async () => {
+  const log = [];
+  const job = newJob([]);
+  const s = steps(log);
+  let asked = 0;
+  s.deleteRelay = async () => (log.push('deleteRelay'), ++asked < 3 ? 'more' : true);
+  assert.equal(await run(job, s), 'done');
+  assert.deepEqual(log.slice(log.indexOf('collect'), log.indexOf('deleteBackups')), ['collect', 'deleteRelay', 'collect', 'deleteRelay', 'collect', 'deleteRelay']);
+  assert.equal(job.relayGone, true);
+});
+
+test('a relay that always holds more stops the move after ten rounds', async () => {
+  const log = [];
+  const job = newJob([]);
+  const s = steps(log);
+  s.deleteRelay = async () => (log.push('deleteRelay'), 'more');
+  assert.equal(await run(job, s), 'failed');
+  assert.equal(log.filter((x) => x === 'deleteRelay').length, 10);
+  assert.ok(!log.includes('removeHere'));
+  assert.equal(job.relayGone, false);
 });
 
 test('a recovery backup that cannot be deleted is tried a few times and does not hold the rest back', async () => {

@@ -14,6 +14,8 @@
 // A step that fails stops there and the old account and its recovery backup stay. A page reload in between
 // loses the job and leaves the old account as it was.
 
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import { makeAuthEvent } from 'nostr-tools/nip42';
 import { getPublicKey, finalizeEvent, verifyEvent, type NostrEvent } from 'nostr-tools/pure';
 
@@ -131,7 +133,8 @@ export type MoveSteps = {
    * many things it had not seen before (messages and group changes).
    */
   collect(): Promise<number>;
-  deleteRelay(): Promise<boolean>;
+  /** 'more': the relay holds envelopes the last `collect` had not read, and deleted nothing. */
+  deleteRelay(): Promise<boolean | 'more'>;
   deleteBackups(): Promise<void>;
   removeHere(): Promise<void>;
 };
@@ -179,12 +182,17 @@ export async function runMove(job: PendingMove, steps: MoveSteps, alive: () => b
       // is read again until it brings nothing new, and the old account goes right after that.
       for (let round = 1; ; round++) {
         if (round > COLLECT_ROUNDS) throw new Error('still arriving');
-        if (!(await run(steps.collect))) break;
-        await run(steps.copy);
-        await run(steps.files);
-        await run(steps.verify);
+        if (await run(steps.collect)) {
+          await run(steps.copy);
+          await run(steps.files);
+          await run(steps.verify);
+          continue;
+        }
+        const gone = await run(steps.deleteRelay);
+        if (gone === 'more') continue;
+        if (!gone) throw new Error('not deleted');
+        break;
       }
-      if (!(await run(steps.deleteRelay))) throw new Error('not deleted');
       job.relayGone = true;
     }
     // The old account is gone from the relay: a backup that cannot be deleted does not hold the rest back.
@@ -205,13 +213,26 @@ export async function runMove(job: PendingMove, steps: MoveSteps, alive: () => b
   }
 }
 
+/**
+ * Asks the relay to delete the old account, naming the envelopes that were read (their ids, sorted and
+ * joined by newlines, hashed). A relay that holds others answers 409 and keeps everything.
+ */
+export async function deleteMailbox(ids: Iterable<string>, send: (body: string) => Promise<Response>): Promise<boolean | 'more'> {
+  const list = [...new Set(ids)].sort().join('\n');
+  const res = await send(JSON.stringify({ delete: 'account', seen: bytesToHex(sha256(new TextEncoder().encode(list))) }));
+  if (res.status === 409) return 'more';
+  const out = res.ok ? ((await res.json().catch(() => ({}))) as { deleted?: boolean }) : {};
+  return out.deleted === true;
+}
+
 /** How long the relay may stay silent while the old mailbox is read. */
 const SILENCE_MS = 20_000;
 
 /**
  * Every envelope waiting for this key at one relay. The pool reports the end of the stored events also after
  * a time limit or a lost connection; this ends only on the relay's own EOSE and throws otherwise, because
- * what is not read here goes with the old account.
+ * what is not read here goes with the old account. The subscription of the first answer stays open while the
+ * later pages are read, so what arrives meanwhile is read too.
  */
 export async function readMailbox(url: string, secret: Uint8Array, opts: { open?: (url: string) => WebSocket; silence?: number; wait?: (ms: number) => Promise<void>; maxPages?: number } = {}): Promise<NostrEvent[]> {
   const ws = (opts.open ?? ((u: string) => new WebSocket(u)))(url);
@@ -220,6 +241,8 @@ export async function readMailbox(url: string, secret: Uint8Array, opts: { open?
   let loggedIn = false;
   let broken: Error | null = null;
   let page = { id: '', events: [] as NostrEvent[], closed: null as string | null, ended: false };
+  /** The first subscription that was answered. */
+  let live = '';
   let heard = () => {};
   const fail = (why: string) => {
     broken ??= new Error(why);
@@ -235,8 +258,12 @@ export async function readMailbox(url: string, secret: Uint8Array, opts: { open?
       } else if (type === 'OK' && a === authId) {
         if (b) loggedIn = true;
         else return fail(`login refused: ${c}`);
-      } else if (type === 'EVENT' && a === page.id) page.events.push(b);
-      else if (type === 'EOSE' && a === page.id) page.ended = true;
+      } else if (type === 'EVENT' && a === live) found.set(b.id, b);
+      else if (type === 'EVENT' && a === page.id) page.events.push(b);
+      else if (type === 'EOSE' && a === page.id) {
+        page.ended = true;
+        live ||= page.id;
+      } else if (type === 'CLOSED' && a === live) return fail(`closed: ${b}`);
       else if (type === 'CLOSED' && a === page.id) {
         page.ended = true;
         page.closed = String(b);
@@ -277,7 +304,7 @@ export async function readMailbox(url: string, secret: Uint8Array, opts: { open?
         await until(() => page.ended);
         for (const ev of page.events) found.set(ev.id, ev);
         refused = page.closed;
-        if (refused === null) ws.send(JSON.stringify(['CLOSE', page.id]));
+        if (refused === null && page.id !== live) ws.send(JSON.stringify(['CLOSE', page.id]));
         return { events: page.events, closed: page.closed };
       },
     });

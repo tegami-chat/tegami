@@ -11,7 +11,7 @@ import { AppState, Platform } from 'react-native';
 
 import { accounts, addAccount, describeAccount, newAccountId, readyAccounts, removeAccountHere } from './accounts';
 import { passkeyStoreName } from './passkey-stores';
-import { MOVE_KIND, MOVE_MAX_AGE_SECONDS, UnsentError, clearPendingMove, discardMoveFrom, getPendingMove, mergeMoved, missingMoved, movedHistory, readMailbox, readMove, runMove, setPendingMove, signMove, type MoveSteps } from './move';
+import { deleteMailbox, MOVE_KIND, MOVE_MAX_AGE_SECONDS, UnsentError, clearPendingMove, discardMoveFrom, getPendingMove, mergeMoved, missingMoved, movedHistory, readMailbox, readMove, runMove, setPendingMove, signMove, type MoveSteps } from './move';
 import { FEEDBACK_NAME, FEEDBACK_PUBKEY } from './feedback';
 import { AI_DRAFT_ASK_KIND, AI_DRAFT_KIND, draftAsk, parseDraft, wrapExpiring } from './ai-draft';
 import { pairWrap } from './ai-pair';
@@ -4127,6 +4127,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     const held = new Map<string, { rumor: Rumor; open: boolean }>();
     /** The messages the last collect brought: the only ones whose files are still to copy. */
     let brought: Message[] | null = null;
+    /** The envelopes waiting at the relay the old account is deleted from, as of the last collect. */
+    let mailbox: string[] = [];
     const steps: MoveSteps = {
       copy: async () => {
         for (const [room, at] of Object.entries(job.history.cleared)) clearedRef.current[room] = Math.max(clearedRef.current[room] ?? 0, at);
@@ -4199,7 +4201,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       },
       collect: async () => {
         const oldPub = getPublicKey(job.oldSecret);
-        const wraps = (await Promise.all(RELAYS.map((url: string) => readMailbox(url, job.oldSecret)))).flat();
+        const boxes = await Promise.all(RELAYS.map((url: string) => readMailbox(url, job.oldSecret)));
+        const wraps = boxes.flat();
+        mailbox = boxes[0].map((w: { id: string }) => w.id);
         const opened = new Map(Object.entries(job.opened ?? {}));
         const copied = shortIds(job.history.messages);
         const have = new Set(job.history.messages.map((m) => m.id));
@@ -4324,11 +4328,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       },
       // The old key stops working on the relay: whoever holds it can no longer reach it or its mailbox.
       // Asking again after it is gone answers the same way (deleted: true).
-      deleteRelay: async () => {
-        const res = await signedFetch('DELETE', '/account', JSON.stringify({ delete: 'account' }), job.oldSecret);
-        const out = res.ok ? ((await res.json().catch(() => ({}))) as { deleted?: boolean }) : {};
-        return out.deleted === true;
-      },
+      deleteRelay: () => deleteMailbox(mailbox, (body) => signedFetch('DELETE', '/account', body, job.oldSecret)),
       // The old account's recovery backup, known from its record on this device.
       deleteBackups: async () => {
         const rec = await loadLocal(job.oldSecret, old);
