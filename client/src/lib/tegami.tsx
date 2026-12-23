@@ -90,7 +90,7 @@ import { clearNewMark } from './sw-store';
 import { createDeviceVault, deviceVaultAvailable, openDeviceVault, type DeviceVault } from './device-vault';
 import { setCrashReports } from './crash';
 import { MAX_FILE_BYTES, deleteStampFile, encryptAndUpload, fileFromRumor, fileTags, forgetFile, isKeptStamp, isStampRumor, keepSent, keepSentHeld, keptFile, findKept, openFile, sealLegacyFiles, shrinkAvatar, shrinkImage, shrinkStamp, uploadStamp, validFileName, validFileRef, type FileRef, copyKept } from './files';
-import { announceOutbox, followNotice, lookBeforeSend, noticeQueue, otherTabsPossible, onOutboxChange, readCopy, type FollowNotice, type OutboxChange, announcePhoto, backoff, holdLock, leaveSend, loadOutbox, onPhotoTaken, photoLock, publishOne, readyToSend, receiveLateSends, saveOutbox, sendRound, takenPhoto, type Outgoing, type PhotoTaken, type Tried } from './outbox';
+import { announceOutbox, followNotice, lookBeforeSend, noticeQueue, otherTabsPossible, collectNotices, readCopy, type FollowNotice, type OutboxChange, announcePhoto, backoff, holdLock, leaveSend, loadOutbox, onPhotoTaken, photoLock, publishOne, readyToSend, receiveLateSends, saveOutbox, sendRound, takenPhoto, type Outgoing, type PhotoTaken, type Tried } from './outbox';
 import { isScopeClosed, keyFor, load, openScope, save as saveDeviceWide, watchKeySlot, type Scope } from './storage';
 import { DeviceKeyUnreadable } from './store-names';
 import { moveToDeviceVault, rewriteVault, saveKeyRecord } from './key-record';
@@ -806,6 +806,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const loadPrivate = useCallback(async (sk: Uint8Array) => {
     // Not after a switch: opening this account again would close the one now on the screen.
     scope.check();
+    // Before the device is read: what another tab says from here on waits for the screen.
+    heard.current?.close();
+    heard.current = collectNotices();
     await openAtRest(scope.id, sk);
     scope.check();
     const loadedContacts = load<Contact[]>(k('contacts'), []);
@@ -2241,6 +2244,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
 
   // Outbox entries seen written to this device (lib/outbox.ts, lookBeforeSend).
   const storedIds = useRef(new Set<string>());
+  // What the other tabs say, from before this screen read the device (lib/outbox.ts, collectNotices).
+  const heard = useRef<ReturnType<typeof collectNotices> | null>(null);
   // The outbox entries this screen read when it loaded.
   const loadedBox = useRef<string[]>([]);
   // Entries taken out here or in another tab: another tab's stored list does not bring them back.
@@ -2383,15 +2388,23 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       }),
     [saveBox],
   );
+  // Closed with the screen, and with it what was collected.
+  useEffect(
+    () => () => {
+      heard.current?.close();
+      heard.current = null;
+    },
+    [],
+  );
   useEffect(() => {
     if (!secret || !me) return;
     const take = (told: FollowNotice) => {
       void notices.current!.add(told, () => followOutbox(told));
     };
-    const stop = onOutboxChange(take);
-    // What another tab wrote between the loading of this screen and now was told to nobody here.
+    const detach = (heard.current ??= collectNotices()).take(take);
+    // What another tab wrote without a notice reaching here is seen in what is stored.
     take({ account: scope.id, added: [], gone: [], cancelled: [], opening: loadedBox.current });
-    return stop;
+    return detach;
   }, [secret, me, followOutbox]);
 
   /** Leaves an entry to the tab that holds its lock, and looks again once it lets go. */

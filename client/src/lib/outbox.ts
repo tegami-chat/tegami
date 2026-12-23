@@ -180,6 +180,31 @@ export function onOutboxChange(follow: (c: OutboxChange) => void) {
   };
 }
 
+/**
+ * Listens from before a screen reads its outbox, so nothing told while it loads is lost. What arrives is kept
+ * until the screen takes it; `take` hands it over in order and returns the way to stop taking (what arrives
+ * then is kept again). `close` ends the listening and drops what is kept.
+ */
+export function collectNotices() {
+  let kept: OutboxChange[] = [];
+  let taker: ((c: OutboxChange) => void) | null = null;
+  const stop = onOutboxChange((c) => (taker ? taker(c) : kept.push(c)));
+  return {
+    take(follow: (c: OutboxChange) => void) {
+      taker = follow;
+      kept.splice(0).forEach(follow);
+      return () => {
+        taker = null;
+      };
+    },
+    close() {
+      stop();
+      kept = [];
+      taker = null;
+    },
+  };
+}
+
 type Skip = (x: { id: string; peer: string; at: number }) => boolean;
 
 /** This tab's list after another tab's change. `out`: entries this tab took out, or was told are gone. */

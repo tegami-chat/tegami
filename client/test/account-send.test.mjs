@@ -593,5 +593,42 @@ test('what was loaded stays when this device could not write it', async () => {
   assert.deepEqual(t.rows.map((m) => [m.id, m.pending]), [['x', 'unsent']]);
 });
 
+// ---------- between the reading of a screen and its being ready ----------
+
+test('a cancel told while a screen loads is taken once it is ready', async () => {
+  const shared = disk([item('x'), item('y')], [message('x'), message('y')]);
+  const inbox = O.collectNotices(); // before the screen reads the device
+  const t = screenTab(shared, [item('x'), item('y')], [message('x'), message('y')]);
+  Object.assign(shared, disk([item('y')], [message('y')])); // cancelled in another tab
+  const other = new BroadcastChannel('tegami-outbox');
+  other.postMessage(notice({ gone: ['x'], cancelled: ['x'] }));
+  await sleep(100);
+  const detach = inbox.take(t.take);
+  await sleep(100);
+  // Something new is written, and sent.
+  t.keep([...t.outbox.current, item('z')]);
+  t.flush();
+  await sleep(100);
+  detach();
+  inbox.close();
+  other.close();
+  assert.deepEqual(t.sent, ['y', 'z']);
+  assert.deepEqual(JSON.parse(shared.outbox).map((o) => o.id), ['y', 'z']);
+});
+
+test('what was collected for a screen that closed is dropped', async () => {
+  const inbox = O.collectNotices();
+  const other = new BroadcastChannel('tegami-outbox');
+  other.postMessage(notice({ gone: ['x'], cancelled: ['x'] }));
+  await sleep(100);
+  inbox.close();
+  const got = [];
+  inbox.take((n) => got.push(n))();
+  other.postMessage(notice({ gone: ['y'], cancelled: ['y'] }));
+  await sleep(100);
+  other.close();
+  assert.deepEqual(got, []);
+});
+
 await chain;
 A.closeAtRest();
