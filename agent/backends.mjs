@@ -365,6 +365,9 @@ async function converse({ records, peer, prompt, draft, remember, keepDays, ask 
   return text;
 }
 
+// Anything an AI may take for the end of a line.
+export const BREAK = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/g;
+
 /**
  * The one plain text a command gets on stdin: the instructions, the conversation so far (when
  * there is one), the new message, and a closing line. The words follow the language of the
@@ -376,7 +379,8 @@ export function commandInput(instructions, turns) {
   const lines = [instructions, ''];
   if (before.length) {
     lines.push('--- これまでの会話 ---');
-    for (const t of before) lines.push(`${t.role === 'user' ? '相手' : 'あなた'}: ${t.text}`);
+    // The AI's words are indented like a friend's (gateway.mjs `spoken`): a friend can have it write any line.
+    for (const t of before) lines.push(t.role === 'user' ? `相手: ${t.text}` : `あなた: ${String(t.text).replace(BREAK, '\n  ')}`);
   }
   lines.push('--- 新しいメッセージ ---', last, '', '上の指示に従い、返事の本文だけを書いてください。');
   return lines.join('\n');
