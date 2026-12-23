@@ -38,8 +38,12 @@ try {
         return null;
       }
     };
-    const members = (group) => readdirSync('/proc').map(Number).filter((p) => p && p !== group && stat(p)?.group === group && stat(p).state !== 'Z');
-    const running = (pid) => !!stat(pid) && stat(pid).state !== 'Z';
+    // Read once: the program can end between two readings.
+    const running = (pid) => (stat(pid)?.state ?? 'Z') !== 'Z';
+    const members = (group) => readdirSync('/proc').map(Number).filter((p) => {
+      const s = p && p !== group ? stat(p) : null;
+      return s?.group === group && s.state !== 'Z';
+    });
     const until = async (pred) => {
       for (let i = 0; i < 100 && !pred(); i++) await sleep(100);
     };
