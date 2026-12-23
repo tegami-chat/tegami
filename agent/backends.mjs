@@ -16,7 +16,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, extname, isAbsolute, join } from 'node:path';
+import { basename, delimiter, extname, isAbsolute, join } from 'node:path';
 import { accountFor, forget, protect, refusePlain, storeKind, unprotect, warnPlain } from './secrets.mjs';
 import { replaceFile, Vault } from './vault.mjs';
 
@@ -540,6 +540,19 @@ function untrack(pid) {
   for (const s of SIGNALS) process.off(s, onSignal);
 }
 
+// Linux: what a noted program starts inherits this in its environment: whose watcher, for which friend.
+const MARK = 'TEGAMI_RUN';
+const markOf = (owner, dir) => `${owner}:${basename(dir)}`;
+
+/** Whether the program with this number has the mark in its environment (false when that cannot be read). */
+export function carries(pid, mark, proc = '/proc') {
+  try {
+    return readFileSync(join(proc, String(pid), 'environ'), 'utf8').split('\0').includes(`${MARK}=${mark}`);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Runs a program, feeding `input` on stdin. target: a command line (string, through the shell,
  * so `claude` (claude.cmd on Windows) is found) or { file, args } (no shell). Resolves with the
@@ -551,6 +564,7 @@ function run(target, input, cwd, env = process.env, { timeout = 0, signal, recor
   return new Promise((resolve, reject) => {
     if (leaving) return;
     if (signal?.aborted) return reject(stoppedError());
+    if (record && process.platform === 'linux') env = { ...env, [MARK]: markOf(process.pid, record) };
     // On macOS and Linux the program leads its own process group, so killTree can stop the group.
     const opts = { cwd, env, windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] };
     const p = typeof target === 'string' ? spawn(target, { ...opts, shell: true }) : spawn(target.file, target.args, { ...opts, shell: false });
@@ -674,7 +688,10 @@ export function stopLeftovers(dir, { all = false } = {}) {
         if (at === null) continue;
         if (ours(at)) killTree(pid);
       } else {
-        const left = childrenOf(pid).filter((c) => ours(c.at));
+        // The rest of a group can have started long after the note. Only the mark says that: the group's
+        // number alone could be that of a later group. (macOS shows no environment: not done there.)
+        const marked = (c) => process.platform === 'linux' && carries(c.pid, markOf(owner, dir));
+        const left = childrenOf(pid).filter((c) => ours(c.at) || marked(c));
         if (process.platform === 'win32') left.forEach((c) => killTree(c.pid));
         else if (left.length) killTree(pid);
       }
