@@ -17,7 +17,7 @@ const said = () => log().split('stop.json cannot be read').length - 1;
 try {
   writeFileSync(file, '{');
   await h.start('node -e 0');
-  check('at the start: it says stop.json cannot be read, and how to go on', said() === 1 && /stop\.json cannot be read.*in the app/.test(log()) && !log().includes('stopped by the owner'));
+  check('at the start: it says stop.json cannot be read, and how to go on', said() === 1 && /stop\.json cannot be read.*stop this AI once and then resume it/.test(log()) && !log().includes('stopped by the owner'));
   await h.friend.say('one');
   await sleep(1500);
   check('once, also when a message comes', said() === 1);

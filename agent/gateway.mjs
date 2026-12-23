@@ -369,7 +369,7 @@ export function createGateway(agent) {
     let toldUnreadable = false;
     const sayUnreadable = () => {
       const is = agent.stopUnreadable;
-      if (is && !toldUnreadable) log('stopped: stop.json cannot be read. Resume this AI in the app and it answers again');
+      if (is && !toldUnreadable) log('stopped: stop.json cannot be read. In the app, stop this AI once and then resume it, and it answers again');
       toldUnreadable = is;
       return is;
     };
