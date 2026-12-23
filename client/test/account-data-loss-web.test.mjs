@@ -435,7 +435,9 @@ async function switchWhileSending(browser, during) {
     await p.evaluate(() => (window.__slowShrink = 5000));
   }
   await pickPhoto(p);
-  await p.waitForTimeout(500);
+  // 遅い端末では、上げ始めまでに500ミリ秒を超えて掛かる。決まった時間ではなく、来るまで待つ。
+  if (during === 'upload') for (let i = 0; i < 100 && !upload.count; i++) await sleep(100);
+  else await p.waitForTimeout(500);
   if (during === 'upload') assert(upload.count === 1, `準備：写真の上げ始めが来ていない（${upload.count} 回）`);
   else assert(upload.count === 0, '準備：縮小の途中ではなく、もう上げ始めている');
   await switchTo(p, 'テストB');
