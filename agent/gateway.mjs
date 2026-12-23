@@ -477,7 +477,7 @@ export function createGateway(agent) {
     };
     /**
      * Nothing goes out while the relay is unread (a "stop" may be there): what was written waits and
-     * goes out as it is. `still` is asked before each new try: it throws, or says false to drop it.
+     * goes out as it is. `still` is asked right before each try: it throws, or says false to drop it.
      * `onWait`, at the first refusal, may drop it too. False when dropped.
      */
     const onceRead = async (send, still = () => true, onWait = () => true) => {
@@ -485,23 +485,28 @@ export function createGateway(agent) {
       const halt = new AbortController();
       writing.add(halt);
       try {
-        for (let waiting = false; ; waiting = true) {
-          try {
-            await send();
-            return true;
-          } catch (e) {
-            if (e.code !== 'NOT_READ') throw e;
+        for (let waiting = false; ; ) {
+          const from = performance.now();
+          // Waits (8 s at most) for the relay to be read. Done here and not left to send(): the looks
+          // below come after it, with nothing to wait for between them and what goes out.
+          await agent.connect().catch(() => {});
+          if (halt.signal.aborted) throw new Error('stopped by the owner');
+          if (!agent.caughtUp) {
+            if (!still()) return false;
+            try {
+              await send();
+              return true;
+            } catch (e) {
+              if (e.code !== 'NOT_READ') throw e;
+            }
           }
           if (!waiting) {
             if (!onWait()) return false;
             log('the relay has not been read yet: what was written waits to be sent');
+            waiting = true;
           }
-          const from = performance.now();
-          await agent.connect().catch(() => {});
           // connect() may return at once, or fail: a second between tries at least.
           await new Promise((r) => setTimeout(r, Math.max(0, 1000 - (performance.now() - from))));
-          if (halt.signal.aborted) throw new Error('stopped by the owner');
-          if (!still()) return false;
         }
       } finally {
         writing.delete(halt);

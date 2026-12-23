@@ -1,8 +1,10 @@
 // What the watcher wrote while the relay was unread (a "stop" may be there) is not lost: it waits
-// and goes out as it is once read, unless a stop came or a draft request ran out meanwhile.
+// and goes out as it is once read, unless a stop came or a draft request ran out meanwhile. What
+// changed while it waited counts, also when the relay is read before the first refusal.
 //   node test/wait-read.test.mjs  (port 7655, or RELAY_PORT)
-import { fork } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFile, fork } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -13,27 +15,34 @@ const kit = await import('./line-kit.mjs');
 const { Agent, check, fakeRelay, finish, sleep, STOP_KIND } = kit;
 
 if (!SCENARIO) {
-  for (const name of ['read', 'hold', 'stop', 'old']) {
-    const code = await new Promise((r) => fork(fileURLToPath(import.meta.url), [], { env: { ...process.env, WAIT_READ: name } }).on('close', r));
+  // The two runs of the restart share their folder and keys.
+  const shared = mkdtempSync(join(tmpdir(), 'tegami-restart-'));
+  const keys = [1, 2].map(() => Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex')).join();
+  const only = process.env.WAIT_ONLY?.split(',');
+  for (const name of only ?? ['read', 'hold', 'stop', 'old', 'quick-stop', 'quick-during', 'quick-draft', 'quick-revoke']) {
+    const more = name.startsWith('restart') ? { WAIT_HOME: shared, WAIT_KEYS: keys } : {};
+    const code = await new Promise((r) => fork(fileURLToPath(import.meta.url), [], { env: { ...process.env, ...more, WAIT_READ: name } }).on('close', r));
     check(`scenario ${name}`, code === 0, `exit ${code}`);
   }
+  rmSync(shared, { recursive: true, force: true });
   finish();
 }
 
 const { allow, giveCard } = await import('./give-card.mjs');
 const { createGateway } = await import('../gateway.mjs');
+const { ALLOW_KIND } = await import('../lib.mjs');
 const nip17 = await import('nostr-tools/nip17');
 const nip59 = await import('nostr-tools/nip59');
 const { generateSecretKey, getPublicKey } = await import('nostr-tools/pure');
 
+if (process.env.WAIT_HOME) process.env.TEGAMI_AGENT_HOME = process.env.WAIT_HOME;
 const HOME = process.env.TEGAMI_AGENT_HOME;
-const ownerKey = generateSecretKey();
+const [ownerKey, friendKey] = process.env.WAIT_KEYS?.split(',').map((h) => new Uint8Array(Buffer.from(h, 'hex'))) ?? [generateSecretKey(), generateSecretKey()];
 const owner = getPublicKey(ownerKey);
-const friendKey = generateSecretKey();
 const friend = getPublicKey(friendKey);
 
 const agent = new Agent('x');
-agent.init({ name: 'x' });
+if (!agent.pubkey) agent.init({ name: 'x' });
 agent.addContact({ pubkey: owner, name: 'テストA', trusted: true });
 agent.addContact({ pubkey: friend, name: 'テストB', trusted: true });
 agent.setOwner(owner);
@@ -65,7 +74,7 @@ const logFile = join(HOME, 'watch.log');
 const log = () => (existsSync(logFile) ? readFileSync(logFile, 'utf8') : '');
 
 // The stored messages come, but never the end of them: unread until subscribed again.
-const R = await fakeRelay(PORT, { noEose: true });
+const R = await fakeRelay(PORT, { noEose: SCENARIO !== 'restart2' });
 /** What the owner got of what reached the relay. */
 const got = () =>
   R.got.flatMap((w) => {
@@ -74,6 +83,92 @@ const got = () =>
     return r.kind === 25062 ? [] : [r];
   });
 const texts = (kind) => got().filter((r) => r.kind === kind).map((r) => r.content);
+
+const note = () => wrap(ownerKey, 'よませない', { tags: [['noai']] });
+const word = (stop, at = now()) => wrap(ownerKey, JSON.stringify({ v: 1, stop, at }), { kind: STOP_KIND });
+const watch = (command = `node "${script}"`) => createGateway(agent).watch({ command: command ?? undefined, logTo: logFile });
+/** Words that left for anyone: replies, notices, drafts, asks to approve. */
+const words = () => got().filter((r) => [14, 25061, 25071].includes(r.kind));
+/** Subscribes again, and this time the relay is read to the end (about 2 s later). */
+function readNow(...more) {
+  R.events.push(...more);
+  R.opt.noEose = false;
+  R.cut();
+}
+async function done() {
+  agent.close();
+  await R.stop();
+  finish();
+}
+
+// Read some seconds after the start: within the 8 seconds a send waits for that by itself.
+const quick = {
+  'quick-stop': ['a stop and a resume', () => wrap(ownerKey, 'もちぬしの文'), () => [word(true, now() - 1), word(false)]],
+  'quick-during': ['a message written while stopped', () => wrap(ownerKey, 'もちぬしの文'), () => [word(true, now() - 6), word(false)]],
+  'quick-draft': ['a stop and a resume after a draft request', () => ask(now()), () => [word(true, now() - 1), word(false)]],
+  'quick-revoke': ['the person taken off the list', () => wrap(friendKey, 'ともだちの文'), () => [wrap(ownerKey, JSON.stringify({ v: 1, at: now(), people: [] }), { kind: ALLOW_KIND })]],
+}[SCENARIO];
+if (quick) {
+  const [name, first, then] = quick;
+  R.events.push(first());
+  const watching = watch();
+  await sleep(2500);
+  check('nothing goes while unread', words().length === 0);
+  readNow(...then());
+  await watching;
+  await sleep(2000);
+  check(`${name}, read before the first refusal: nothing goes`, words().length === 0, words().map((r) => r.kind).join());
+  await done();
+}
+
+if (SCENARIO === 'cli') {
+  R.events.push(wrap(ownerKey, 'もちぬしの文'));
+  await watch();
+  await sleep(2000);
+  // Not execFileSync: the command tells the owner through the relay, which this process runs.
+  const cli = (word) => new Promise((r, no) => execFile(process.execPath, [join(import.meta.dirname, '../agent.mjs'), word], { env: process.env }, (e) => (e ? no(e) : r())));
+  await cli('stop');
+  await sleep(1500);
+  await cli('resume');
+  await sleep(1000);
+  readNow();
+  await sleep(9000);
+  check('stopped and resumed at this computer while waiting: nothing goes', words().length === 0, `${words().length}`);
+  await done();
+}
+
+// A backend that fails while the first connection is still waited for.
+if (SCENARIO === 'broken') {
+  R.events.push(wrap(ownerKey, 'もちぬしの文'));
+  writeFileSync(join(HOME, 'backend.json'), '{');
+  const watching = watch(null);
+  await sleep(3000);
+  readNow();
+  await watching;
+  await sleep(10_000);
+  check('the watcher stays, and the notice of a broken AI goes once', words().filter((r) => r.content.includes('使うAI')).length === 1, `${words().length}`);
+  await done();
+}
+
+// Ended while the notices wait, and started again: neither is lost, neither comes twice.
+if (SCENARIO.startsWith('restart')) {
+  // Today's one message to the owner is used up: the next gets the notice of the limit.
+  agent.settings.dailyReplies = 1;
+  agent.state.sendCount[owner] = { day: new Date().toISOString().slice(0, 10), n: 1 };
+  agent.saveState();
+  const kept = join(HOME, 'wraps.json');
+  if (SCENARIO === 'restart1') writeFileSync(kept, JSON.stringify([note(), wrap(ownerKey, 'もちぬしの文')]));
+  R.events.push(...JSON.parse(readFileSync(kept, 'utf8')));
+  await watch();
+  await sleep(SCENARIO === 'restart1' ? 3000 : 5000);
+  if (SCENARIO === 'restart1') check('nothing goes while unread', words().length === 0);
+  else {
+    const count = (part) => words().filter((r) => r.content.includes(part)).length;
+    check('the notice of an unread message comes after the restart, once', count('読みませんでした') === 1, `${count('読みませんでした')}`);
+    check('the notice of the day limit comes after the restart, once', count('上限') === 1, `${count('上限')}`);
+  }
+  await done();
+}
 
 if (SCENARIO === 'old') R.events.push(ask(now() - 600 + 6));
 // Alone: behind the owner's reply it would be tried only after the relay was read.
