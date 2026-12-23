@@ -289,6 +289,8 @@ export async function readMailbox(url: string, secret: Uint8Array, opts: { open?
   let pages = 0;
   let refused: string | null = null;
   let cut = false;
+  /** The last envelope of the last answer: where the next one goes on within its second. */
+  let lastId = '';
   try {
     await until(() => loggedIn);
     const me = getPublicKey(secret);
@@ -300,10 +302,11 @@ export async function readMailbox(url: string, secret: Uint8Array, opts: { open?
       onLimit: () => (cut = true),
       page: async (before): Promise<Page> => {
         page = { id: `move${++pages}`, events: [], closed: null, ended: false };
-        ws.send(JSON.stringify(['REQ', page.id, { kinds: [1059], '#p': [me], ...(before === Infinity ? {} : { until: before }) }]));
+        ws.send(JSON.stringify(['REQ', page.id, { kinds: [1059], '#p': [me], ...(before === Infinity ? {} : { until: before, ...(lastId ? { until_id: lastId } : {}) }) }]));
         await until(() => page.ended);
         for (const ev of page.events) found.set(ev.id, ev);
         refused = page.closed;
+        if (refused === null) lastId = page.events.at(-1)?.id ?? lastId;
         if (refused === null && page.id !== live) ws.send(JSON.stringify(['CLOSE', page.id]));
         return { events: page.events, closed: page.closed };
       },

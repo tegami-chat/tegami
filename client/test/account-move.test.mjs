@@ -194,7 +194,11 @@ function fakeRelay(events, { most = 2, eose = true, refuse = 0, reason = 'rate-l
         if (refuse && refuse--) return say('CLOSED', a, reason);
         // One more arrives while the second page is asked for: it goes to the first subscription, if open.
         if (late && asked.length === 2 && !closed.has(subs[0])) say('EVENT', subs[0], late);
-        for (const e of events.filter((e) => e.created_at <= (filter.until ?? Infinity)).sort((x, y) => y.created_at - x.created_at).slice(0, most)) say('EVENT', a, e);
+        // Newest first; with until_id, those of the second `until` come from after that envelope on.
+        const sorted = [...events].sort((x, y) => y.created_at - x.created_at);
+        const from = sorted.findIndex((e) => e.id === filter.until_id);
+        const match = (e, i) => e.created_at <= (filter.until ?? Infinity) && !(e.created_at === filter.until && i <= from);
+        for (const e of sorted.filter(match).slice(0, most)) say('EVENT', a, e);
         if (eose) say('EOSE', a);
       },
     };
@@ -206,6 +210,14 @@ function fakeRelay(events, { most = 2, eose = true, refuse = 0, reason = 'rate-l
 const envelopes = [1, 2, 3, 4, 5].map((i) => ({ id: `e${i}`, created_at: i }));
 const key = new Uint8Array(32).fill(5);
 const noWait = async () => {};
+
+test('more envelopes of one second than one answer holds are all read', async () => {
+  const same = Array.from({ length: 600 }, (_, i) => ({ id: `s${String(i).padStart(3, '0')}`, created_at: 5 }));
+  const all = [...same, { id: 'older', created_at: 4 }];
+  const relay = fakeRelay(all, { most: 500 });
+  const got = await M.readMailbox('wss://relay.test', key, { open: relay.open });
+  assert.equal(got.length, 601);
+});
 
 test('the old mailbox is read to its end, page by page, waiting while the relay is rate-limited', async () => {
   const relay = fakeRelay(envelopes, { refuse: 1 });
