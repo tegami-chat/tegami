@@ -11,7 +11,7 @@ import { AppState, Platform } from 'react-native';
 
 import { accounts, addAccount, describeAccount, newAccountId, readyAccounts, removeAccountHere } from './accounts';
 import { passkeyStoreName } from './passkey-stores';
-import { MOVE_KIND, MOVE_MAX_AGE_SECONDS, UnsentError, clearPendingMove, discardMoveFrom, getPendingMove, mergeMoved, missingMoved, movedHistory, readMove, runMove, setPendingMove, signMove, type MoveSteps } from './move';
+import { MOVE_KIND, MOVE_MAX_AGE_SECONDS, UnsentError, clearPendingMove, discardMoveFrom, getPendingMove, mergeMoved, missingMoved, movedHistory, readMailbox, readMove, runMove, setPendingMove, signMove, type MoveSteps } from './move';
 import { FEEDBACK_NAME, FEEDBACK_PUBKEY } from './feedback';
 import { AI_DRAFT_ASK_KIND, AI_DRAFT_KIND, draftAsk, parseDraft, wrapExpiring } from './ai-draft';
 import { pairWrap } from './ai-pair';
@@ -72,7 +72,7 @@ import {
   type AiGroups,
   type AiProposal,
 } from './ai-actions';
-import { aiMarkWanted, getAiMark, markedBy, rememberMarked, replaceAiMark, useAiMark } from './ai-mark';
+import { aiMarkWanted, getAiMark, markedBy, rememberMarked, replaceAiMark, useAiMark, type AiBy } from './ai-mark';
 import {
   AI_HOLD_RESULT_KIND,
   HOLD_TTL,
@@ -299,6 +299,8 @@ const REPORT_MESSAGES = 20;
 const REPORT_TEXT = 2000;
 /** Deleted message ids kept per account so the relay's 30-day replay does not bring them back. */
 const MAX_DELETED_IDS = 500;
+/** How long a move waits for the inbox to be read before it gives up starting. */
+const INBOX_MS = 20_000;
 
 /** The messages from `pubkey` that a report will attach (around `messageId` when given, else the latest 20). */
 export function reportMessagesFor(all: Message[], pubkey: string, messageId?: string): Message[] {
@@ -991,6 +993,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
 
   // Group states (lib/groups.ts), handled further down; the receiver calls it through this ref.
   const takeGroupStateRef = useRef<(rumor: { id: string; pubkey: string; created_at: number; content: string }) => string | null>(() => null);
+  // Resolves once the relay has answered and what it sent is opened: a move takes the history only then.
+  const inboxRead = useRef<() => Promise<void>>(() => new Promise<void>(() => {}));
   // Messages of a group I do not know yet wait here for its state (envelopes come in any order).
   const waitingForGroup = useRef(new Map<string, Parameters<typeof nip17.unwrapEvent>[0][]>());
   const deleteChatRef = useRef<(room: string) => void>(() => {});
@@ -1038,18 +1042,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
    * added or removed, every member has to say yes again before the AI gets anything more.
    */
   const aiMembersOf = useCallback(
-    (room: string) => {
-      if (!gidOf(room)) return room;
-      const g = groupsRef.current.find((x) => x.id === room);
-      if (!g || g.left || !me) return '';
-      return [...new Set(g.members)].filter((m) => m !== me).sort().join(',');
-    },
+    (room: string) => aiMembers(groupsRef.current, room, me ?? ''),
     [me],
-  );
-  /** The Tegami group (g-<gid>) I am in whose members, but me, are exactly these people. */
-  const tegamiGroupOfMembers = useCallback(
-    (members: string) => groupsRef.current.find((g) => g.gid && !g.left && aiMembersOf(g.id) === members)?.id ?? null,
-    [aiMembersOf],
   );
   const groupAiCopies = useCallback(
     (room: string) => {
@@ -1169,24 +1163,23 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       });
     p.automaticallyAuth = () => onauth;
     pool.current = p;
+    let answeredOnce = () => {};
+    const firstAnswer = new Promise<void>((resolve) => (answeredOnce = resolve));
+    inboxRead.current = () => firstAnswer.then(() => new Promise<void>(afterThese));
     const onevent = (wrap: Parameters<typeof nip17.unwrapEvent>[0]) => {
       {
         try {
-          const rumor = nip17.unwrapEvent(wrap, secret);
-          // The id comes from the sender; recompute it, or a copy of someone else's id hides the real one.
-          if (!rumorIdMatches(rumor)) return;
-          if (rumor.pubkey !== me && blockedRef.current.includes(rumor.pubkey)) return;
-          // Written by a key registered without an invite: only from friends and groups I know.
-          // Keys made in bulk cannot reach strangers this way (relay/src/members.ts).
-          if ((wrap as { tegami_open?: number }).tegami_open === 1 && rumor.pubkey !== me) {
-            const friend = contactsRef.current.find((c) => c.pubkey === rumor.pubkey);
-            const beforeAdded = (rumor.kind === 14 || rumor.kind === 15) && !!friend?.since && rumor.created_at < friend.since - SINCE_SLACK;
-            const known = !!friend && !beforeAdded;
-            const room = roomOf([rumor.pubkey, ...rumor.tags.filter((t) => t[0] === 'p').map((t) => t[1])].filter((x) => x !== me));
-            const gidHere = groupTagOf(rumor.tags);
-            const inGroup = gidHere ? groupsRef.current.some((g) => g.gid === gidHere) : isGroup(room) && groupsRef.current.some((g) => g.id === room);
-            if (!known && !inGroup && rumor.kind !== GROUP_KIND) return;
-          }
+          const reader: Reader = {
+            me,
+            contacts: contactsRef.current,
+            groups: groupsRef.current,
+            blocked: blockedRef.current,
+            cleared: clearedRef.current,
+            deleted: deletedRef.current,
+            aiGroups: aiGroupsRef.current,
+          };
+          const rumor = openEnvelope(wrap, secret, reader);
+          if (!rumor) return;
           if (rumor.kind === SIGNAL_KIND) {
             // Late envelopes (delivered again after a reconnect) must not ring.
             if (!freshSignal(rumor.created_at) || seenSignals.current.has(rumor.id)) return;
@@ -1301,47 +1294,16 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
             return;
           }
           if (rumor.kind !== 14 && rumor.kind !== 15) return;
-          const gid = groupTagOf(rumor.tags);
-          let aiInGid = false;
-          if (gid) {
-            const g = groupsRef.current.find((x) => x.gid === gid);
-            if (!g) {
-              const list = waitingForGroup.current.get(gid) ?? [];
-              if (list.length < 200) waitingForGroup.current.set(gid, [...list, wrap]);
-              return;
-            }
-            if (!acceptsMessage(g, rumor.pubkey, rumor.created_at, me)) {
-              // An AI every member said yes to (lib/ai-actions.ts) is not a member, but may write here.
-              if (g.left || !approvedAis(aiGroupsRef.current, aiMembersOf(g.id), me).includes(rumor.pubkey)) return;
-              aiInGid = true;
-            }
+          const read = chatMessage(rumor, reader);
+          if (!read) return;
+          if ('waitFor' in read) {
+            const list = waitingForGroup.current.get(read.waitFor) ?? [];
+            if (list.length < 200) waitingForGroup.current.set(read.waitFor, [...list, wrap]);
+            return;
           }
-          const file = rumor.kind === 15 ? fileFromRumor(rumor.content, rumor.tags) : undefined;
-          if (file === null) return;
-          const stamp = file && isStampRumor(rumor.tags) ? true : undefined;
-          // Everyone in the chat except me: the author and every p tag.
-          const others = [rumor.pubkey, ...rumor.tags.filter((t) => t[0] === 'p').map((t) => t[1])].filter(
-            (k) => /^[0-9a-f]{64}$/.test(k) && k !== me,
-          );
-          if (!others.length) return;
-          let peer = gid ? groupRoom(gid) : roomOf(others);
-          // Written by an AI in a group (lib/ai-actions.ts): it belongs to the group of the people
-          // it was written for, and only while every member has said yes. The AI writes to the
-          // members (p tags) without the group's tag, so a Tegami group (g-<gid>) whose members
-          // are those people now takes it.
-          if (rumor.pubkey !== me && !aiInGid) {
-            const g = groupOfAiMessage(aiGroupsRef.current, rumor.pubkey, others.filter((x) => x !== rumor.pubkey), me);
-            if (g === 'drop') return;
-            if (g) peer = tegamiGroupOfMembers(g) ?? g;
-          }
-          // A deleted chat or message: the relay still holds its envelopes for 30 days and hands
-          // them out again on the next start. Messages up to the moment of deleting stay gone.
-          if (rumor.created_at <= (clearedRef.current[peer] ?? 0) || deletedRef.current.has(rumor.id)) return;
-          const replyTo = replyOf(rumor.tags);
-          // Written by an AI in the sender's name (not an AI writing as itself).
-          const byAi = rumor.kind === 14 ? aiOf(rumor.tags) : undefined;
-          // My own message sent without the mark is still marked on this device (lib/ai-mark.ts).
-          let writtenByAi = byAi && byAi.pubkey !== rumor.pubkey ? byAi : rumor.pubkey === me && rumor.kind === 14 ? markedBy(rumor.id) : undefined;
+          const { message: m, byAi } = read;
+          const peer = m.peer;
+          let writtenByAi = m.ai;
           // An AI friend writing as itself: its owner's card, or none (concern 4).
           if (byAi && byAi.pubkey === rumor.pubkey && rumor.pubkey !== me) takeOwnerRef.current(rumor.pubkey, rumor.tags, rumor.created_at);
           // My other device already sent what my AI asked: the same waiting message here goes. A copy
@@ -1366,20 +1328,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
             const subject = rumor.tags.find((t) => t[0] === 'subject')?.[1]?.slice(0, 60);
             rememberGroup(peer, subject, rumor.pubkey);
           }
-          const m: Message = {
-            id: rumor.id,
-            from: rumor.pubkey,
-            peer,
-            text: file ? '' : rumor.content,
-            at: rumor.created_at,
-            ...(file ? { file } : {}),
-            ...(stamp ? { stamp: true } : {}),
-            ...(replyTo ? { replyTo } : {}),
-            ...(writtenByAi ? { ai: writtenByAi } : {}),
-            ...(keptFromAi(rumor.tags) ? { noai: true as const } : {}),
-            ...(allowedForAi(rumor.tags) ? { aiok: true as const } : {}),
-          };
-          if (rumor.pubkey !== me) m.got = Date.now();
+          if (writtenByAi) m.ai = writtenByAi;
           addMessage(m);
           // Next time this envelope can be skipped. One from an AI also says which AI runs, so it is read every time.
           if (!byAi) {
@@ -1425,6 +1374,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         // Connected (again): send what is waiting, and read the older envelopes.
         oneose: () => {
           void flushRef.current();
+          // The pool also calls this when the connection fails: that is no answer.
+          if ([...p.listConnectionStatus().values()].some(Boolean)) answeredOnce();
           // Answered now, but `messages` has the envelopes only once they are opened.
           const answered = Date.now();
           afterThese(() => setSyncedAt(answered));
@@ -3953,6 +3904,10 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     if (!secret || !me) throw new Error('not open');
     const unsent = () => starting.current > 0 || outbox.current.length > 0 || messagesRef.current.some((m) => m.pending);
     if (unsent()) throw new UnsentError();
+    // What is already waiting at the relay goes into the history; without it the move does not start.
+    let late: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([inboxRead.current(), new Promise<never>((_, fail) => (late = setTimeout(() => fail(new Error('inbox not read')), INBOX_MS)))]).finally(() => clearTimeout(late));
+    scope.check();
     const sk = generateSecretKey();
     const newPub = getPublicKey(sk);
     const fresh = await keepStampsRef.current();
@@ -3981,6 +3936,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       newPub,
       friends: contactsRef.current.filter((c) => isPerson(c)).map((c) => c.pubkey),
       history: movedHistory({ messages: messagesRef.current, cleared: clearedRef.current, deleted: [...deletedRef.current] }, me, newPub),
+      opened: load<Opened>(k('opened'), {}),
+      aiGroups: aiGroupsRef.current,
     });
     addAccount(newId);
   }, [secret, me, myName, aiPermissions]);
@@ -4072,14 +4029,60 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
           commitStamps(stampsRef.current.map((x) => (x.sha256 === st.sha256 ? kept : x)));
         }
       },
+      collect: async () => {
+        const oldPub = getPublicKey(job.oldSecret);
+        const wraps = (await Promise.all(RELAYS.map((url: string) => readMailbox(url, job.oldSecret)))).flat();
+        const opened = new Map(Object.entries(job.opened ?? {}));
+        const copied = shortIds(job.history.messages);
+        const have = new Set(job.history.messages.map((m) => m.id));
+        // The contacts, groups and blocked people are the ones the new account was given; "me" is the old key.
+        const reader: Reader = {
+          me: oldPub,
+          contacts: contactsRef.current,
+          groups: groupsRef.current,
+          blocked: blockedRef.current,
+          cleared: clearedRef.current,
+          deleted: deletedRef.current,
+          aiGroups: job.aiGroups ?? {},
+        };
+        const found: Message[] = [];
+        let n = 0;
+        for (const wrap of wraps) {
+          // A full mailbox takes a while: let the screen answer in between.
+          if (++n % 20 === 0) await new Promise((res) => setTimeout(res, 0));
+          scope.check();
+          if (alreadyOpened(opened, wrap.id, copied) || !verifyEvent(wrap)) continue;
+          try {
+            const rumor = openEnvelope(wrap, job.oldSecret, reader);
+            if (!rumor || (rumor.kind !== 14 && rumor.kind !== 15) || have.has(rumor.id)) continue;
+            const read = chatMessage(rumor, reader);
+            if (!read || 'waitFor' in read) continue;
+            have.add(rumor.id);
+            found.push(read.message);
+            const { peer } = read.message;
+            if (isGroup(peer) && !gidOf(peer)) {
+              const subject = rumor.tags.find((t) => t[0] === 'subject')?.[1]?.slice(0, 60);
+              rememberGroup(peer, subject, rumor.pubkey === oldPub ? job.newPub : rumor.pubkey);
+            }
+          } catch {
+            // Not for this key or malformed.
+          }
+        }
+        job.history.messages = [...job.history.messages, ...movedHistory({ messages: found, cleared: {}, deleted: [] }, oldPub, job.newPub).messages];
+      },
       tell: async (friend) => {
         job.at ??= Math.floor(Date.now() / 1000);
         const content = signMove(job.oldSecret, secret, job.at);
         const rumor = nip59.createRumor({ kind: MOVE_KIND, content, tags: [['p', friend]], created_at: job.at }, job.oldSecret);
-        // A friend the relay does not know can never be told: that must not hold the move back for good.
+        // A friend the relay does not know can never be told, and one whose mailbox is full only by emptying
+        // it: neither may hold the move back for good. Any other refusal or no answer stops it here.
         const sent = Promise.any(p.publish(RELAYS, wrapQuiet(rumor, job.oldSecret, friend), { onauth })).then(
           () => true,
-          (e: AggregateError) => String(e.errors?.[0]).includes('recipient is not registered'),
+          (e: AggregateError): boolean | 'full' => {
+            const why = String(e.errors?.[0]);
+            if (why.includes('the recipient has too many waiting messages')) return 'full';
+            return why.includes('recipient is not registered');
+          },
         );
         return Promise.race([sent, new Promise<boolean>((res) => setTimeout(res, 15_000, false))]);
       },
@@ -4106,7 +4109,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     if (result === 'done') clearPendingMove();
     if (result === 'failed') job.failed = true;
     if (result !== 'stopped') setMoveUnfinished(result === 'failed' ? 'failed' : null);
-  }, [secret, me, commitStamps]);
+  }, [secret, me, commitStamps, rememberGroup]);
   const continueMoveRef = useRef(continueMove);
   continueMoveRef.current = continueMove;
   const retryMove = useCallback(() => void continueMoveRef.current(), []);
@@ -4369,6 +4372,112 @@ export function replyTag(kind: 14 | 15, id: string): string[][] {
 export function replyOf(tags: string[][]): string | undefined {
   const es = tags.filter((t) => t[0] === 'e' && /^[0-9a-f]{64}$/.test(t[1] ?? ''));
   return (es.find((t) => t[3] === 'reply') ?? es[0])?.[1];
+}
+
+type Rumor = ReturnType<typeof nip17.unwrapEvent>;
+
+/** What a received envelope is checked against: this account's records, or in a move the old key's. */
+type Reader = {
+  me: string;
+  contacts: Contact[];
+  groups: Group[];
+  blocked: string[];
+  cleared: Record<string, number>;
+  deleted: ReadonlySet<string>;
+  aiGroups: AiGroups;
+};
+
+/** The people an AI in this chat is keyed by (see aiMembersOf in the provider). */
+function aiMembers(groups: Group[], room: string, me: string) {
+  if (!gidOf(room)) return room;
+  const g = groups.find((x) => x.id === room);
+  if (!g || g.left || !me) return '';
+  return [...new Set(g.members)].filter((m) => m !== me).sort().join(',');
+}
+
+/** The Tegami group (g-<gid>) I am in whose members, but me, are exactly these people. */
+function groupOfMembers(groups: Group[], members: string, me: string) {
+  return groups.find((g) => g.gid && !g.left && aiMembers(groups, g.id, me) === members)?.id ?? null;
+}
+
+/** Opens an envelope and applies what holds for every kind. Throws when it is not for this key. */
+function openEnvelope(wrap: Parameters<typeof nip17.unwrapEvent>[0], secret: Uint8Array, to: Reader): Rumor | null {
+  const rumor = nip17.unwrapEvent(wrap, secret);
+  // The id comes from the sender; recompute it, or a copy of someone else's id hides the real one.
+  if (!rumorIdMatches(rumor)) return null;
+  if (rumor.pubkey !== to.me && to.blocked.includes(rumor.pubkey)) return null;
+  // Written by a key registered without an invite: only from friends and groups I know.
+  // Keys made in bulk cannot reach strangers this way (relay/src/members.ts).
+  if ((wrap as { tegami_open?: number }).tegami_open === 1 && rumor.pubkey !== to.me) {
+    const friend = to.contacts.find((c) => c.pubkey === rumor.pubkey);
+    const beforeAdded = (rumor.kind === 14 || rumor.kind === 15) && !!friend?.since && rumor.created_at < friend.since - SINCE_SLACK;
+    const known = !!friend && !beforeAdded;
+    const room = roomOf([rumor.pubkey, ...rumor.tags.filter((t) => t[0] === 'p').map((t) => t[1])].filter((x) => x !== to.me));
+    const gidHere = groupTagOf(rumor.tags);
+    const inGroup = gidHere ? to.groups.some((g) => g.gid === gidHere) : isGroup(room) && to.groups.some((g) => g.id === room);
+    if (!known && !inGroup && rumor.kind !== GROUP_KIND) return null;
+  }
+  return rumor;
+}
+
+/**
+ * A chat message (kind 14 or 15) as this device keeps it. null: it is not shown. waitFor: it belongs to a
+ * group not known yet.
+ */
+function chatMessage(rumor: Rumor, to: Reader): { message: Message; byAi?: AiBy } | { waitFor: string } | null {
+  const { me } = to;
+  const gid = groupTagOf(rumor.tags);
+  let aiInGid = false;
+  if (gid) {
+    const g = to.groups.find((x) => x.gid === gid);
+    if (!g) return { waitFor: gid };
+    if (!acceptsMessage(g, rumor.pubkey, rumor.created_at, me)) {
+      // An AI every member said yes to (lib/ai-actions.ts) is not a member, but may write here.
+      if (g.left || !approvedAis(to.aiGroups, aiMembers(to.groups, g.id, me), me).includes(rumor.pubkey)) return null;
+      aiInGid = true;
+    }
+  }
+  const file = rumor.kind === 15 ? fileFromRumor(rumor.content, rumor.tags) : undefined;
+  if (file === null) return null;
+  const stamp = file && isStampRumor(rumor.tags) ? true : undefined;
+  // Everyone in the chat except me: the author and every p tag.
+  const others = [rumor.pubkey, ...rumor.tags.filter((t) => t[0] === 'p').map((t) => t[1])].filter(
+    (k) => /^[0-9a-f]{64}$/.test(k) && k !== me,
+  );
+  if (!others.length) return null;
+  let peer = gid ? groupRoom(gid) : roomOf(others);
+  // Written by an AI in a group (lib/ai-actions.ts): it belongs to the group of the people
+  // it was written for, and only while every member has said yes. The AI writes to the
+  // members (p tags) without the group's tag, so a Tegami group (g-<gid>) whose members
+  // are those people now takes it.
+  if (rumor.pubkey !== me && !aiInGid) {
+    const g = groupOfAiMessage(to.aiGroups, rumor.pubkey, others.filter((x) => x !== rumor.pubkey), me);
+    if (g === 'drop') return null;
+    if (g) peer = groupOfMembers(to.groups, g, me) ?? g;
+  }
+  // A deleted chat or message: the relay still holds its envelopes for 30 days and hands
+  // them out again on the next start. Messages up to the moment of deleting stay gone.
+  if (rumor.created_at <= (to.cleared[peer] ?? 0) || to.deleted.has(rumor.id)) return null;
+  const replyTo = replyOf(rumor.tags);
+  // Written by an AI in the sender's name (not an AI writing as itself).
+  const byAi = rumor.kind === 14 ? aiOf(rumor.tags) : undefined;
+  // My own message sent without the mark is still marked on this device (lib/ai-mark.ts).
+  const writtenByAi = byAi && byAi.pubkey !== rumor.pubkey ? byAi : rumor.pubkey === me && rumor.kind === 14 ? markedBy(rumor.id) : undefined;
+  const message: Message = {
+    id: rumor.id,
+    from: rumor.pubkey,
+    peer,
+    text: file ? '' : rumor.content,
+    at: rumor.created_at,
+    ...(file ? { file } : {}),
+    ...(stamp ? { stamp: true } : {}),
+    ...(replyTo ? { replyTo } : {}),
+    ...(writtenByAi ? { ai: writtenByAi } : {}),
+    ...(keptFromAi(rumor.tags) ? { noai: true as const } : {}),
+    ...(allowedForAi(rumor.tags) ? { aiok: true as const } : {}),
+  };
+  if (rumor.pubkey !== me) message.got = Date.now();
+  return { message, ...(byAi ? { byAi } : {}) };
 }
 
 /** What a call record says in the chat. */

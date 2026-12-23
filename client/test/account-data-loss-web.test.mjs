@@ -5,7 +5,7 @@
 // どの場合も「直した後のあるべき動き」を確かめる。
 //
 // 使い方：node test/account-data-loss-web.test.mjs [--skip-build] [--only=1,3b]
-//   --only は場合の番号の前方一致（1 は 1 と 1b、3 は 3a から 3e）。
+//   --only は場合の番号の前方一致（1 は 1 と 1b、3 は 3a から 3g）。
 //   番地は RELAY_PORT（既定 7481）と WEB_PORT（既定 7482）で変える。書き出しに番地が焼き込まれるので、
 //   変えた時は書き出し直す。手元のリレー（dev/relay.mjs、保存はメモリの中だけ）を毎回新しく起動する。
 //   localhost 以外の名前は引けないようにした Chrome を使う。Google Chrome が要る（CHROME_PATH で変えられる）。
@@ -15,6 +15,7 @@ import { createReadStream, existsSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
 import { extname, join, resolve } from 'node:path';
+import * as nip17 from 'nostr-tools/nip17';
 import * as nip19 from 'nostr-tools/nip19';
 import * as nip59 from 'nostr-tools/nip59';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure';
@@ -315,6 +316,31 @@ async function inbox(secret) {
 }
 const photosAt = async (friend) => (await inbox(friend.secret)).filter((r) => r.kind === 15);
 
+/** 鍵だけの友だちから、この公開鍵へ手紙を1通送る。 */
+async function sendFrom(friend, to, words) {
+  await fetch(`${RELAY}/_trust`, { method: 'POST', body: JSON.stringify({ pubkey: friend.hex }) });
+  const wrap = nip17.wrapEvent(friend.secret, { publicKey: to }, words);
+  await new Promise((ok, fail) => {
+    const ws = new WebSocket(`ws://localhost:${RELAY_PORT}`);
+    const timer = setTimeout(() => (ws.close(), fail(new Error('リレーが答えない'))), 5000);
+    ws.on('message', (raw) => {
+      const m = JSON.parse(raw.toString());
+      if (m[0] === 'AUTH') {
+        const auth = finalizeEvent(
+          { kind: 22242, created_at: Math.floor(Date.now() / 1000), tags: [['relay', `ws://localhost:${RELAY_PORT}`], ['challenge', m[1]]], content: '' },
+          friend.secret,
+        );
+        ws.send(JSON.stringify(['AUTH', auth]));
+      } else if (m[0] === 'OK' && m[1] !== wrap.id) ws.send(JSON.stringify(['EVENT', wrap]));
+      else if (m[0] === 'OK') {
+        clearTimeout(timer);
+        ws.close();
+        m[2] ? ok() : fail(new Error(`送れない：${m[3]}`));
+      }
+    });
+  });
+}
+
 /** 画面の操作だけで「アカウントを追加」を押す（ページは読み直さない）。アカウントが1つの間は、切り替えのボタンが出ないので設定から。 */
 async function startAdding(page) {
   await page.getByRole('tab', { name: /^設定/ }).click();
@@ -560,7 +586,7 @@ async function mover(browser) {
   const p = u.page;
   await createPlain(p);
   u.hex = await nameSelf(p, 'テストA');
-  await befriend(p, 'ともだちC');
+  u.friend = await befriend(p, 'ともだちC');
   await say(p, 'ひっこし前の手紙');
   await pickPhoto(p);
   await p.locator('img[alt="写真"]').first().waitFor({ timeout: 15000 });
@@ -572,7 +598,7 @@ async function mover(browser) {
 }
 
 /** 古いアカウントから引っ越しを始め、新しいアカウントが開くまで進める。 */
-async function move(u, beforeStart = async () => {}) {
+async function move(u, beforeStart = async () => {}, beforeOpen = async () => {}) {
   const p = u.page;
   await p.goto(ORIGIN + '/settings/account');
   await waitText(p, '新しいアカウントに引っ越す');
@@ -580,6 +606,7 @@ async function move(u, beforeStart = async () => {}) {
   await button(p, '新しいアカウントに引っ越す').click();
   await p.getByTestId('dialog').getByRole('button', { name: '引っ越す', exact: true }).click();
   await waitText(p, '新しいアカウントに引っ越します', 60000);
+  await beforeOpen();
   await button(p, 'この端末で使う').click();
   await button(p, 'パスキーを使わずに始める').click();
   await waitOpen(p);
@@ -710,6 +737,45 @@ async function moveSaveFails(browser) {
   await assertPersisted(u, done);
 }
 
+async function moveLateMessage(browser) {
+  const u = await mover(browser);
+  // 履歴を取った後、新しいアカウントが開く前に、古い公開鍵あてに1通届く。
+  await move(u, undefined, () => sendFrom(u.friend, u.hex, 'ひっこし中の手紙'));
+  await moveOutcome(u, 40000);
+  const s = await moveState(u);
+  assert(s.deleted && !s.onDevice, `引っ越しが終わらない。${stateText(u, s)}`);
+  assert(s.now.texts.includes('ひっこし中の手紙'), `引っ越し中に届いた手紙が新しいアカウントに無い。${stateText(u, s)}`);
+  assert(!s.missing.length && s.extra.length === 1, `元の履歴と手紙1通にならない。${stateText(u, s)}`);
+  await u.page.goto(ORIGIN + '/');
+  await unlockIfAsked(u.page);
+  await openChatFromList(u.page, 'ともだちC');
+  await waitText(u.page, 'ひっこし中の手紙');
+}
+
+async function moveFullMailbox(browser) {
+  const u = await mover(browser);
+  const other = await befriend(u.page, 'ともだちD');
+  const refused = { count: 0 };
+  // ともだちC あての知らせだけ、リレーの「受信箱が満杯」の断りに差し替える。
+  await u.context.routeWebSocket(new RegExp(`localhost:${RELAY_PORT}`), (ws) => {
+    const server = ws.connectToServer();
+    ws.onMessage((raw) => {
+      const m = JSON.parse(raw);
+      if (m[0] === 'EVENT' && m[1].tags.some((t) => t[0] === 'p' && t[1] === u.friend.hex)) {
+        refused.count++;
+        ws.send(JSON.stringify(['OK', m[1].id, false, 'rate-limited: the recipient has too many waiting messages']));
+      } else server.send(raw);
+    });
+  });
+  await move(u);
+  await moveOutcome(u, 40000);
+  const s = await moveState(u);
+  const told = (await inbox(other.secret)).filter((r) => r.kind === 10107).length;
+  assert(refused.count === 2, `満杯の友だちへの知らせが2回でない（${refused.count} 回）。${stateText(u, s)}`);
+  assert(told === 1, `ほかの友だちに知らせが届かない（${told} 通）。${stateText(u, s)}`);
+  assert(s.deleted && !s.onDevice && !s.missing.length, `引っ越しが終わらない。${stateText(u, s)}`);
+}
+
 // ---------- 実行 ----------
 
 async function main() {
@@ -737,6 +803,8 @@ async function main() {
     await test('3c', '引っ越し中の GET /<sha256> が中断されても、履歴は失われない', () => moveAborted(browser, 'download'));
     await test('3d', '32MB を超える履歴の引っ越しで、件数が減らない', () => moveLarge(browser));
     await test('3e', '新しいアカウントの保存に失敗したら古いアカウントが残り、「もう一度」で写る', () => moveSaveFails(browser));
+    await test('3f', '引っ越しの間に古いアカウントに届いた手紙が、新しいアカウントにある', () => moveLateMessage(browser));
+    await test('3g', '受信箱が満杯の友だちがいても、ほかの友だちに知らせが届き、引っ越しが終わる', () => moveFullMailbox(browser));
   } finally {
     await browser?.close();
     server?.closeAllConnections?.();

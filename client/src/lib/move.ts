@@ -9,12 +9,16 @@
 // is stored on this device: the open (old) account makes the new key and what goes into the new account
 // (startMove in tegami.tsx), then the app opens an empty account here and holds the job in memory
 // (setPendingMove); the new account, once opened, runs runMove (the effect in tegami.tsx): the history is
-// written and read back, the friends are told from the old key, and only then is the old account deleted.
+// written and read back, the friends are told from the old key, what came to the old key meanwhile is brought
+// over too, and only then is the old account deleted.
 // A step that fails stops there and the old account and its recovery backup stay. A page reload in between
 // loses the job and leaves the old account as it was.
 
+import { makeAuthEvent } from 'nostr-tools/nip42';
 import { getPublicKey, finalizeEvent, verifyEvent, type NostrEvent } from 'nostr-tools/pure';
 
+import { catchUp, type Page } from './catch-up';
+import type { AiGroups } from './ai-actions';
 import type { History } from './history';
 import type { Message } from './tegami';
 import type { Bundle } from './transfer';
@@ -40,6 +44,9 @@ export type PendingMove = {
   newId: string;
   /** The old account's talk, written as the new key's. Kept in memory only. */
   history: History;
+  /** The old account's envelopes already opened (lib/inbox.ts) and its AI invitations: for `collect`. */
+  opened?: Record<string, string>;
+  aiGroups?: AiGroups;
   // What is already done, so a second run does not do it again.
   /** When the notices are dated (the same on every run). */
   at?: number;
@@ -117,7 +124,10 @@ export type MoveSteps = {
   ready(): Promise<void>;
   /** Uploads my stamps again under the new key. */
   stamps(): Promise<void>;
-  tell(friend: string): Promise<boolean>;
+  /** 'full': the friend's mailbox is full, so this notice was not taken. */
+  tell(friend: string): Promise<boolean | 'full'>;
+  /** Reads the old mailbox and adds to the job's history what arrived after the history was taken. */
+  collect(): Promise<void>;
   deleteRelay(): Promise<boolean>;
   deleteBackups(): Promise<void>;
   removeHere(): Promise<void>;
@@ -142,12 +152,28 @@ export async function runMove(job: PendingMove, steps: MoveSteps, alive: () => b
     await run(steps.files);
     await run(steps.ready);
     await run(steps.stamps);
+    // A friend whose mailbox is full holds nobody else back: asked once more after the others, and then
+    // left as told (only that friend can empty the mailbox).
+    const full: string[] = [];
+    const tell = async (friend: string) => {
+      const answer = await run(() => steps.tell(friend));
+      if (!answer) throw new Error('not told');
+      return answer;
+    };
     for (const friend of job.friends) {
       if (job.told.has(friend)) continue;
-      if (!(await run(() => steps.tell(friend)))) throw new Error('not told');
+      if ((await tell(friend)) === 'full') full.push(friend);
+      else job.told.add(friend);
+    }
+    for (const friend of full) {
+      await tell(friend);
       job.told.add(friend);
     }
     if (!job.relayGone) {
+      // What came to the old key meanwhile, stored like the rest.
+      await run(steps.collect);
+      await run(steps.copy);
+      await run(steps.files);
       // Read back once more right before what cannot be undone.
       await run(steps.verify);
       if (!(await run(steps.deleteRelay))) throw new Error('not deleted');
@@ -168,6 +194,88 @@ export async function runMove(job: PendingMove, steps: MoveSteps, alive: () => b
     return 'done';
   } catch {
     return live() ? 'failed' : 'stopped';
+  }
+}
+
+/** How long the relay may stay silent while the old mailbox is read. */
+const SILENCE_MS = 20_000;
+
+/**
+ * Every envelope waiting for this key at one relay. The pool reports the end of the stored events also after
+ * a time limit or a lost connection; this ends only on the relay's own EOSE and throws otherwise, because
+ * what is not read here goes with the old account.
+ */
+export async function readMailbox(url: string, secret: Uint8Array, opts: { open?: (url: string) => WebSocket; silence?: number; wait?: (ms: number) => Promise<void> } = {}): Promise<NostrEvent[]> {
+  const ws = (opts.open ?? ((u: string) => new WebSocket(u)))(url);
+  const found = new Map<string, NostrEvent>();
+  let authId = '';
+  let loggedIn = false;
+  let broken: Error | null = null;
+  let page = { id: '', events: [] as NostrEvent[], closed: null as string | null, ended: false };
+  let heard = () => {};
+  const fail = (why: string) => {
+    broken ??= new Error(why);
+    heard();
+  };
+  ws.onmessage = (e: MessageEvent) => {
+    try {
+      const [type, a, b, c] = JSON.parse(String(e.data));
+      if (type === 'AUTH') {
+        const login = finalizeEvent(makeAuthEvent(url, a), secret);
+        authId = login.id;
+        ws.send(JSON.stringify(['AUTH', login]));
+      } else if (type === 'OK' && a === authId) {
+        if (b) loggedIn = true;
+        else return fail(`login refused: ${c}`);
+      } else if (type === 'EVENT' && a === page.id) page.events.push(b);
+      else if (type === 'EOSE' && a === page.id) page.ended = true;
+      else if (type === 'CLOSED' && a === page.id) {
+        page.ended = true;
+        page.closed = String(b);
+      }
+      heard();
+    } catch {
+      fail('unreadable answer');
+    }
+  };
+  ws.onclose = ws.onerror = () => fail('connection lost');
+  const until = (done: () => boolean) =>
+    new Promise<void>((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout>;
+      const look = () => {
+        clearTimeout(timer);
+        if (done()) resolve();
+        else if (broken) reject(broken);
+        else timer = setTimeout(() => fail('no answer'), opts.silence ?? SILENCE_MS);
+      };
+      heard = look;
+      look();
+    });
+  let pages = 0;
+  let refused: string | null = null;
+  try {
+    await until(() => loggedIn);
+    const me = getPublicKey(secret);
+    await catchUp({
+      seen: new Set(),
+      oldest: Infinity,
+      wait: opts.wait,
+      page: async (before): Promise<Page> => {
+        page = { id: `move${++pages}`, events: [], closed: null, ended: false };
+        ws.send(JSON.stringify(['REQ', page.id, { kinds: [1059], '#p': [me], ...(before === Infinity ? {} : { until: before }) }]));
+        await until(() => page.ended);
+        for (const ev of page.events) found.set(ev.id, ev);
+        refused = page.closed;
+        if (refused === null) ws.send(JSON.stringify(['CLOSE', page.id]));
+        return { events: page.events, closed: page.closed };
+      },
+    });
+    // catchUp gives up quietly when the relay keeps refusing.
+    if (refused !== null) throw new Error(`refused: ${refused}`);
+    return [...found.values()];
+  } finally {
+    ws.onclose = ws.onerror = ws.onmessage = null;
+    ws.close();
   }
 }
 

@@ -63,6 +63,7 @@ function steps(log, fail = new Set()) {
     ready: step('ready'),
     stamps: step('stamps'),
     tell: (friend) => answer(`tell ${friend}`)(),
+    collect: step('collect'),
     deleteRelay: answer('deleteRelay'),
     deleteBackups: step('deleteBackups'),
     removeHere: step('removeHere'),
@@ -70,7 +71,7 @@ function steps(log, fail = new Set()) {
 }
 const run = (job, s, alive = () => true) => M.runMove(job, s, alive, async () => {});
 
-const ALL = ['copy', 'verify', 'files', 'ready', 'stamps', 'tell f1', 'tell f2', 'tell f3', 'verify', 'deleteRelay', 'deleteBackups', 'verify', 'removeHere'];
+const ALL = ['copy', 'verify', 'files', 'ready', 'stamps', 'tell f1', 'tell f2', 'tell f3', 'collect', 'copy', 'files', 'verify', 'deleteRelay', 'deleteBackups', 'verify', 'removeHere'];
 
 test('the steps run in order', async () => {
   const log = [];
@@ -79,7 +80,7 @@ test('the steps run in order', async () => {
 });
 
 test('a step that fails stops the move there, and nothing of the old account is removed', async () => {
-  for (const name of ['copy', 'verify', 'files', 'ready', 'stamps', 'tell f1', 'tell f2', 'deleteRelay']) {
+  for (const name of ['copy', 'verify', 'files', 'ready', 'stamps', 'tell f1', 'tell f2', 'collect', 'deleteRelay']) {
     const log = [];
     const job = newJob();
     assert.equal(await run(job, steps(log, new Set([name]))), 'failed', name);
@@ -105,7 +106,82 @@ test('running it again after the relay account is gone does not ask the relay or
   assert.equal(await run(job, steps([], new Set(['removeHere']))), 'failed');
   const log = [];
   assert.equal(await run(job, steps(log)), 'done');
-  assert.deepEqual(log, ['copy', 'verify', 'files', 'ready', 'stamps', 'verify', 'removeHere']);
+  assert.deepEqual(log, ['copy', 'verify', 'files', 'ready', 'stamps', 'verify', 'removeHere']); // no mailbox left to read
+});
+
+test('what came to the old key meanwhile is stored and read back before the old account goes', async () => {
+  const job = newJob([]);
+  const stored = new Set();
+  const s = steps([]);
+  s.collect = async () => void (job.history = { ...job.history, messages: [...job.history.messages, msg('late')] });
+  s.copy = async () => job.history.messages.forEach((m) => stored.add(m.id));
+  s.deleteRelay = async () => stored.has('late');
+  assert.equal(await run(job, s), 'done');
+});
+
+test('a friend whose mailbox is full holds nobody back: asked once more after the others, then left', async () => {
+  const log = [];
+  const job = newJob();
+  const s = steps(log);
+  s.tell = async (friend) => (log.push(`tell ${friend}`), friend === 'f1' ? 'full' : true);
+  assert.equal(await run(job, s), 'done');
+  assert.deepEqual(log.filter((x) => x.startsWith('tell')), ['tell f1', 'tell f2', 'tell f3', 'tell f1']);
+  assert.deepEqual([...job.told].sort(), ['f1', 'f2', 'f3']);
+});
+
+test('no answer on the second try stops the move, and that friend is asked again next time', async () => {
+  const job = newJob(['f1', 'f2']);
+  let f1 = 0;
+  const s = steps([]);
+  s.tell = async (friend) => (friend === 'f1' ? (++f1 === 1 ? 'full' : false) : true);
+  assert.equal(await run(job, s), 'failed');
+  assert.deepEqual([...job.told], ['f2']);
+  assert.equal(job.relayGone, false);
+});
+
+/** A relay with these envelopes that asks for a login and hands out `most` per request, newest first. */
+function fakeRelay(events, { most = 2, eose = true, refuse = 0, reason = 'rate-limited: slow down' } = {}) {
+  const asked = [];
+  const open = () => {
+    const ws = {
+      close() {},
+      send(text) {
+        const [type, a, filter] = JSON.parse(text);
+        const say = (...m) => queueMicrotask(() => ws.onmessage?.({ data: JSON.stringify(m) }));
+        if (type === 'AUTH') return say('OK', a.id, true, '');
+        if (type !== 'REQ') return;
+        asked.push(filter);
+        if (refuse && refuse--) return say('CLOSED', a, reason);
+        for (const e of events.filter((e) => e.created_at <= (filter.until ?? Infinity)).sort((x, y) => y.created_at - x.created_at).slice(0, most)) say('EVENT', a, e);
+        if (eose) say('EOSE', a);
+      },
+    };
+    queueMicrotask(() => ws.onmessage({ data: JSON.stringify(['AUTH', 'challenge']) }));
+    return ws;
+  };
+  return { asked, open };
+}
+const envelopes = [1, 2, 3, 4, 5].map((i) => ({ id: `e${i}`, created_at: i }));
+const key = new Uint8Array(32).fill(5);
+const noWait = async () => {};
+
+test('the old mailbox is read to its end, page by page, waiting while the relay is rate-limited', async () => {
+  const relay = fakeRelay(envelopes, { refuse: 1 });
+  const got = await M.readMailbox('wss://relay.test', key, { open: relay.open, wait: noWait });
+  assert.deepEqual(got.map((e) => e.id).sort(), ['e1', 'e2', 'e3', 'e4', 'e5']);
+});
+
+test('reading the old mailbox fails when the relay sends no EOSE, refuses, or cannot be reached', async () => {
+  const silent = fakeRelay(envelopes, { eose: false });
+  await assert.rejects(M.readMailbox('wss://relay.test', key, { open: silent.open, silence: 50 }), /no answer/);
+  const refusing = fakeRelay(envelopes, { refuse: 1, reason: 'error: broken' });
+  await assert.rejects(M.readMailbox('wss://relay.test', key, { open: refusing.open }), /refused/);
+  const gone = () => {
+    const ws = { close() {}, send() {} };
+    queueMicrotask(() => ws.onclose());
+    return ws;
+  };
+  await assert.rejects(M.readMailbox('wss://relay.test', key, { open: gone }), /connection lost/);
 });
 
 test('a recovery backup that cannot be deleted is tried a few times and does not hold the rest back', async () => {
