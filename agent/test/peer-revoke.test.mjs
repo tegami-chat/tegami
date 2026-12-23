@@ -74,6 +74,14 @@ try {
     check(`${what} by a clock far ahead: a grant given after it was heard counts`, !!ai.peerGrant(other));
   }
   {
+    // Both from a clock that is ahead: their own dates still tell which was said first.
+    const { ai, grant, revoke } = setup();
+    const t = now();
+    ai.receive(revoke(t + 86400));
+    ai.receive(grant(t + 86000));
+    check('both from a clock far ahead, newest first: not allowed', !ai.peerGrant(other));
+  }
+  {
     // An earlier version saved the time ahead as it came.
     const { ai, grant, again } = setup();
     const t = now();

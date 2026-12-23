@@ -526,6 +526,7 @@ export class Agent {
     // A time ahead saved by an earlier version would hold back every grant until then: it counts as now.
     const back = Object.entries(this.state.peerTakenBack ?? {});
     if (back.some(([, at]) => at > now)) {
+      this.state.peerTakenBackAhead = { ...Object.fromEntries(back.filter(([, at]) => at > now)), ...this.state.peerTakenBackAhead };
       this.state.peerTakenBack = Object.fromEntries(back.map(([k, at]) => [k, Math.min(at, now)]));
       this.saveState();
     }
@@ -1805,7 +1806,7 @@ export class Agent {
       }
       this.state.peerRevokeSeen = { ...this.state.peerRevokeSeen, [key]: [...heard, rumor.id].slice(-50) };
       // Only when first heard, and never ahead of then: a grant given afterwards must count.
-      this.#takenBack(key, at);
+      this.#takenBack(key, at, rumor.created_at);
     }
   }
 
@@ -1813,14 +1814,18 @@ export class Agent {
    * Remembers when a permission (or all of them, '*') was taken back: the relay hands the newest
    * envelope over first and keeps both for a while, so the earlier grant arrives after it.
    */
-  #takenBack(peer, at) {
+  #takenBack(peer, at, raw) {
     this.state.peerTakenBack = { ...this.state.peerTakenBack, [peer]: Math.max(at, this.state.peerTakenBack?.[peer] ?? 0) };
+    // The date as written, where the revoking clock was ahead.
+    if (raw > at) this.state.peerTakenBackAhead = { ...this.state.peerTakenBackAhead, [peer]: Math.max(raw, this.state.peerTakenBackAhead?.[peer] ?? 0) };
   }
 
   #takenBackSince(peer, at) {
+    // A grant dated ahead comes from a fast clock too: it is held against the date as written.
+    const ahead = at > Math.floor(Date.now() / 1000);
     return [peer, '*'].some((k) => {
       const back = this.state.peerTakenBack?.[k];
-      return back !== undefined && at <= back;
+      return (back !== undefined && at <= back) || (ahead && at <= (this.state.peerTakenBackAhead?.[k] ?? 0));
     });
   }
 
