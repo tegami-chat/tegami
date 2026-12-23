@@ -29,7 +29,7 @@ export function AiMarkScreen({ layer, id }: { layer?: string; id?: string }) {
     <SettingsPage>
       <PageTitle title="AIが書いたと表示する" />
       <SettingsSection first>
-        <ChoiceRow label={`${layer === 'ai' ? 'すべての友だちAI' : 'この友だちAI'}と同じ（${above}）`} selected={choice === 'follow'} onPress={() => pick('follow')} testID="mark-follow" />
+        <ChoiceRow label={`${layer === 'ai' ? 'すべての友だちAI' : '友だちAIの設定'}と同じ（${above}）`} selected={choice === 'follow'} onPress={() => pick('follow')} testID="mark-follow" />
         <ChoiceRow label="表示する" selected={choice === 'on'} onPress={() => pick('on')} testID="mark-on" />
         <ChoiceRow label="表示しない" selected={choice === 'off'} onPress={() => pick('off')} testID="mark-off" />
       </SettingsSection>

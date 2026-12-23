@@ -7,7 +7,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { AiBadge } from '@/components/ai-badge';
 import { Palette, usePalette } from '@/constants/theme';
-import { HOLD_TITLES, holdExplain } from '@/lib/ai-hold';
+import { holdExplain, holdTitle } from '@/lib/ai-hold';
 import { aiMarkWanted, useAiMark } from '@/lib/ai-mark';
 import { useAiAsk } from '@/lib/ai-permissions';
 import { personName, useTegami } from '@/lib/tegami';
@@ -25,13 +25,12 @@ export function AiProposals() {
 
   if (hold) {
     const ai = personName(hold.ai, contacts);
-    const known = contacts.some((x) => x.pubkey === hold.to);
     const to = personName(hold.to, contacts);
     return (
       <View style={s.overlay} role="dialog" aria-modal testID="ai-hold">
         <View style={s.card}>
-          <Text style={s.title}>{HOLD_TITLES[hold.reason]}</Text>
-          <Text style={s.explain}>{holdExplain(ai, to, known)}</Text>
+          <Text style={s.title}>{holdTitle(hold)}</Text>
+          <Text style={s.explain}>{holdExplain(ai, to, hold.why)}</Text>
           <View style={s.box}>
             <Text style={s.content} numberOfLines={8}>
               {hold.text}

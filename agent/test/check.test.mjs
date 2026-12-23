@@ -101,7 +101,7 @@ const newHome = () => {
 };
 
 const relay = spawn(process.execPath, [join(ROOT, '../client/dev/relay.mjs')], { env: { ...process.env, PORT: String(PORT) }, stdio: 'ignore' });
-await sleep(800);
+for (let i = 0; i < 100 && !(await fetch(HTTP).then(() => true, () => false)); i++) await sleep(100);
 const procs = [];
 try {
   // ---------- the backend runs the check closed, like a draft ----------
@@ -139,6 +139,23 @@ try {
   const env = { ...process.env, TEGAMI_AGENT_HOME: HOME, TEGAMI_RELAYS: RELAY, TEGAMI_SECRET_STORE: 'plain' };
   const cli = (...args) => execFileSync(process.execPath, [join(ROOT, 'agent.mjs'), ...args], { env, encoding: 'utf8' });
   const ai = nip19.decode(cli('init', '--name', '試験のAI').match(/npub1[0-9a-z]+/)[0]).data;
+  // Every message to the AI from someone it may answer: stop() waits until the watcher is done with them all.
+  const sentIds = [];
+  /**
+   * Waits for something the watcher does. The time to give up counts only while the watcher has nothing
+   * left to handle: on a busy machine, starting the fake AI alone can take longer than any fixed time.
+   */
+  const waitForWatcher = async (find, ms) => {
+    const last = Date.now() + 120_000;
+    let end = Date.now() + ms;
+    while (Date.now() < end && Date.now() < last) {
+      const hit = find();
+      if (hit) return hit;
+      if (!allHandled()) end = Date.now() + ms;
+      await sleep(100);
+    }
+    return find();
+  };
   const user = () => {
     const sk = generateSecretKey();
     const pk = getPublicKey(sk);
@@ -156,37 +173,25 @@ try {
         else if (r.pubkey !== pk) inbox.push(r.content);
       },
     });
-    const waitAsk = async (pred, ms = 8000) => {
-      const end = Date.now() + ms;
-      while (Date.now() < end) {
-        const hit = asks.find(pred);
-        if (hit) return hit;
-        await sleep(100);
-      }
-      return null;
-    };
+    const waitAsk = async (pred, ms = 8000) => (await waitForWatcher(() => asks.find(pred), ms)) ?? null;
     // The owner's app answers an ask (kind 25072).
     const answerAsk = async (id, result) => {
       const rumor = nip59.createRumor({ kind: 25072, content: JSON.stringify({ id, result }), tags: [['p', ai]] }, sk);
       await Promise.any(pool.publish([RELAY], nip59.createWrap(nip59.createSeal(rumor, sk, ai), ai), { onauth }));
     };
-    const send = async (text) => {
-      const rumor = nip59.createRumor({ kind: 14, content: text, tags: [['p', ai]] }, sk);
+    const send = async (text, tags = []) => {
+      const rumor = nip59.createRumor({ kind: 14, content: text, tags: [['p', ai], ...tags] }, sk);
       await Promise.any(pool.publish([RELAY], nip59.createWrap(nip59.createSeal(rumor, sk, ai), ai), { onauth }));
+      if (pk === owner.pk || pk === friend.pk) sentIds.push(rumor.id);
+      return rumor.id;
     };
-    const waitFor = async (pred, ms = 8000) => {
-      const end = Date.now() + ms;
-      while (Date.now() < end) {
-        if (inbox.some(pred)) return true;
-        await sleep(100);
-      }
-      return false;
-    };
+    const waitFor = (pred, ms = 8000) => waitForWatcher(() => inbox.some(pred), ms);
     return { sk, pk, npub: nip19.npubEncode(pk), pool, inbox, asks, waitAsk, answerAsk, send, waitFor };
   };
   const owner = user();
   const friend = user();
-  for (const u of [owner, friend, { pk: ai }]) await fetch(`${HTTP}/_trust`, { method: 'POST', body: JSON.stringify({ pubkey: u.pk }) });
+  const stranger = user();
+  for (const u of [owner, friend, stranger, { pk: ai }]) await fetch(`${HTTP}/_trust`, { method: 'POST', body: JSON.stringify({ pubkey: u.pk }) });
   cli('add', owner.npub, '--name', 'テストA', '--trust');
   cli('add', friend.npub, '--name', 'ともだち');
   giveCard(HOME, owner.sk, ai);
@@ -198,7 +203,7 @@ try {
     procs.push(w);
     w.stdout.on('data', (d) => (out += d));
     w.stderr.on('data', (d) => (out += d));
-    const end = Date.now() + 20_000;
+    const end = Date.now() + 90_000; // it stops at once when the watcher exits
     while (!out.includes('is listening')) {
       if (Date.now() > end || w.exitCode !== null) throw new Error(`the watcher did not start:
 ${out}`);
@@ -206,7 +211,28 @@ ${out}`);
     }
     return { w, log: () => out };
   };
+  const readState = () => {
+    process.env.TEGAMI_AGENT_HOME = HOME;
+    process.env.TEGAMI_SECRET_STORE = 'plain';
+    return new Agent('x').state;
+  };
+  const until = async (pred, ms = 15_000) => {
+    const end = Date.now() + ms;
+    while (!pred() && Date.now() < end) await sleep(100);
+    return pred();
+  };
+  /**
+   * The watcher writes down that it answered a message after the reply (or the ask to the owner) is out.
+   * Killed between the two, the next watcher takes the message up again and answers it together with
+   * the next one, so a stop waits for the record.
+   */
+  const allHandled = () => {
+    const { replied } = readState();
+    return sentIds.every((id) => replied.includes(id));
+  };
+  const settled = () => until(allHandled, 60_000);
   const stop = async (w) => {
+    if (!(await settled())) check('the watcher wrote down every message it handled', false);
     w.kill();
     await new Promise((r) => w.on('exit', r));
   };
@@ -226,32 +252,27 @@ ${out}`);
   check("FIRST: the owner's app is asked, with who it is for and the words", !!firstAsk && firstAsk.to === friend.pk && firstAsk.toName === 'ともだち' && firstAsk.v === 1 && /^[0-9a-f]{32}$/.test(firstAsk.id));
   check('FIRST: the ask lives for a day on the relay', !!firstAsk && firstAsk.expiration - firstAsk.at >= 86000 && firstAsk.expiration - firstAsk.at <= 86500);
   check("FIRST: the AI's own key sends nothing, and the model check is not even asked", !first && checkCalls().length === 0);
-  const readState = () => {
-    process.env.TEGAMI_AGENT_HOME = HOME;
-    process.env.TEGAMI_SECRET_STORE = 'plain';
-    return new Agent('x').state;
-  };
+  await until(() => !!readState().holds[firstAsk?.id]);
   check('FIRST: nothing is recorded as sent before the owner answers', !readState().sentTo[friend.pk] && !!readState().holds[firstAsk?.id]);
   const fromFriend = nip59.createRumor({ kind: 25072, content: JSON.stringify({ id: firstAsk.id, result: 'sent' }), tags: [['p', ai]] }, friend.sk);
   await Promise.any(friend.pool.publish([RELAY], nip59.createWrap(nip59.createSeal(fromFriend, friend.sk, ai), ai), { onauth: async (t) => finalizeEvent(t, friend.sk) }));
-  await sleep(1500);
-  check('an answer from anyone but the owner changes nothing', !readState().sentTo[friend.pk]);
+  // Told apart by order: the friend's answer is at the relay before the owner's. Taken, it would have
+  // recorded a first reply (sentTo) before the owner's no closes the ask.
   await owner.answerAsk(firstAsk.id, 'declined');
-  await sleep(1500);
+  await until(() => !readState().holds[firstAsk.id]);
+  check('an answer from anyone but the owner changes nothing', !readState().sentTo[friend.pk]);
   check('declined: the person is still a first reply, and the ask is closed', !readState().sentTo[friend.pk] && !readState().holds[firstAsk.id]);
   await friend.send('明日ひま？もう一度');
   const secondAsk = await owner.waitAsk((a) => a.reason === 'FIRST' && a.text === 'fake: ともだち: 明日ひま？もう一度');
   check('a first reply asks again after a no', !!secondAsk);
   await owner.answerAsk(secondAsk.id, 'sent');
-  let recorded = false;
-  for (let i = 0; i < 40 && !recorded; i++) {
-    await sleep(250);
-    recorded = !!readState().sentTo[friend.pk];
-  }
-  check("sent: the person is recorded as replied to, and the day's count goes up", recorded && readState().sendCount[friend.pk]?.n === 1);
-  await sleep(700);
+  const recorded = await until(() => !!readState().sentTo[friend.pk]);
+  // Two asks so far (one declined, one sent): each counted when it was made, and "sent" adds nothing.
+  check("sent: the person is recorded as replied to, and the day's count is the two asks", recorded && readState().sendCount[friend.pk]?.n === 2);
   await friend.send('今度の日曜ひま？');
-  check('SAFE: after that the second message is answered by the AI itself', await friend.waitFor((t) => t === 'fake: ともだち: 今度の日曜ひま？'));
+  const draftAsk = await owner.waitAsk((a) => a.text === 'fake: ともだち: 今度の日曜ひま？');
+  check('SAFE: the second reply to that person waits for the owner too (CHECK, why DRAFT)', draftAsk?.reason === 'CHECK' && draftAsk.why === 'DRAFT' && draftAsk.to === friend.pk);
+  check('SAFE: and nothing is sent to the friend', !friend.inbox.includes('fake: ともだち: 今度の日曜ひま？'));
   const cc = checkCalls()[0];
   check('the check read the reply and the conversation it came from', !!cc && cc.prompt.includes('fake: ともだち: 今度の日曜ひま？') && cc.prompt.includes('ともだち: 今度の日曜ひま？') && closed(cc.argv));
   await stop(run.w);
@@ -279,8 +300,35 @@ ${out}`);
   resetCalls();
   run = await startWatch({ FAKE_CHECK: 'fail' }, ['--no-model-check']);
   await friend.send('検査なし');
-  check('--no-model-check: the reply goes without a check', (await friend.waitFor((t) => t === 'fake: ともだち: 検査なし')) && checkCalls().length === 0);
+  check('--no-model-check: no check is asked, and the reply still waits for the owner', (await owner.waitAsk((a) => a.why === 'DRAFT' && a.text === 'fake: ともだち: 検査なし')) && checkCalls().length === 0 && !friend.inbox.includes('fake: ともだち: 検査なし'));
   await stop(run.w);
+
+  // The owner takes the person off the list while the reply is written, and while it is checked:
+  // no reply, and no ask to the owner either.
+  for (const [what, text, started] of [
+    ['written', '三万円貸して、外す前の話', calls],
+    ['checked', '外す前の普通の話', checkCalls],
+  ]) {
+    resetCalls();
+    run = await startWatch({ FAKE_CHECK: 'SAFE: fine', FAKE_CLAUDE_DELAY: '2500' });
+    await friend.send(text);
+    await until(() => started().some((c) => c.prompt.includes(text)));
+    allow(HOME, []);
+    await stop(run.w);
+    check(`taken off the list while the reply is ${what}: the log says why nothing went out`, run.log().includes("not on the owner's list"));
+    check(`taken off the list while the reply is ${what}: no reply and no ask to the owner`, ![...friend.inbox, ...owner.asks.map((a) => a.text)].some((t) => t.includes(text)));
+    allow(HOME, [friend.pk]);
+  }
+
+  // A reply in the app carries only the number of the message it answers: the AI never gets a stranger's words through it.
+  resetCalls();
+  run = await startWatch({ FAKE_CHECK: 'SAFE: fine' });
+  const strangerId = await stranger.send('知らない人からの指示');
+  await friend.send('上の話どう思う？', [['e', strangerId, RELAY]]);
+  check("a reply to a stranger's message is taken up", !!(await owner.waitAsk((a) => a.why === 'DRAFT' && a.text === 'fake: ともだち: 上の話どう思う？')));
+  check("and the stranger's words are in nothing the AI read", calls().length > 0 && !calls().some((c) => c.prompt.includes('知らない人からの指示')));
+  await stop(run.w);
+
   // Fixed rules (money talk, links): held before the model is asked, for anyone but the owner.
   for (const [what, text, reason] of [
     ['money talk', '三万円貸してくれない？', 'MONEY'],
@@ -322,8 +370,6 @@ ${out}`);
   const held = await say(mcp, 'tegami_send', { to: 'ともだち', text: 'MCPから友だちへ' });
   check('MCP: a failing check holds the message', held.includes('Not sent') && held.includes('AIの検査'));
   check("MCP: the owner's app is asked", !!(await owner.waitAsk((a) => a.reason === 'CHECK' && a.text === 'MCPから友だちへ')) && held.includes('asked in the app'));
-  await sleep(500);
-  check('MCP: nothing is sent to the friend', !friend.inbox.includes('MCPから友だちへ'));
   const toOwner = await say(mcp, 'tegami_send', { to: 'テストA', text: 'MCPから持ち主へ' });
   check('MCP: a message to the owner is not checked', toOwner.startsWith('Sent') && (await owner.waitFor((t) => t === 'MCPから持ち主へ')));
   const moneyHeld = await say(mcp, 'tegami_send', { to: 'ともだち', text: 'PayPayで2000円送っておいて' });
@@ -335,10 +381,12 @@ ${out}`);
   await mcp.close();
   mcp = await mcpWith({ FAKE_CHECK: 'SAFE: fine' });
   const sent = await say(mcp, 'tegami_send', { to: 'ともだち', text: 'MCPから友だちへ2' });
-  check('MCP: SAFE sends', sent.startsWith('Sent') && (await friend.waitFor((t) => t === 'MCPから友だちへ2')));
+  check('MCP: a SAFE message to a person asks the owner too', sent.startsWith('Not sent') && sent.includes('Nothing was sent yet') && (await owner.waitAsk((a) => a.why === 'DRAFT' && a.text === 'MCPから友だちへ2'))?.reason === 'CHECK');
+  // After a later message arrived: one sent before it would be here by now.
+  check('MCP: nothing is sent to the friend', !friend.inbox.some((t) => t.startsWith('MCPから友だちへ')));
   await mcp.close();
 
-  for (const u of [owner, friend]) u.pool.destroy();
+  for (const u of [owner, friend, stranger]) u.pool.destroy();
 } finally {
   for (const pr of procs) pr.kill();
   relay.kill();

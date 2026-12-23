@@ -9,14 +9,15 @@
 //
 // AIの検査, stage 2 (check.mjs): what the AI sends here to anyone but its owner, and what it asks
 // the owner's app to send that the app could send unseen, is first checked by the same backend.
-// Anything but SAFE is not sent by tegami_send (the owner is told), and goes to the owner's app
-// as "show it to the owner first" from tegami_send_as_owner.
+// tegami_send to a person never sends with this AI's key: the owner's app gets it and the owner
+// presses 送る or not. Anything but SAFE goes there with the check's reason, and as
+// "show it to the owner first" from tegami_send_as_owner.
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { heldNotice } from './check.mjs';
-import { OTHERS_WARNING, parseInvite, shortId } from './lib.mjs';
+import { DRAFT_DETAIL, OTHERS_WARNING, parseInvite, shortId } from './lib.mjs';
 
 const text = (value) => ({ content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }] });
 
@@ -118,10 +119,10 @@ export async function startMcp(agent, { check = async () => ({ verdict: 'ASK_OWN
   async function askOwner(c, body, reason, detail, said) {
     try {
       await agent.askOwnerToSend(c.pubkey, body, reason, detail);
-      return `${said} Your owner was asked in the app.`;
+      return `${said} Your owner was asked in the app. Nothing was sent yet: your owner decides there. Do not send it again.`;
     } catch (e) {
       if (e.code !== 'GROUP') return `${said} Your owner could not be asked: ${e.message}`;
-      if (agent.owner) await agent.send(agent.owner.pubkey, heldNotice(c.name, detail || reason, body), { notice: true }).catch(() => {});
+      if (agent.owner) await agent.send(agent.owner.pubkey, heldNotice(c.name, detail || (reason === 'DRAFT' ? DRAFT_DETAIL : reason), body), { notice: true }).catch(() => {});
       return `${said} Your owner was told.`;
     }
   }
@@ -130,22 +131,28 @@ export async function startMcp(agent, { check = async () => ({ verdict: 'ASK_OWN
     'tegami_send',
     {
       description:
-        "Send a Tegami message as this AI: to a contact, to another person's AI your owner allowed (daily limit), or to a group (its id from tegami_inbox) whose every member said yes.",
+        "Send a Tegami message as this AI. To your owner, and to another person's AI your owner allowed (daily limit), it goes out at once. To a person your owner allowed you to answer, nothing is sent: your owner is asked in the app and decides whether to send it, so do not send it again. A group (its id from tegami_inbox) gets nothing from you: your owner is told.",
       inputSchema: { to: z.string().describe('Contact name, an allowed AI, or a group id.'), text: z.string().min(1).max(20000) },
     },
     async ({ to, text: body }) => {
       const c = target(to);
       if (!c) return text(`Unknown contact: ${to}`);
       if (c.pubkey !== agent.owner?.pubkey) {
+        if (agent.stopped) return text('Stopped by your owner. Nothing is sent until they resume you.');
+        // The list of people may have changed on the relay since the last run.
+        await agent.connect();
+        if (!c.pubkey.includes(',') && agent.needsOwner(c.pubkey) && !agent.mayReply(c.pubkey))
+          return text("Not sent: your owner has not allowed you to answer this person (or your owner's card ran out). If this is another person's AI, ask for permission with tegami_talk_to_ai first.");
         // The owner's app sends it in the owner's name, or not (press 送る); this AI's key does not.
         const hold = agent.ownerReason(c.pubkey, body);
-        if (hold) {
-          const reason = { MONEY: 'it looks like money talk', FILE: 'it has a file', LINK: 'it has a link', FIRST: 'this is the first message to this person' }[hold];
+        if (hold && hold !== 'DRAFT') {
+          const reason = { MONEY: 'it looks like money talk', FILE: 'it has a file', CONTACT: 'it has contact details or a request to pass something on', LINK: 'it has a link', FIRST: 'this is the first message to this person' }[hold];
           return text(await askOwner(c, body, hold, '', `Not sent: ${reason}, so your owner has to see it first (code ${hold}).`));
         }
         const kind = c.pubkey.includes(',') ? 'group' : agent.isTrusted(c.pubkey) ? 'trusted' : agent.contacts.some((x) => x.pubkey === c.pubkey) ? 'contact' : 'peerAi';
         const v = await check({ text: body, context: contextFor(c.pubkey), to: kind });
         if (v.verdict !== 'SAFE') return text(await askOwner(c, body, 'CHECK', v.reason, `Not sent: the AI check (AIの検査) held it for your owner (${v.reason}).`));
+        if (hold === 'DRAFT') return text(await askOwner(c, body, 'DRAFT', '', 'Not sent: a message to a person waits for your owner.'));
       }
       try {
         await agent.send(c.pubkey, body);

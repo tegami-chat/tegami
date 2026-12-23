@@ -14,7 +14,7 @@
 // a record written now in plain text would undo the encryption.
 
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'node:crypto';
-import { chmodSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 /** Files that hold what people wrote: never on disk unencrypted. */
@@ -62,6 +62,7 @@ export class Vault {
     this.keyOf = keyOf;
     this._key = null;
     this.noted = new Set();
+    dropLeftParts(dir);
     // Where the one-line notes go (the watcher points this at its log).
     this.say = (text) => console.error(text);
   }
@@ -154,11 +155,51 @@ export class Vault {
   }
 }
 
-function writePrivate(path, value) {
-  writeFileSync(path, JSON.stringify(value, null, 2));
+/** Takes away the half-written files (replaceFile) of programs that no longer run. */
+function dropLeftParts(dir) {
   try {
-    chmodSync(path, 0o600);
+    for (const f of readdirSync(dir)) {
+      const pid = Number(f.match(/\.json\.(\d+)\.part$/)?.[1]);
+      if (!pid || pid === process.pid) continue;
+      try {
+        process.kill(pid, 0);
+      } catch (e) {
+        if (e.code === 'ESRCH') rmSync(join(dir, f), { force: true });
+      }
+    }
+  } catch {
+    // The folder is not there yet.
+  }
+}
+
+function writePrivate(path, value) {
+  replaceFile(path, JSON.stringify(value, null, 2), 0o600);
+}
+
+/**
+ * Writes a whole file or leaves the old one: the text goes to a file beside it, which then takes
+ * its place. Written straight over the old one, a program stopped halfway (the PC shuts down)
+ * leaves half a file, and a state.json that does not open reads as "answered nobody yet".
+ */
+export function replaceFile(path, text, mode) {
+  // The process number keeps the watcher and the MCP server out of each other's half-written file.
+  const part = `${path}.${process.pid}.part`;
+  writeFileSync(part, text, mode ? { mode } : undefined);
+  try {
+    if (mode) chmodSync(part, mode);
   } catch {
     // Windows: the file sits in the user's own profile folder.
+  }
+  for (let i = 0; ; i++) {
+    try {
+      return renameSync(part, path);
+    } catch (e) {
+      // Windows refuses while another program (the MCP server, a virus scanner) has the file open: a moment later it goes.
+      if (i >= 50 || !['EPERM', 'EACCES', 'EBUSY'].includes(e.code)) {
+        rmSync(part, { force: true });
+        throw e;
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
   }
 }

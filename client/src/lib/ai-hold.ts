@@ -1,11 +1,15 @@
 // A reply my AI friend may not send with its own key (agent/lib.mjs askOwnerToSend): the AI's
-// check stopped it, or it has money, a file or a link, or it is the first reply to that person.
+// check stopped it, or it has money, a file or a link, or it is the first reply to that person, or
+// (why 'DRAFT') it is an ordinary reply: every reply to a friend waits for me.
 // It waits on this device until I press 送る (it is sent in my name, with the mark that an AI wrote
 // it) or 送らない. Not like lib/ai-actions.ts's send ask: the AI does not wait for the answer, and
 // the ask stays on the relay for a day (HOLD_TTL), so a computer that was off still gets it.
 //
-//   AI to me   AI_HOLD_ASK_KIND    {v:1, id, to, toName?, text, reason, detail?, inReplyTo?}
+//   AI to me   AI_HOLD_ASK_KIND    {v:1, id, to, toName?, text, reason, detail?, inReplyTo?, why?}
 //   me to AI   AI_HOLD_RESULT_KIND {id, result: sent | declined | secret | stopped | expired}
+//
+// An ordinary reply travels as reason 'CHECK' with why 'DRAFT', because published apps drop a reason
+// they do not know. Only the string 'DRAFT' is read from why; anything else is ignored.
 //
 // Nothing here widens the gate: I press 送る myself, so the "send without asking" switch is not
 // asked, but a secret is stopped again just before sending, and "すべてオフにする" stops it all.
@@ -25,7 +29,7 @@ export type HoldResult = 'sent' | 'declined' | 'secret' | 'stopped' | 'expired';
 const REASONS: HoldReason[] = ['CHECK', 'MONEY', 'FILE', 'LINK', 'FIRST'];
 
 /** at: when I got it; askAt: when the AI asked (the sent message gets this time, so two devices build the same one). */
-export type AiHold = { id: string; ai: string; to: string; toName?: string; text: string; reason: HoldReason; detail?: string; inReplyTo?: string; at: number; askAt: number };
+export type AiHold = { id: string; ai: string; to: string; toName?: string; text: string; reason: HoldReason; detail?: string; why?: 'DRAFT'; inReplyTo?: string; at: number; askAt: number };
 
 export function parseHoldAsk(content: string): Omit<AiHold, 'ai' | 'at' | 'askAt'> | null {
   try {
@@ -40,6 +44,7 @@ export function parseHoldAsk(content: string): Omit<AiHold, 'ai' | 'at' | 'askAt
       reason: a.reason as HoldReason,
       ...(typeof a.toName === 'string' && a.toName ? { toName: a.toName.slice(0, 60) } : {}),
       ...(typeof a.detail === 'string' && a.detail ? { detail: a.detail.slice(0, 200) } : {}),
+      ...(a.why === 'DRAFT' ? { why: a.why } : {}),
       ...(typeof a.inReplyTo === 'string' && HEX.test(a.inReplyTo) ? { inReplyTo: a.inReplyTo } : {}),
     };
   } catch {
@@ -127,7 +132,15 @@ export const HOLD_TITLES: Record<HoldReason, string> = {
   FIRST: '初めての相手への返事',
 };
 
-/** known: the one it is for is in my friends (otherwise `to` is the short form of the key, with no さん). */
-export function holdExplain(aiName: string, to: string, known: boolean) {
-  return `あなたの名前で、${aiName}が${to}${known ? 'さん' : ''}にメッセージを送ろうとしています。`;
+/** The heading of an ordinary reply my AI wrote (why 'DRAFT'). */
+export const HOLD_TITLE_DRAFT = 'AIが作った下書き';
+
+export function holdTitle(h: Pick<AiHold, 'reason' | 'why'>): string {
+  return h.why === 'DRAFT' ? HOLD_TITLE_DRAFT : HOLD_TITLES[h.reason];
+}
+
+/** No さん after the name: a friend may be called お母さん. */
+export function holdExplain(aiName: string, to: string, why?: AiHold['why']) {
+  if (why === 'DRAFT') return `${aiName}が${to}に送る文を書きました。「送る」を押すと、あなたの名前で届きます。`;
+  return `あなたの名前で、${aiName}が${to}にメッセージを送ろうとしています。`;
 }

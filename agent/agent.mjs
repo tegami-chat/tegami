@@ -50,6 +50,9 @@
 //       Shows or changes this AI friend's settings (settings.json): tools, remember, keepDays,
 //       dailyReplies, mcpContacts, mcpPeerAis, mcpGroups,
 //       modelCheck (AIの検査: the backend checks what goes out unseen by the owner; on by default).
+//   tegami-agent audit
+//       Lists the settings that are riskier than the defaults, and how to put each back. Changes
+//       nothing, connects to nothing, asks no AI. Exit code 1 when there is a warning.
 //   tegami-agent stop | resume
 //       Stops the AI (no replies, nothing sent) until resume. The owner's app can do the same.
 //
@@ -66,8 +69,10 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { autostartCommands, autostartFile, carriedEnv, keepArgs, launchdPlist, systemdUnit } from './autostart.mjs';
 import { aboutOf } from './about.mjs';
-import { BACKENDS, backendLabel, loadBackend, loadKeys, ownEnv, saveBackend, saveKey } from './backends.mjs';
-import { Agent, PAIR_TTL, loadSettings, needsInit, parseInvite, saveSettings, shortId } from './lib.mjs';
+import { runAudit } from './audit.mjs';
+import { BACKENDS, backendLabel, loadBackend, loadKeys, ownEnv, ownerFileNote, saveBackend, saveKey } from './backends.mjs';
+import { Agent, DRAFT_DETAIL, PAIR_TTL, loadSettings, needsInit, parseInvite, saveSettings, shortId } from './lib.mjs';
+import { heldNotice } from './check.mjs';
 import { qrHtml, qrTerminal } from './qr.mjs';
 import { TOOLS_OPEN, createGateway } from './gateway.mjs';
 
@@ -92,7 +97,8 @@ const on = (name) => {
 const agentName = flag('agent') ?? 'claude';
 // Where the computer has no secret store: keep the AI's key and API keys unencrypted, on purpose.
 if (on('insecure-store')) process.env.TEGAMI_INSECURE_STORE = '1';
-const agent = new Agent(agentName);
+// `audit` changes nothing, so no Agent is made for it (making one moves old files to their new form).
+const agent = argv.find((a) => !a.startsWith('--')) === 'audit' ? null : new Agent(agentName);
 // Flags that open something for this run only (settings.json keeps what is chosen for good).
 const runFlags = {
   tools: on('allow-tools') ? true : undefined,
@@ -102,8 +108,8 @@ const runFlags = {
   mcpPeerAis: on('include-ai') ? true : undefined,
   mcpGroups: on('include-groups') ? true : undefined,
 };
-for (const [k, v] of Object.entries(runFlags)) if (v !== undefined) agent.settings[k] = v;
-const gw = createGateway(agent);
+for (const [k, v] of Object.entries(runFlags)) if (agent && v !== undefined) agent.settings[k] = v;
+const gw = agent ? createGateway(agent) : {};
 const { log, runningPid, takeLock, tellAlive, responder, checker, onPair } = gw;
 const keepLockFile = gw.keepLockFile;
 const cmd = argv.shift();
@@ -166,10 +172,28 @@ const commands = {
   },
   async send() {
     needsInit(agent);
-    const to = agent.contact(argv[0] ?? '');
+    const name = argv[0] ?? '';
+    const to = name.includes(',') ? (agent.groupApproved(name) ? { pubkey: name, name: 'group' } : null) : agent.contact(name);
     if (!to) throw new Error(`Unknown contact: ${argv[0]}`);
-    await agent.send(to.pubkey, argv.slice(1).join(' '));
-    console.log(`Sent to ${to.name}`);
+    const body = argv.slice(1).join(' ');
+    // The list of people may have changed on the relay since the last run.
+    await agent.connect();
+    // Only the owner, and another person's AI the owner allowed, get it from this AI's key. The rest
+    // waits for the owner to press send in the app (askOwnerToSend returns once the relay has the ask).
+    const why = agent.ownerReason(to.pubkey, body);
+    if (!why) {
+      await agent.send(to.pubkey, body);
+      console.log(`Sent to ${to.name}`);
+    } else {
+      try {
+        await agent.askOwnerToSend(to.pubkey, body, why);
+        console.log(`Not sent yet: your owner was asked in the app to send it to ${to.name}. Do not send it again.`);
+      } catch (e) {
+        if (e.code !== 'GROUP' || !agent.owner) throw e;
+        await agent.send(agent.owner.pubkey, heldNotice(to.name, why === 'DRAFT' ? DRAFT_DETAIL : why, body), { notice: true });
+        console.log('Not sent: this AI does not write to a group by itself. Your owner was told.');
+      }
+    }
     agent.close();
   },
   async watch() {
@@ -247,6 +271,8 @@ const commands = {
     // The model people see (philosophy #93) follows the backend, unless --label says otherwise.
     agent.init({ model: typeof label === 'string' ? label : backendLabel(b) || agent.profile.model, about: aboutOf(b) });
     console.log(`Backend: ${b.type}${b.model ? ` (${b.model})` : ''}. Shown as: ${agent.profile.model}`);
+    const note = ownerFileNote(b);
+    if (note) console.log(note);
     if (BACKENDS[type].key === true && !loadKeys(agent.dir)[type]) console.log(`Now save the API key: tegami-agent key ${type}`);
     console.log('People who added this AI before see the new model after they read a new QR code (tegami-agent pair).');
     console.log('A watcher that is running uses the new backend after it starts again.');
@@ -281,6 +307,9 @@ const commands = {
       return;
     }
     for (const [k, v] of Object.entries(loadSettings(agent.dir))) console.log(`${k}: ${v}`);
+  },
+  audit() {
+    process.exitCode = runAudit(agentName);
   },
   async stop() {
     // The same as the app's stop: no replies, nothing sent, until resume.
@@ -544,7 +573,7 @@ function autostartUnix(platform, action, logPath) {
 
 const fn = commands[cmd];
 if (!fn) {
-  console.log('Commands: pair, init, invite, add, contacts, send, backend, key, try, setting, stop, resume, watch, keep, autostart, mcp');
+  console.log('Commands: pair, init, invite, add, contacts, send, backend, key, try, setting, audit, stop, resume, watch, keep, autostart, mcp');
   process.exit(cmd ? 1 : 0);
 }
 // .then(fn): a command that throws at once (init where there is no store) is caught here too,

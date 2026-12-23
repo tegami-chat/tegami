@@ -67,7 +67,7 @@ export function settingsTarget(path: string, search: string): { item: SettingsIt
       return { item: 'keys', to: path };
     case path === '/ai':
       return { item: 'ai' };
-    case path === '/ai/level' || path === '/ai/mark':
+    case path === '/ai/level' || path === '/ai/mark' || path === '/ai/people':
       return { item: 'ai', to: { pathname: path, params: { layer: q('layer'), id: q('id') } } };
     case path === '/ai/custom' || path === '/ai/log' || path === '/ai/phone' || path === '/ai/desktop-needed':
       return { item: 'ai', to: path };

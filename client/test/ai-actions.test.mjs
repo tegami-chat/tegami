@@ -113,12 +113,16 @@ test('an ask is handled once', () => {
   assert.equal(A.handledAsk('x'), true);
 });
 
-test('the people my AI may answer: friends who are people, when the account, the AI and the friend each let it read', () => {
-  const on = { all: { read: true }, ais: {}, friends: { [B]: { read: true }, [C]: { read: false } }, peerAis: {} };
+test('the people my AI may answer: friends who are people, when the account, the AI and the friend each let it read and draft', () => {
+  const on = { all: { read: true, draft: true }, ais: {}, friends: { [B]: { read: true, draft: true }, [C]: { read: false, draft: false } }, peerAis: {} };
   assert.deepEqual(A.peopleAiMayAnswer(on, AI, [B, C]), [B]);
   // The chat set to 何もさせない (the friend's switches off) is not on it; a friend nobody picked for follows the account.
   assert.deepEqual(A.peopleAiMayAnswer(on, AI, [C]), []);
   assert.deepEqual(A.peopleAiMayAnswer(on, AI, [ME]), [ME]);
+  // Reading alone, or drafting alone, is not enough.
+  assert.deepEqual(A.peopleAiMayAnswer({ ...on, friends: { [B]: { draft: false } } }, AI, [B]), []);
+  assert.deepEqual(A.peopleAiMayAnswer({ ...on, friends: { [B]: { read: false } } }, AI, [B]), []);
+  assert.deepEqual(A.peopleAiMayRead({ ...on, friends: { [B]: { draft: false } } }, AI, [B]), [B]);
   // The account off, or this AI off: nobody.
   assert.deepEqual(A.peopleAiMayAnswer({ ...on, all: { read: false } }, AI, [B]), []);
   assert.deepEqual(A.peopleAiMayAnswer({ ...on, ais: { [AI]: { read: false } } }, AI, [B]), []);

@@ -27,7 +27,7 @@
 
 import { useSyncExternalStore } from 'react';
 
-import { findMoney, findSecret } from './ai-screen';
+import { findContact, findMoney, findSecret } from './ai-screen';
 import { onSealedChange } from './at-rest';
 import { k, load, rawOf, save } from './storage';
 
@@ -466,19 +466,23 @@ export type AiRequest = {
 };
 
 /** A web address in a text: http(s)://, www., or a bare domain with a common ending. */
-const LINK = /https?:\/\/|www\.|\b[a-z0-9-]+\.(com|net|org|jp|io|co|app|chat|me|ly|gl|xyz|info|biz|link|site|top|dev|page|shop)\b/;
+// The domain's name is looked for behind its dot, so a long run without a dot is not read again
+// from every place in it.
+const LINK = /https?:\/\/|www\.|\.(?<=\b[a-z0-9-]+\.)(com|net|org|jp|io|co|app|chat|me|ly|gl|xyz|info|biz|link|site|top|dev|page|shop)\b/;
 
 /**
- * Photos, videos, files, voice, links and what looks like money: an AI never sends them
- * without the user seeing them first. Money is found by fixed patterns (ai-screen.ts findMoney:
- * accounts, payment apps, crypto, gift cards, words that move money, an amount someone asks for),
- * so the screen says "お金の話に見える文" and never promises every money talk is caught.
+ * Photos, videos, files, voice, links, what looks like money, contact details and requests to
+ * pass something on: an AI never sends them without the user seeing them first. Money is found by
+ * fixed patterns (ai-screen.ts findMoney: accounts, payment apps, crypto, gift cards, words that
+ * move money, an amount someone asks for), so the screen says "お金の話に見える文" and never
+ * promises every money talk is caught. Telephone numbers, mail and postal addresses and errands
+ * are fixed patterns too (findContact).
  */
 export function needsConfirm(content?: AiContent): boolean {
   if (!content) return false;
   if (content.kind !== 'text') return true;
   const t = (content.text ?? '').normalize?.('NFKC').toLowerCase() ?? '';
-  return LINK.test(t) || findMoney(content.text ?? '') !== null;
+  return LINK.test(t) || findMoney(content.text ?? '') !== null || findContact(content.text ?? '') !== null;
 }
 
 export type AiDecision = { verdict: 'allow' | 'ask' | 'deny'; by?: Layer };

@@ -40,11 +40,14 @@ function user(name) {
   const onauth = async (t) => finalizeEvent(t, sk);
   pool.automaticallyAuth = () => onauth;
   const inbox = [];
+  // Asks from the AI to its owner to send a reply (kind 25071).
+  const asks = [];
   pool.subscribe([RELAY], { kinds: [1059], '#p': [pk] }, {
     onauth,
     onevent(w) {
       const r = nip17.unwrapEvent(w, sk);
       if (r.pubkey !== pk && r.kind === 14) inbox.push(r.content);
+      if (r.kind === 25071) asks.push(JSON.parse(r.content));
     },
   });
   const publish = (w) => Promise.any(pool.publish([RELAY], w, { onauth }));
@@ -70,7 +73,7 @@ function user(name) {
     }
     return null;
   };
-  return { sk, pk, npub: nip19.npubEncode(pk), name, pool, pair, send, waitFor, link: (code) => `https://app.tegami.chat/i#${nip19.npubEncode(pk)}&n=${encodeURIComponent(name)}${code ? `&c=${code}` : ''}` };
+  return { sk, pk, npub: nip19.npubEncode(pk), name, pool, asks, pair, send, waitFor, link: (code) => `https://app.tegami.chat/i#${nip19.npubEncode(pk)}&n=${encodeURIComponent(name)}${code ? `&c=${code}` : ''}` };
 }
 async function inviteCode(sk) {
   const text = '{}';
@@ -204,7 +207,10 @@ try {
   local.markSentTo(later.pk);
   await sleep(700);
   await later.send(ai, 'よろしく');
-  check('a running watcher answers a person on the owner\'s list', !!(await later.waitFor((t) => t === 'local: あとから: よろしく')));
+  const asked = () => friend.asks.find((a) => a.to === later.pk && a.text === 'local: あとから: よろしく');
+  for (let i = 0; i < 100 && !asked(); i++) await sleep(100);
+  check('a running watcher takes up a person on the owner\'s list: the reply waits for the owner', asked()?.why === 'DRAFT');
+  check('and the person gets nothing by itself', !(await later.waitFor(() => true, 1500)));
 
   // Expiry, without waiting minutes: the time is passed in.
   const third = local.startPairing(60, 1000);

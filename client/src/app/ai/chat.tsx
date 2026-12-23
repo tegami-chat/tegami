@@ -1,12 +1,13 @@
 import { useLocalSearchParams } from 'expo-router';
 
-import { LinkRow, SettingsPage, SettingsSection, SwitchRow } from '@/components/settings-ui';
+import { LinkRow, SettingsPage, SettingsSection, SwitchRow, ValueRow } from '@/components/settings-ui';
 import { aiMarkWanted, choiceOf, useAiMark } from '@/lib/ai-mark';
+import { AI_PEOPLE_WORDS, aisThatMayAnswer } from '@/lib/ai-people';
 import { chatReadChoice, setChatReadChoice } from '@/lib/ai-optout';
 import { AI_LEVEL_SHORT, effectiveLevel, setLevel, useAiPermissions } from '@/lib/ai-permissions';
 import { useRefreshOnFocus } from '@/lib/focus-refresh';
 import { PageTitle, useGo } from '@/lib/page-nav';
-import { isGroup, isMyAi, useTegami } from '@/lib/tegami';
+import { displayName, isGroup, isMyAi, isPerson, useTegami } from '@/lib/tegami';
 
 /** What AI does in one chat: the step, whether my messages go to the other person's AI, and the AI mark. */
 export default function ChatAiRoute() {
@@ -16,7 +17,7 @@ export default function ChatAiRoute() {
 
 export function ChatAiScreen({ id }: { id?: string }) {
   const go = useGo();
-  const { contacts, myNoAi } = useTegami();
+  const { contacts, myNoAi, blocked, aiStopped } = useTegami();
   const aiPerm = useAiPermissions();
   const aiMark = useAiMark();
   const refresh = useRefreshOnFocus();
@@ -34,7 +35,13 @@ export function ChatAiScreen({ id }: { id?: string }) {
     if (choiceOf(aiMark.friends[id]) !== 'follow') return word(aiMark.friends[id]);
     const mine = contacts.filter(isMyAi);
     const values = [...new Set((mine.length ? mine : [{ pubkey: '' }]).map((x) => aiMarkWanted(aiMark, x.pubkey, '')))];
-    return `この友だちAIと同じ（${values.length === 1 ? word(values[0]) : 'AIによって違う'}）`;
+    return `友だちAIの設定と同じ（${values.length === 1 ? word(values[0]) : 'AIによって違う'}）`;
+  })();
+  // Which of my AIs may answer this friend; no row while I have no AI of my own, or for an AI's chat.
+  const answering = (() => {
+    const friend = contacts.find((x) => x.pubkey === id);
+    if (group || !contacts.some(isMyAi) || (friend && !isPerson(friend))) return null;
+    return aisThatMayAnswer(aiPerm, id, contacts, blocked, aiStopped).map(displayName).join('、') || AI_PEOPLE_WORDS.none;
   })();
   const open = (pathname: string) => go({ pathname, params: { layer: 'friend', id } });
 
@@ -44,6 +51,7 @@ export function ChatAiScreen({ id }: { id?: string }) {
       {!group && (
         <SettingsSection first>
           <LinkRow label="AIに任せること" value={stepValue} onPress={() => open('/ai/level')} />
+          {answering !== null && <ValueRow label={AI_PEOPLE_WORDS.chatRow} value={answering} />}
         </SettingsSection>
       )}
       <SettingsSection footer="オンにすると、相手が使っている公式のTegamiは、あなたのメッセージを下書きなどでAIに渡しません。改造したアプリには効きません。">
