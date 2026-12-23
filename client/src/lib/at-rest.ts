@@ -181,6 +181,8 @@ type Session = {
   dirty: Set<string>;
   timer: ReturnType<typeof setTimeout> | undefined;
   chain: Promise<void>;
+  /** How often the account's records had been removed when it was opened (see gone()). */
+  born: number;
 };
 
 let cur: Session | null = null;
@@ -416,7 +418,7 @@ async function readAll(account: string, fingerprint: string, secret: Uint8Array,
       cache.set(k, null);
     }
   }
-  const s: Session = { account, fingerprint, key, cache, dirty: new Set(), timer: undefined, chain: Promise.resolve() };
+  const s: Session = { account, fingerprint, key, cache, dirty: new Set(), timer: undefined, chain: Promise.resolve(), born: forgets.get(account) ?? 0 };
   // What could not be written yet is tried again with the next write.
   for (const k of unwritten) s.dirty.add(k);
   if (mine !== latest) throw new ScopeClosed();
@@ -446,7 +448,10 @@ async function moveIn(key: CryptoKey, k: string, plain: string): Promise<boolean
 
 /** Removes every encrypted record of an account (it does not need to be open). */
 export async function forgetAccountRecords(account: string) {
+  // From here on nothing held from before is written for it; a write already under way ends first.
+  forgets.set(account, (forgets.get(account) ?? 0) + 1);
   if (cur && cur.account === account) closeAtRest(true);
+  await closing.get(account);
   const prefix = keyFor(account, '');
   if (hasIdb()) {
     await withStore('readwrite', (s) => {
@@ -461,6 +466,69 @@ export async function forgetAccountRecords(account: string) {
       // Storage unavailable.
     }
   }
+}
+
+// ---------- work that outlives its account ----------
+// A send that was under way when the person switched accounts still belongs to the account it
+// began in. It holds that account's key from the start, and leaves what it has in that
+// account's records, to be sent when the account is opened again.
+
+/** The open account, as held by work that may end after it is closed. */
+export type Held = Session;
+
+// How often each account's records have been removed (on this run of the app).
+const forgets = new Map<string, number>();
+
+export function holdAtRest(account: string): Held | null {
+  return cur && cur.account === account ? cur : null;
+}
+
+/** Whether the held account was removed here: nothing may be written for it any more. */
+export function heldGone(s: Held) {
+  return s.born !== (forgets.get(s.account) ?? 0);
+}
+
+/** The text a name had in the held account when it was last seen. */
+export function heldText(s: Held, name: string): string | null {
+  return s.cache.get(keyFor(s.account, name)) ?? null;
+}
+
+/** sealBytes with the held account's key. Null when the account was removed. */
+export async function sealHeld(s: Held, aad: string, data: Uint8Array<ArrayBuffer>): Promise<SealedRecord | null> {
+  return heldGone(s) ? null : encryptWith(s.key, aad, data);
+}
+
+/**
+ * Changes records of a closed account: reads what is stored now (not the held memory, which
+ * may be old) and writes the result, in the order given. 'open' when the account is open
+ * again (or being opened): its own screen holds the values then and has to make the change.
+ */
+export function changeClosed(s: Held, changes: [name: string, change: (json: string | null) => string][]): Promise<'written' | 'open' | 'gone'> {
+  if (heldGone(s)) return Promise.resolve('gone');
+  if (cur?.account === s.account || opening?.account === s.account) return Promise.resolve('open');
+  const work = (closing.get(s.account) ?? s.chain).then(async () => {
+    const entries: [string, SealedRecord][] = [];
+    for (const [name, change] of changes) {
+      const key = keyFor(s.account, name);
+      const record = await getRecord(key);
+      // A record that cannot be read throws: it is never written over from nothing.
+      const before = record ? dec.decode(await decryptWith(s.key, key, record)) : (globalThis.localStorage?.getItem(key) ?? null);
+      entries.push([key, await encryptWith(s.key, key, enc.encode(change(before)))]);
+    }
+    if (heldGone(s)) return 'gone' as const;
+    await writeRecords(entries);
+    return 'written' as const;
+  });
+  // Opening the account again, or the next change, waits for this one.
+  const done = work.then(
+    () => {},
+    () => {},
+  );
+  closing.set(s.account, done);
+  void done.then(() => {
+    if (closing.get(s.account) === done) closing.delete(s.account);
+  });
+  return work;
 }
 
 // ---------- bytes for other stores (photos, lib/files.ts) ----------

@@ -19,7 +19,7 @@ import { AI_ALIVE_ASK_KIND, AI_ALIVE_KIND, ALIVE_ASK_TTL, asked as aliveAsked, a
 import { rumorIdMatches } from './rumor-id';
 import { aboutOfInvite, sameAbout, type AiAbout } from './ai-about';
 import { OWNER_CARD_KIND, OWNER_CARD_RENEW, aiSelfOf, ownerCardTemplate, ownerOfMessage, type AiSelf, type OwnerMark } from './ai-owner';
-import { aiReadable, allowedForAi, chatKeepsFromAi, chatNoAi, chatReadChoice, keptFromAi, myNoAi, nothingToRead, profileNoAi, saveMyNoAi, withNoAi, withReadOk, type NothingToRead } from './ai-optout';
+import { aiReadable, allowedForAi, chatReadChoice, keptFromAi, myNoAi, nothingToRead, profileNoAi, saveMyNoAi, withNoAi, withReadOk, type NothingToRead, type ReadChoice } from './ai-optout';
 import {
   aiStageAllows,
   aiWidened,
@@ -89,10 +89,10 @@ import {
 import { clearNewMark } from './sw-store';
 import { createDeviceVault, deviceVaultAvailable, openDeviceVault, type DeviceVault } from './device-vault';
 import { setCrashReports } from './crash';
-import { MAX_FILE_BYTES, deleteStampFile, encryptAndUpload, fileFromRumor, fileTags, forgetFile, isKeptStamp, isStampRumor, keepSent, keptFile, openFile, sealLegacyFiles, shrinkAvatar, shrinkImage, shrinkStamp, uploadStamp, validFileName, validFileRef, type FileRef } from './files';
-import { backoff, loadOutbox, publishOne, saveOutbox, type Outgoing } from './outbox';
+import { MAX_FILE_BYTES, deleteStampFile, encryptAndUpload, fileFromRumor, fileTags, forgetFile, isKeptStamp, isStampRumor, keepSent, keepSentHeld, keptFile, openFile, sealLegacyFiles, shrinkAvatar, shrinkImage, shrinkStamp, uploadStamp, validFileName, validFileRef, type FileRef } from './files';
+import { backoff, leaveSend, loadOutbox, publishOne, readyToSend, receiveLateSends, saveOutbox, type Outgoing } from './outbox';
 import { isScopeClosed, keyFor, load, openScope, save as saveDeviceWide, watchKeySlot, type Scope } from './storage';
-import { flushAtRest, openAtRest } from './at-rest';
+import { flushAtRest, heldText, holdAtRest, openAtRest, type Held } from './at-rest';
 import { replaceAiPermissions, useAiPermissions } from './ai-permissions';
 import { adoptChatDefaults, chatDefaultsDone, freezeBeforeAccountChange, migrateChatDefaults } from './ai-chat-defaults';
 import { chatReadTable, onChatReadChanged, replaceChatReadTable } from './ai-optout';
@@ -1841,7 +1841,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   /** Sends a private profile card to each given contact (never to strangers or groups). */
   const sendProfileTo = useCallback(
     async (recipients: string[], avatar: FileRef | null) => {
-      if (!secret || !pool.current) return;
+      if (!secret || !pool.current || !scope.alive()) return;
       const targets = recipients.filter((p) => !blockedRef.current.includes(p));
       if (!targets.length) return;
       const at = Math.max(Math.floor(Date.now() / 1000), lastProfileAt.current + 1);
@@ -2143,6 +2143,24 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
    * Seals and wraps one rumor for everyone in the chat, once: the other people first, my own
    * devices last. The envelopes are kept as they are until the relay takes them (lib/outbox.ts).
    */
+  // The account's key, held from when it opened: a send that is still under way after a switch
+  // leaves what it has in this account with it (lib/outbox.ts, leaveSend).
+  const held = useRef<Held | null>(null);
+  useEffect(() => {
+    if (secret && scope.alive()) held.current = holdAtRest(scope.id);
+  }, [secret]);
+  const leave = useCallback(async (item: Outgoing, message: Message, keepPhoto?: (h: Held) => Promise<void>) => {
+    const h = held.current;
+    if (h) await leaveSend(h, item, message, keepPhoto && (() => keepPhoto(h)));
+  }, []);
+  /** This chat's read switch in this account, also after a switch to another one. */
+  const choiceOf = useCallback((peer: string): ReadChoice => {
+    if (scope.alive()) return chatReadChoice(peer);
+    if (!held.current) return 'deny';
+    const v = (JSON.parse(heldText(held.current, 'noaiChats') ?? '{}') as Record<string, boolean>)[peer];
+    return v === true ? 'deny' : v === false ? 'allow' : 'follow';
+  }, []);
+
   const build = useCallback(
     (peer: string, kind: 14 | 15, content: string, extra: string[][] = [], at = Math.floor(Date.now() / 1000), keep = false) => {
       if (!secret || !me) throw new Error('not open');
@@ -2160,14 +2178,16 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       // Never in a chat with only my AI friends: those messages are written for the AI. `keep` wins
       // over that: a forwarded message may carry someone else's words (lib/forward.ts).
       const toAiOnly = members.every((m) => contactsRef.current.some((c) => c.pubkey === m && c.model));
-      const noai = keep || (!toAiOnly && (chatKeepsFromAi(peer, myNoAiRef.current) || extra.some((t) => t[0] === 'noai')));
-      const allow = !noai && !toAiOnly && chatReadChoice(peer) === 'allow';
+      const choice = choiceOf(peer);
+      const off = choice === 'deny' || (choice === 'follow' && myNoAiRef.current);
+      const noai = keep || (!toAiOnly && (off || extra.some((t) => t[0] === 'noai')));
+      const allow = !noai && !toAiOnly && choice === 'allow';
       tags.push(...(noai ? withNoAi(extra) : allow ? withReadOk(extra.filter((t) => t[0] !== 'noai')) : extra.filter((t) => t[0] !== 'noai')));
       const rumor = nip59.createRumor({ kind, content, tags, created_at: at }, secret);
       if (noai) noAiSent.current.add(rumor.id);
       // AIs every member of this chat has said yes to get a copy too (not in the p tags),
       // unless the message is kept away from AIs.
-      const ais = noai ? [] : groupAiCopies(peer);
+      const ais = noai || !scope.alive() ? [] : groupAiCopies(peer);
       const wraps = [...members, ...ais, me].map((to) => nip59.createWrap(nip59.createSeal(rumor, secret, to), to));
       return { rumor, wraps };
     },
@@ -2180,6 +2200,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     outbox.current = list;
     saveOutbox(list);
   }, []);
+  // Photos on their first upload (in memory only): they are in the outbox, but not for flush yet.
+  const uploading = useRef(new Set<string>());
   const failures = useRef(0);
   const flushing = useRef(false);
   const flushAgain = useRef(false);
@@ -2214,12 +2236,14 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         );
         await keepSent(rumor.id, bytes, cur.photo.type);
         if (!scope.alive()) return false;
+        if (!outbox.current.some((o) => o.id === item.id)) return false; // given up meanwhile
         const localId = cur.id;
         cur = { id: rumor.id, peer: cur.peer, at: cur.at, wraps, done: [] };
         const next = cur;
         saveBox(outbox.current.map((o) => (o.id === localId ? next : o)));
         editMessages([localId], (m) => ({ ...m, id: rumor.id, file }));
-        void forgetFile(localId);
+        // The bytes under the old id go only once the outbox no longer points at them on disk.
+        void flushAtRest().then(() => forgetFile(localId));
       }
       for (const wrap of cur.wraps) {
         if (cur.done.includes(wrap.id)) continue;
@@ -2253,7 +2277,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       do {
         flushAgain.current = false;
         for (const item of [...outbox.current]) {
-          const fresh = outbox.current.find((o) => o.id === item.id);
+          const fresh = readyToSend(outbox.current, uploading.current).find((o) => o.id === item.id);
           if (!fresh) continue;
           ok = await attempt(fresh);
           if (!ok) break;
@@ -2263,7 +2287,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       flushing.current = false;
     }
     if (!scope.alive()) return;
-    if (!outbox.current.length) {
+    const waiting = readyToSend(outbox.current, uploading.current);
+    if (!waiting.length) {
       failures.current = 0;
       return;
     }
@@ -2273,7 +2298,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     failures.current += 1;
-    setPending(outbox.current.map((o) => o.id), 'unsent');
+    setPending(waiting.map((o) => o.id), 'unsent');
     outboxTimer.current = setTimeout(() => void flushRef.current(), backoff(failures.current));
   }, [attempt, setPending]);
   flushRef.current = flush;
@@ -2283,16 +2308,30 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (secret && me) void flushRef.current();
   }, [secret, me]);
+  // A send this account began before a switch, ending after it was opened again.
+  useEffect(() => {
+    if (!secret || !me) return;
+    return receiveLateSends(scope.id, (item, message) => {
+      if (!scope.alive()) return false;
+      saveBox([...outbox.current, item]);
+      addMessage(message as Message);
+      void flushRef.current();
+      return true;
+    });
+  }, [secret, me, saveBox, addMessage]);
 
   const send = useCallback(
     async (peer: string, text: string, replyTo?: string, keep?: boolean) => {
       if (!isGroup(peer) && blockedRef.current.includes(peer)) return;
       const { rumor, wraps } = build(peer, 14, text, replyTo ? replyTag(14, replyTo) : [], undefined, keep);
-      saveBox([...outbox.current, { id: rumor.id, peer, at: rumor.created_at, wraps, done: [] }]);
-      addMessage({ id: rumor.id, from: me!, peer, text, at: rumor.created_at, pending: 'sending', ...(replyTo ? { replyTo } : {}) });
+      const item: Outgoing = { id: rumor.id, peer, at: rumor.created_at, wraps, done: [] };
+      const message: Message = { id: rumor.id, from: me!, peer, text, at: rumor.created_at, pending: 'sending', ...(replyTo ? { replyTo } : {}) };
+      if (!scope.alive()) return leave(item, message);
+      saveBox([...outbox.current, item]);
+      addMessage(message);
       void flush();
     },
-    [build, saveBox, addMessage, me, flush],
+    [build, saveBox, addMessage, me, flush, leave],
   );
 
   /** Puts one group in my list now (the ref too, so what follows sees it at once). */
@@ -2450,118 +2489,169 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     [secret, sendGroupChange],
   );
 
+  /** Taken when a send starts, before anything it waits for: the time and the chat's switch as the person sees it. */
+  const beginSend = useCallback((peer: string) => ({ at: Math.floor(Date.now() / 1000), choice: choiceOf(peer) }), [choiceOf]);
+
+  // The photo is kept on this device and put in the outbox before the upload, so it is not lost
+  // when the upload outlasts the screen (a switch of account, the app closed).
   const uploadAndSend = useCallback(
     async (
       peer: string,
       bytes: Uint8Array<ArrayBuffer>,
       type: string,
+      { at, choice }: { at: number; choice: ReadChoice },
       opts: { dim?: string; name?: string; duration?: number; replyTo?: string } = {},
     ) => {
       if (!secret || !me) throw new Error('not open');
       if (!isGroup(peer) && blockedRef.current.includes(peer)) return;
       const { dim, name, duration, replyTo } = opts;
-      // Decided now, while the chat's switch is as the person sees it (lib/ai-optout.ts).
-      const noaiNow = chatNoAi(peer);
-      const allowNow = chatReadChoice(peer) === 'allow';
+      // Decided at the start of the send (lib/ai-optout.ts).
+      const noaiNow = choice === 'deny';
+      const allowNow = choice === 'allow';
+      const kept = noaiNow || (!allowNow && myNoAiRef.current && !contactsRef.current.some((c) => c.pubkey === peer && c.model));
       const reply = replyTo ? replyTag(15, replyTo) : [];
-      const at = Math.floor(Date.now() / 1000);
-      let file: FileRef | null = null;
-      try {
-        file = await encryptAndUpload(bytes, type, secret, dim, { name, duration });
-      } catch {
-        // Offline or the file server refused: keep the file here and upload it later.
-      }
-      if (!scope.alive()) return; // switched while uploading: build() and saveBox() below belong to this account
-      if (file) {
-        const { rumor, wraps } = build(peer, 15, file.url, [...fileTags(file), ...reply, ...(noaiNow ? [['noai']] : allowNow ? [['readok']] : [])], at);
-        await keepSent(rumor.id, bytes, type);
-        if (!scope.alive()) return;
-        saveBox([...outbox.current, { id: rumor.id, peer, at, wraps, done: [] }]);
-        addMessage({ id: rumor.id, from: me, peer, text: '', at, file, pending: 'sending', ...(replyTo ? { replyTo } : {}) });
-      } else {
-        const id = `local:${bytesToHex(crypto.getRandomValues(new Uint8Array(16)))}`;
-        await keepSent(id, bytes, type);
-        if (!scope.alive()) return;
-        // Without a place to keep it (no IndexedDB), the file cannot wait: say it was not sent.
-        const stored = await keptFile(id);
-        if (!scope.alive()) return;
-        if (!stored) throw new Error('could not keep the file');
-        const info = {
+      const id = `local:${bytesToHex(crypto.getRandomValues(new Uint8Array(16)))}`;
+      const info = {
+        type,
+        size: bytes.byteLength,
+        ...(dim ? { dim } : {}),
+        ...(name ? { name } : {}),
+        ...(duration !== undefined ? { duration } : {}),
+        ...(replyTo ? { replyTo } : {}),
+        ...(kept ? { noai: true as const } : {}),
+      };
+      const item: Outgoing = { id, peer, at, wraps: [], done: [], photo: info };
+      // Shown from this device until it is uploaded; the file fields are filled in then.
+      const message: Message = {
+        id,
+        from: me,
+        peer,
+        text: '',
+        at,
+        file: {
+          url: '',
           type,
-          size: bytes.byteLength,
+          key: '',
+          nonce: '',
+          sha256: '',
+          size: info.size,
           ...(dim ? { dim } : {}),
           ...(name ? { name } : {}),
           ...(duration !== undefined ? { duration } : {}),
-          ...(replyTo ? { replyTo } : {}),
-          ...(noaiNow ? { noai: true as const } : {}),
-        };
-        saveBox([...outbox.current, { id, peer, at, wraps: [], done: [], photo: info }]);
-        // Shown from this device until it is uploaded; the file fields are filled in then.
-        addMessage({
-          id,
-          from: me,
-          peer,
-          text: '',
-          at,
-          file: {
-            url: '',
-            type,
-            key: '',
-            nonce: '',
-            sha256: '',
-            size: info.size,
-            ...(dim ? { dim } : {}),
-            ...(name ? { name } : {}),
-            ...(duration !== undefined ? { duration } : {}),
-          },
-          pending: 'unsent',
-          ...(replyTo ? { replyTo } : {}),
-          ...(noaiNow || (!allowNow && myNoAiRef.current && !contactsRef.current.some((c) => c.pubkey === peer && c.model)) ? { noai: true as const } : {}),
-        });
+        },
+        pending: 'sending',
+        ...(replyTo ? { replyTo } : {}),
+        ...(kept ? { noai: true as const } : {}),
+      };
+      // Switched before it reached the outbox: it waits in the account it began in.
+      const leaveIt = () => leave(item, { ...message, pending: 'unsent' }, (h) => keepSentHeld(h, id, bytes, type));
+      if (!scope.alive()) return leaveIt();
+      await keepSent(id, bytes, type);
+      if (!scope.alive()) return leaveIt();
+      // Without a place to keep it (no IndexedDB), it cannot wait: it goes only if the upload works now.
+      const stored = !!(await keptFile(id));
+      if (!scope.alive()) return leaveIt();
+      const waiting = () => outbox.current.some((o) => o.id === id);
+      if (stored) {
+        uploading.current.add(id);
+        saveBox([...outbox.current, item]);
+        addMessage(message);
       }
-      void flush();
+      try {
+        let file: FileRef | null = null;
+        try {
+          file = await encryptAndUpload(bytes, type, secret, dim, { name, duration });
+        } catch {
+          // Offline or the file server refused: the outbox uploads it later.
+        }
+        // Switched while uploading: the entry stays in its account, which sends it when opened again.
+        if (!scope.alive()) return stored ? undefined : leaveIt();
+        if (stored && !waiting()) return; // given up meanwhile
+        if (!file) {
+          if (!stored) throw new Error('could not keep the file');
+          uploading.current.delete(id);
+          editMessages([id], (m) => ({ ...m, pending: 'unsent' }));
+          void flush();
+          return;
+        }
+        let built: ReturnType<typeof build>;
+        try {
+          built = build(peer, 15, file.url, [...fileTags(file), ...reply, ...(noaiNow ? [['noai']] : allowNow ? [['readok']] : [])], at);
+        } catch (e) {
+          // It can never be sent (the group was left meanwhile): take it back and say so.
+          if (stored) {
+            saveBox(outbox.current.filter((o) => o.id !== id));
+            editMessages([id], () => null);
+            void forgetFile(id);
+          }
+          throw e;
+        }
+        const { rumor, wraps } = built;
+        await keepSent(rumor.id, bytes, type);
+        const sent: Outgoing = { id: rumor.id, peer, at, wraps, done: [] };
+        const shown: Message = { ...message, id: rumor.id, file };
+        if (!scope.alive()) return stored ? undefined : leave(sent, shown);
+        if (!stored) {
+          saveBox([...outbox.current, sent]);
+          addMessage(shown);
+          void flush();
+          return;
+        }
+        if (!waiting()) return void forgetFile(rumor.id); // given up meanwhile
+        saveBox(outbox.current.map((o) => (o.id === id ? sent : o)));
+        uploading.current.delete(id);
+        editMessages([id], (m) => ({ ...m, id: rumor.id, file, ...(noAiSent.current.has(rumor.id) ? { noai: true as const } : {}) }));
+        void flush();
+        // The bytes under the old id go only once the outbox no longer points at them on disk.
+        void flushAtRest().then(() => forgetFile(id));
+      } finally {
+        uploading.current.delete(id);
+      }
     },
-    [secret, me, build, saveBox, addMessage, flush],
+    [secret, me, build, saveBox, addMessage, editMessages, flush, leave],
   );
 
   const sendPhoto = useCallback(
     async (peer: string, photo: Blob, replyTo?: string) => {
       if (!secret || !me) throw new Error('not open');
+      const from = beginSend(peer);
       if (photo.type.startsWith('video/')) {
         if (photo.size > MAX_FILE_BYTES) throw new Error('video too large');
         const bytes = new Uint8Array(await photo.arrayBuffer());
-        await uploadAndSend(peer, bytes, photo.type, { replyTo });
+        await uploadAndSend(peer, bytes, photo.type, from, { replyTo });
         return;
       }
       const small = await shrinkImage(photo);
-      await uploadAndSend(peer, small.bytes, small.type, { dim: `${small.width}x${small.height}`, replyTo });
+      await uploadAndSend(peer, small.bytes, small.type, from, { dim: `${small.width}x${small.height}`, replyTo });
     },
-    [secret, me, uploadAndSend],
+    [secret, me, beginSend, uploadAndSend],
   );
 
   const sendFile = useCallback(
     async (peer: string, file: Blob, name: string, replyTo?: string) => {
       if (!secret || !me) throw new Error('not open');
+      const from = beginSend(peer);
       if (file.size > MAX_FILE_BYTES) throw new Error('file too large');
       const base = name.split(/[/\\]/).pop()?.slice(0, 200) ?? '';
       const cleanName = validFileName(base) ?? 'file';
       const bytes = new Uint8Array(await file.arrayBuffer());
-      await uploadAndSend(peer, bytes, file.type || 'application/octet-stream', { name: cleanName, replyTo });
+      await uploadAndSend(peer, bytes, file.type || 'application/octet-stream', from, { name: cleanName, replyTo });
     },
-    [secret, me, uploadAndSend],
+    [secret, me, beginSend, uploadAndSend],
   );
 
   const sendVoice = useCallback(
     async (peer: string, audio: Blob, duration: number, replyTo?: string) => {
       if (!secret || !me) throw new Error('not open');
+      const from = beginSend(peer);
       if (audio.size > MAX_FILE_BYTES) throw new Error('voice too large');
       const bytes = new Uint8Array(await audio.arrayBuffer());
-      await uploadAndSend(peer, bytes, audio.type || 'audio/webm', {
+      await uploadAndSend(peer, bytes, audio.type || 'audio/webm', from, {
         duration: Math.max(0, Math.round(duration)),
         replyTo,
       });
     },
-    [secret, me, uploadAndSend],
+    [secret, me, beginSend, uploadAndSend],
   );
 
   const forwardFile = useCallback(
@@ -2569,8 +2659,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       if (!secret || !me) throw new Error('not open');
       if (!isGroup(peer) && blockedRef.current.includes(peer)) return;
       const { rumor, wraps } = build(peer, 15, file.url, fileTags(file, stamp), undefined, keep);
-      saveBox([...outbox.current, { id: rumor.id, peer, at: rumor.created_at, wraps, done: [] }]);
-      addMessage({
+      const item: Outgoing = { id: rumor.id, peer, at: rumor.created_at, wraps, done: [] };
+      const message: Message = {
         id: rumor.id,
         from: me,
         peer,
@@ -2579,10 +2669,13 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         file,
         ...(stamp ? { stamp: true } : {}),
         pending: 'sending',
-      });
+      };
+      if (!scope.alive()) return leave(item, message);
+      saveBox([...outbox.current, item]);
+      addMessage(message);
       void flush();
     },
-    [secret, me, build, saveBox, addMessage, flush],
+    [secret, me, build, saveBox, addMessage, flush, leave],
   );
 
   /** Sends my stamp list quietly to my own key; my other devices take it if it is newer. */
@@ -2600,6 +2693,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   /** Saves my new stamp list and sends it to my other devices. */
   const commitStamps = useCallback(
     (next: Stamp[]) => {
+      if (!scope.alive()) return; // the list and what is sent about it are the open account's
       stampsRef.current = next;
       setStamps(next);
       save(k('stamps'), next);
@@ -2712,8 +2806,10 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       if (!secret || !me) throw new Error('not open');
       if (!isGroup(peer) && blockedRef.current.includes(peer)) return;
       const now = Math.floor(Date.now() / 1000);
-      const { uploadedAt: _, ...file }: Stamp = await keepStamp(stamp);
-      if (!scope.alive()) return;
+      const { uploadedAt: _, ...file }: Stamp = await keepStamp(stamp).catch((e) => {
+        if (scope.alive()) throw e;
+        return stamp; // switched: it goes from where it is now
+      });
       setStampsUsed((prev) => {
         const next = { ...prev, [file.sha256]: Date.now() };
         save(k('stampsUsed'), next);
@@ -2723,9 +2819,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       const { rumor, wraps } = build(peer, 15, file.url, [...fileTags(file, true), ...reply], now);
       const kept = await keptFile(`stamp:${file.sha256}`);
       if (kept) await keepSent(rumor.id, new Uint8Array(await kept.arrayBuffer()), file.type);
-      if (!scope.alive()) return;
-      saveBox([...outbox.current, { id: rumor.id, peer, at: now, wraps, done: [] }]);
-      addMessage({
+      const item: Outgoing = { id: rumor.id, peer, at: now, wraps, done: [] };
+      const message: Message = {
         id: rumor.id,
         from: me,
         peer,
@@ -2735,10 +2830,13 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         stamp: true,
         pending: 'sending',
         ...(replyTo ? { replyTo } : {}),
-      });
+      };
+      if (!scope.alive()) return leave(item, message);
+      saveBox([...outbox.current, item]);
+      addMessage(message);
       void flush();
     },
-    [secret, me, build, saveBox, addMessage, flush, keepStamp],
+    [secret, me, build, saveBox, addMessage, flush, keepStamp, leave],
   );
 
   const deleteChat = useCallback(

@@ -10,6 +10,7 @@ import type { NostrEvent, EventTemplate } from 'nostr-tools/core';
 import type { SimplePool } from 'nostr-tools/pool';
 import type { finalizeEvent } from 'nostr-tools/pure';
 
+import { atRestOpen, changeClosed, heldGone, type Held } from './at-rest';
 import { k, load, save } from './storage';
 
 export type Outgoing = {
@@ -33,6 +34,62 @@ export function loadOutbox(): Outgoing[] {
 
 export function saveOutbox(list: Outgoing[]) {
   save(k('outbox'), list);
+}
+
+/** What may be tried now: a photo still uploading for the first time is left to that upload. */
+export function readyToSend(list: Outgoing[], uploading: ReadonlySet<string>) {
+  return list.filter((o) => !uploading.has(o.id));
+}
+
+// ---------- a send that outlived its account ----------
+
+type Shown = { id: string; at: number };
+/** Takes a late send into the open account's screen. False when that screen is gone. */
+type Receiver = (item: Outgoing, message: Shown) => boolean;
+const receivers = new Map<string, Receiver>();
+const late = new Map<string, { held: Held; item: Outgoing; message: Shown }[]>();
+
+const listOf = <T>(json: string | null): T[] => (json ? (JSON.parse(json) as T[]) : []);
+
+/**
+ * Leaves a send in the account it began in, which is no longer on the screen: the outbox
+ * entry and the message, sent when that account is open again. `keepPhoto` keeps the bytes
+ * first; when it fails nothing is added (an entry without its photo could never be sent).
+ */
+export async function leaveSend(held: Held, item: Outgoing, message: Shown, keepPhoto?: () => Promise<void>) {
+  if (heldGone(held)) return;
+  try {
+    if (keepPhoto) await keepPhoto(); // without one the change is queued at once
+    const result = await changeClosed(held, [
+      // The outbox first: without its message an entry is dropped, while a message without its
+      // entry would look sent.
+      ['outbox', (json) => {
+        const list = listOf<Outgoing>(json);
+        return JSON.stringify(list.some((o) => o.id === item.id) ? list : [...list, item]);
+      }],
+      ['messages', (json) => {
+        const list = listOf<Shown>(json);
+        return JSON.stringify(list.some((m) => m.id === message.id) ? list : [...list, message].sort((a, b) => a.at - b.at));
+      }],
+    ]);
+    if (result !== 'open') return;
+    // Opened again meanwhile: its screen takes it, now or as soon as it has loaded.
+    if (atRestOpen(held.account) && receivers.get(held.account)?.(item, message)) return;
+    late.set(held.account, [...(late.get(held.account) ?? []), { held, item, message }]);
+  } catch {
+    // No room to keep it: there is nowhere left to say so, the account is not on the screen.
+  }
+}
+
+/** Registers the loaded screen of an account, and hands it what came in before. Returns the way to stop. */
+export function receiveLateSends(account: string, receive: Receiver) {
+  receivers.set(account, receive);
+  const waiting = late.get(account) ?? [];
+  late.delete(account);
+  for (const w of waiting) if (!heldGone(w.held)) receive(w.item, w.message);
+  return () => {
+    if (receivers.get(account) === receive) receivers.delete(account);
+  };
 }
 
 /** Retry waits: 2 s, 4 s, 8 s … up to a minute. */

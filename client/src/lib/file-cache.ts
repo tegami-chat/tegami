@@ -1,6 +1,6 @@
 // Files kept on this device (browser: IndexedDB, encrypted). The phone apps use file-cache.native.ts.
 
-import { atRestAccount, openBytes, sealBytes } from './at-rest';
+import { atRestAccount, openBytes, sealBytes, sealHeld, type Held } from './at-rest';
 import { downloadPlain } from './file-download';
 import type { FileRef } from './files';
 
@@ -125,6 +125,19 @@ export function releaseFileUri(uri: string) {
 /** Keeps a file I sent, so it shows without downloading it again. */
 export async function keepSent(id: string, bytes: Uint8Array<ArrayBuffer>, type: string) {
   await keep(atRestAccount(), id, new Blob([bytes], { type })).catch(() => {});
+}
+
+/** keepSent for an account that is no longer open (a send it began). Throws when the file is not kept. */
+export async function keepSentHeld(held: Held, id: string, bytes: Uint8Array<ArrayBuffer>, type: string) {
+  const place = placeOf(held.account, id);
+  const sealed = await sealHeld(held, `file:${place}`, await pack(new Blob([bytes], { type })));
+  if (!sealed) throw new Error('could not keep the file');
+  const d = await db();
+  try {
+    await idbPut(d, place, sealed);
+  } finally {
+    d.close();
+  }
 }
 
 /** A file kept on this device under this id, if any. */

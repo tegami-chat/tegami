@@ -11,7 +11,7 @@
 
 import { Directory, File, Paths } from 'expo-file-system';
 
-import { atRestAccount, openBytes, sealBytes } from './at-rest';
+import { atRestAccount, openBytes, sealBytes, sealHeld, type Held, type SealedRecord } from './at-rest';
 import { downloadPlain, sha256Hex } from './file-download';
 import type { FileRef } from './files';
 
@@ -83,7 +83,10 @@ async function keep(account: string | null, id: string, type: string, body: Uint
   const place = await placeOf(id, account);
   if (!place) return;
   const sealed = await sealBytes(place.aad, pack(type, body), place.account);
-  if (!sealed) return;
+  if (sealed) write(place, sealed);
+}
+
+function write(place: { dir: Directory; file: File }, sealed: SealedRecord) {
   const out = new Uint8Array(sealed.iv.length + sealed.ct.length);
   out.set(sealed.iv, 0);
   out.set(sealed.ct, sealed.iv.length);
@@ -184,6 +187,14 @@ export async function openFile(id: string, f: FileRef): Promise<Blob> {
 /** Keeps a file I sent, so it shows without downloading it again. */
 export async function keepSent(id: string, bytes: Uint8Array<ArrayBuffer>, type: string) {
   await keep(atRestAccount(), id, type, bytes).catch(() => {});
+}
+
+/** keepSent for an account that is no longer open (a send it began). Throws when the file is not kept. */
+export async function keepSentHeld(held: Held, id: string, bytes: Uint8Array<ArrayBuffer>, type: string) {
+  const place = await placeOf(id, held.account);
+  const sealed = place && (await sealHeld(held, place.aad, pack(type, bytes)));
+  if (!place || !sealed) throw new Error('could not keep the file');
+  write(place, sealed);
 }
 
 /** A file kept on this phone under this id, if any. */
