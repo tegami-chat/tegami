@@ -189,6 +189,22 @@ try {
     at(t + 2, () => say(ai, false, t + 2));
     check('a resume said now does', at(t + 2, () => !ai.stopped));
   }
+  {
+    // Another program of this AI (its MCP tools) hears the word first and writes it down.
+    const { ai, open, say } = setup();
+    const gateway = open();
+    const told = [];
+    gateway.stopListeners.add((stop) => told.push(stop));
+    const t = now();
+    const stop = at(t, () => say(ai, true, t));
+    at(t, () => gateway.receive(stop));
+    check('the gateway is told of a stop another program heard first', told.length === 1 && told[0] === true);
+    at(t, () => gateway.receive(stop));
+    check('once, not for every delivery', told.length === 1);
+    const go = at(t + 1, () => say(ai, false, t + 1));
+    at(t + 1, () => gateway.receive(go));
+    check('and of the resume', told.length === 2 && told[1] === false);
+  }
 } finally {
   rmSync(ROOT, { recursive: true, force: true });
 }

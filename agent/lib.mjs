@@ -466,6 +466,8 @@ export class Agent {
     this.pairListeners = new Set();
     // Told when the owner's app stops (true) or resumes (false) this AI.
     this.stopListeners = new Set();
+    // What the listeners last knew: stop.json may be changed first by another program of this AI.
+    this.toldStopped = this.stopped;
     // Only a running `watch` answers the owner's "are you there?" (mcp, status, pair do not reply to messages).
     this.aliveAnswering = false;
     this.aliveAnsweredAt = 0;
@@ -1118,7 +1120,13 @@ export class Agent {
       // The app says when ({"v":1,"stop":true,"at":unix}); the rumor's own time is the fallback. That
       // device's clock may be ahead: it counts from now at the latest.
       const said = Number.isInteger(s.at) && s.at > 0 ? s.at : Math.floor(Number(rumor.created_at) || 0);
-      if (this.setStopped(stop, pastTime(said), 'owner', said > 0 ? said : pastTime(said), wrap.id)) for (const l of this.stopListeners) l(stop);
+      const before = this.stopped;
+      this.setStopped(stop, pastTime(said), 'owner', said > 0 ? said : pastTime(said), wrap.id);
+      const after = this.stopped;
+      if (after !== before || after !== this.toldStopped) {
+        this.toldStopped = after;
+        for (const l of this.stopListeners) l(after);
+      }
       return;
     }
     if (rumor.kind === ALIVE_ASK_KIND) {
