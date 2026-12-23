@@ -82,6 +82,9 @@ export const PEER_DAILY_LIMIT = 20;
 const HEX = /^[0-9a-f]{64}$/;
 /** Stop and resume words kept, to tell later whether a message came while this AI was stopped. */
 const STOP_LOG_MAX = 50;
+/** Group invitations still waiting for someone's yes: kept at most, in all and from one inviter. */
+const PENDING_GROUPS = 50;
+const PENDING_GROUPS_PER_INVITER = 10;
 
 // The owner's app says "stop" (client: the AI permissions' すべてオフにする): content
 // {"v":1,"stop":true,"at":unix}, in a quiet envelope with no expiry, from the owner's key.
@@ -513,9 +516,32 @@ export class Agent {
   }
 
   /** A group every member has said yes to (the members' apps send its messages here only then). */
-  groupApproved(room) {
+  #allYes(room, owner) {
     const g = this.state.groups[room];
-    return !!g && room.split(',').every((m) => g.answers[m]?.yes === true);
+    const members = room.split(',');
+    return !!g && !!owner && members.includes(owner) && members.every((m) => g.answers[m]?.yes === true);
+  }
+
+  /** Anyone can invite with the owner's key in the list: of what waits for a yes, the newest stay. */
+  #dropPendingGroups(owner) {
+    const perInviter = new Map();
+    let all = 0;
+    const newestFirst = Object.entries(this.state.groups).reverse().sort((a, b) => b[1].at - a[1].at);
+    for (const [room, g] of newestFirst) {
+      if (this.#allYes(room, owner)) continue;
+      const by = g.by ?? Object.keys(g.answers)[0];
+      const n = perInviter.get(by) ?? 0;
+      if (n >= PENDING_GROUPS_PER_INVITER || all >= PENDING_GROUPS) delete this.state.groups[room];
+      else {
+        perInviter.set(by, n + 1);
+        all++;
+      }
+    }
+  }
+
+  groupApproved(room) {
+    // Only a group the owner is in: two strangers' keys can say yes to each other.
+    return this.#allYes(room, this.owner?.pubkey);
   }
 
   /** A chat this AI may read and write: contacts only, a granted AI, or an approved group. */
@@ -1402,16 +1428,26 @@ export class Agent {
     if (r?.ai !== this.pubkey || !Array.isArray(r.members)) return;
     const members = [...new Set(r.members.filter((m) => HEX.test(m)))].sort();
     if (!members.includes(rumor.pubkey) || members.includes(this.pubkey)) return;
+    const owner = this.owner?.pubkey;
+    if (!owner || !members.includes(owner)) return;
     const room = members.join(',');
     const cur = this.state.groups[room];
-    const at = rumor.created_at;
+    const now = Math.floor(Date.now() / 1000);
+    // A word dated ahead counts from now, so it is remembered by id: arriving again it would
+    // otherwise be newer than what was said since.
+    const ahead = rumor.created_at > now;
+    if (ahead && cur?.ahead?.includes(rumor.id)) return;
+    const at = Math.min(rumor.created_at, now);
     if (r.t === 'invite') {
       if (cur && cur.at >= at) return;
-      this.state.groups[room] = { at, answers: { [rumor.pubkey]: { yes: true, at } } };
+      this.state.groups[room] = { at, by: rumor.pubkey, answers: { [rumor.pubkey]: { yes: true, at } }, ahead: cur?.ahead };
     } else if (r.t === 'answer' && typeof r.yes === 'boolean') {
       if (!cur || at < cur.at || (cur.answers[rumor.pubkey]?.at ?? -1) > at) return;
       cur.answers[rumor.pubkey] = { yes: r.yes, at };
     } else return;
+    const g = this.state.groups[room];
+    if (ahead) g.ahead = [...(g.ahead ?? []), rumor.id].slice(-20);
+    this.#dropPendingGroups(owner);
     this.saveState();
   }
 
