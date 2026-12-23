@@ -5,6 +5,7 @@
 //   4. 端末の記録が読めない時は、何も書かず、もう一度試せる
 //   5. 端末の鍵が読めない時は、新しく始める画面へ進まない
 //   6. 失敗の画面から、この端末のほかのアカウントを開ける
+//   7. 記録や鍵が読めない時は、パスキーの失敗とは違う言葉を出し、パスキーを作らない
 //   SHOTS に置き場を指定すると、失敗の画面と失敗の言葉の写真を幅390と1280で残す。
 //
 // 使い方：node test/account-tabs-web.test.mjs [--skip-build] [--only=1,3b]
@@ -28,6 +29,7 @@ const RELAY_PORT = Number(process.env.RELAY_PORT || 7497);
 const WEB_PORT = Number(process.env.WEB_PORT || 7498);
 const RELAY = `http://localhost:${RELAY_PORT}`;
 const ORIGIN = `http://localhost:${WEB_PORT}`;
+const UNREADABLE = 'この端末に保存した内容を読み込めませんでした。もう一度お試しください。';
 const ONLY = (process.argv.find((a) => a.startsWith('--only='))?.slice(7) ?? '').split(',').filter(Boolean);
 const CHROME =
   process.env.CHROME_PATH ??
@@ -534,7 +536,9 @@ async function unreadableAtUnlock(browser) {
   const before = await records(p);
   const vault = await p.evaluate(() => localStorage.getItem('tegami.vault'));
   await button(p, 'ロックを解除').click();
-  await waitText(p, 'パスキーを使えませんでした');
+  await waitText(p, UNREADABLE);
+  assert(!(await text(p)).includes('パスキーを使えませんでした'), 'パスキーの失敗の言葉が出た');
+  await shot(p, 'f6-unlock');
   assert((await records(p)) === before, '読めないのに記録が書き換わった');
   assert((await p.evaluate(() => localStorage.getItem('tegami.vault'))) === vault, '鍵が書き換わった');
   await p.evaluate(() => (window.__readable = true));
@@ -596,6 +600,38 @@ async function otherFromFailure(browser) {
   assert((await leftOf(p, a)).records.length === before, 'A の記録が変わった');
 }
 
+// ----- 7. 作る時に読めない -----
+
+async function unreadableAtCreate(browser) {
+  const u = await newUser(browser, { prf: true });
+  const p = u.page;
+  await button(p, 'アカウントを作成').waitFor();
+  await p.evaluate(() => sessionStorage.setItem('breakRead', '1'));
+  await button(p, 'アカウントを作成').click();
+  await waitText(p, UNREADABLE);
+  const { credentials } = await u.cdp.send('WebAuthn.getCredentials', { authenticatorId: u.authenticatorId });
+  assert(credentials.length === 0, '読めないのにパスキーが作られた');
+  await shot(p, 'f6-create');
+  await p.evaluate(() => (window.__readable = true));
+  await button(p, 'アカウントを作成').click();
+  await waitOpen(p);
+}
+
+async function unreadableWithoutPasskey(browser) {
+  const u = await newUser(browser);
+  const p = u.page;
+  await button(p, 'アカウントを作成').click();
+  await button(p, 'パスキーを使わずに始める').waitFor();
+  await p.evaluate(() => sessionStorage.setItem('breakKey', '1'));
+  await button(p, 'パスキーを使わずに始める').click();
+  await waitText(p, UNREADABLE);
+  assert((await p.evaluate(() => localStorage.getItem('tegami.device'))) === null, '鍵が保存された');
+  await shot(p, 'f6-without-passkey');
+  await p.evaluate(() => (window.__readable = true));
+  await button(p, 'パスキーを使わずに始める').click();
+  await waitOpen(p);
+}
+
 // ---------- 実行 ----------
 
 async function main() {
@@ -623,6 +659,8 @@ async function main() {
     await test('4b', 'ロックの解除でも、読めない時は何も書かず、もう一度押せる', () => unreadableAtUnlock(browser));
     await test('5', '端末の鍵が読めない時は失敗の画面を出し、直ると元の履歴で開く', () => unreadableKey(browser));
     await test('6', '失敗の画面から、この端末のほかのアカウントを開ける', () => otherFromFailure(browser));
+    await test('7', '作る時に記録が読めなければ、パスキーを作らずに言葉を出す', () => unreadableAtCreate(browser));
+    await test('7b', '「パスキーを使わずに始める」の失敗も画面に出る', () => unreadableWithoutPasskey(browser));
   } finally {
     await browser?.close();
     server?.closeAllConnections?.();

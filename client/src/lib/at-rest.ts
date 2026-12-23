@@ -26,7 +26,7 @@
 // a person): the vault, the device vault, the account's name for the list, switches and
 // stamps of time, the notification registration, and the service worker's store (sw-store.ts).
 
-import { keyFor, ScopeClosed } from './store-names';
+import { keyFor, ScopeClosed, StorageUnreadable, readRetried } from './store-names';
 import { fromB64u, toB64u } from './vault';
 
 /** The names (without the account prefix) that are kept encrypted. */
@@ -122,21 +122,6 @@ async function getRecord(key: string): Promise<SealedRecord | undefined> {
     // Read but damaged: a record that cannot be decrypted, not a failed read.
     return { v: 1, iv: new Uint8Array(0), ct: new Uint8Array(0) };
   }
-}
-
-// How long to wait before the second and the third try of a read that failed.
-const READ_RETRY_MS = [100, 400];
-
-/** getRecord, tried three times. Throws the last error: a failed read is not "no record". */
-async function getRecordRetried(key: string): Promise<SealedRecord | undefined> {
-  for (const wait of READ_RETRY_MS) {
-    try {
-      return await getRecord(key);
-    } catch {
-      await new Promise((r) => setTimeout(r, wait));
-    }
-  }
-  return getRecord(key);
 }
 
 async function writeRecords(entries: [string, SealedRecord | null][]) {
@@ -445,24 +430,22 @@ async function readAll(account: string, fingerprint: string, secret: Uint8Array,
   const key = await deriveKey(secret);
   const cache = new Map<string, string | null>();
   const unwritten: string[] = [];
-  // Every record is read before anything is written (moveIn writes).
+  // Every record and plain copy is read before anything is written (moveIn writes).
   const records = new Map<string, SealedRecord | undefined>();
+  const plains = new Map<string, string | null>();
   for (const name of SEALED_NAMES) {
     const k = keyFor(account, name);
     try {
-      records.set(k, await getRecordRetried(k));
+      records.set(k, await readRetried(() => getRecord(k)));
+      // No localStorage at all is "none"; a read of it that fails is not.
+      plains.set(k, await readRetried(() => globalThis.localStorage?.getItem(k) ?? null));
     } catch (e) {
-      throw mine === latest ? e : new ScopeClosed();
+      throw mine === latest ? new StorageUnreadable(e) : new ScopeClosed();
     }
   }
   for (const name of SEALED_NAMES) {
     const k = keyFor(account, name);
-    let plain: string | null = null;
-    try {
-      plain = globalThis.localStorage?.getItem(k) ?? null;
-    } catch {
-      plain = null;
-    }
+    const plain = plains.get(k) ?? null;
     const record = records.get(k);
     let stored: string | null = null;
     let readable = false;

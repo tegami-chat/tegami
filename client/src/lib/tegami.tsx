@@ -1617,16 +1617,17 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const start = useCallback(
     async (moved?: Bundle, login?: Ceremony) => {
       const sk = moved ? bundleSecret(moved) : generateSecretKey();
+      // Open the encrypted records first: adopt() and the code after it save into them, and when they cannot
+      // be read no passkey is made. Before the restored keys are taken, so that a try after a failed read
+      // still finds them.
+      keySlot.check();
+      await openAtRest(scope.id, sk);
+      scope.check();
       // Logging in with an existing passkey seals the key with that passkey; otherwise a new passkey is made
       // (named after the account when it is known).
       const c = login ?? (await createPasskey(moved?.myName));
       scope.check();
       const v = await seal(sk as Uint8Array<ArrayBuffer>, c.prf1, c.credentialId, c.userId, c.aaguid);
-      scope.check();
-      // Open the encrypted records first: adopt() and the code after it save into them. Before the
-      // restored keys are taken, so that a try after a failed read still finds them.
-      keySlot.check();
-      await openAtRest(scope.id, sk);
       scope.check();
       const restored = takeRestoredKeys(scope.id);
       // A new passkey's wrapped copy of the current recovery code, so this passkey can log in later.
@@ -1743,6 +1744,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       const sk = bundleSecret(restored);
       const mine = accounts().list.find((a) => a.id === scope.id)?.pubkey;
       if (!mine || getPublicKey(sk) !== mine) throw new Error('other-account');
+      // The records are read first: when they cannot be, no passkey is made.
+      await openAtRest(scope.id, sk);
+      scope.check();
       // A new passkey for this account (the old one stays where it is; the vault now points at the new one).
       const c = await createPasskey(restored.myName || myNameRef.current);
       scope.check();

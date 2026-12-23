@@ -5,6 +5,7 @@ import { Image, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, Text
 import { AccountList, LogoutFlow, accountName, goToAccount } from '@/components/account-list';
 import { ThemeSwitch } from '@/components/theme-switch';
 import { Palette, usePalette } from '@/constants/theme';
+import { report } from '@/lib/crash';
 import { aiFeaturesShown } from '@/lib/features';
 import { useWide } from '@/lib/layout';
 import { getPendingMove } from '@/lib/move';
@@ -12,6 +13,7 @@ import { accounts, accountWithKey, adding, cancelAdd, readyAccounts } from '@/li
 import { useInsets } from '@/lib/insets';
 import { RELAYS } from '@/lib/relays';
 import { openScope, storageAccount } from '@/lib/storage';
+import { StorageUnreadable } from '@/lib/store-names';
 import { useTegami } from '@/lib/tegami';
 import { restoreFromCode, setRestoredKeys, takeRestoredKeys } from '@/lib/recovery';
 import { restoreWithPasskey } from '@/lib/passkey-login';
@@ -22,6 +24,8 @@ import { type Ceremony, PasskeyUnsupportedError, evaluateBoth, passkeysAvailable
 function isCancel(e: unknown) {
   return e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'AbortError');
 }
+
+const UNREADABLE = 'この端末に保存した内容を読み込めませんでした。もう一度お試しください。';
 
 type Moving = { state: 'fetching' } | { state: 'ready'; bundle: Bundle } | { state: 'failed' };
 
@@ -62,7 +66,7 @@ export function Gate({ locked }: { locked: boolean }) {
     setMoving({ state: 'fetching' });
   }
   // Restoring with a recovery code after losing every device.
-  const [restoring, setRestoring] = useState<null | 'input' | 'checking' | 'failed' | 'other' | 'passkey'>(null);
+  const [restoring, setRestoring] = useState<null | 'input' | 'checking' | 'failed' | 'other' | 'passkey' | 'unreadable'>(null);
   const [code, setCode] = useState('');
   // The lock screen's way out: this device forgets the account (the key is not open, so no recovery code can be shown).
   const [loggingOut, setLoggingOut] = useState(false);
@@ -83,7 +87,7 @@ export function Gate({ locked }: { locked: boolean }) {
           setCode('');
           setRestoring(null);
         } catch (e) {
-          setRestoring((e as Error)?.message === 'other-account' ? 'other' : 'passkey');
+          setRestoring(e instanceof StorageUnreadable ? 'unreadable' : (e as Error)?.message === 'other-account' ? 'other' : 'passkey');
         }
         return;
       }
@@ -104,6 +108,8 @@ export function Gate({ locked }: { locked: boolean }) {
   const [busy, setBusy] = useState(false);
   const [unsupported, setUnsupported] = useState(false);
   const [failed, setFailed] = useState(false);
+  // What is kept on this device could not be read (or written): not the passkey's doing.
+  const [unreadable, setUnreadable] = useState(false);
   // Password managers (Bitwarden etc.) often catch the passkey prompt and cannot
   // find a passkey saved by the OS. After one miss, say where the passkey lives.
   const [missed, setMissed] = useState(false);
@@ -134,6 +140,7 @@ export function Gate({ locked }: { locked: boolean }) {
   async function login() {
     setBusy(true);
     setFailed(false);
+    setUnreadable(false);
     setLoginFailed(null);
     try {
       const passkey = await evaluateBoth();
@@ -155,7 +162,8 @@ export function Gate({ locked }: { locked: boolean }) {
       await start(r.bundle, passkey);
     } catch (e) {
       if (dropped()) return;
-      if (e instanceof PasskeyUnsupportedError) setLoginFailed('guide');
+      if (e instanceof StorageUnreadable) setUnreadable(true);
+      else if (e instanceof PasskeyUnsupportedError) setLoginFailed('guide');
       else if (!isCancel(e)) setFailed(true);
     } finally {
       setBusy(false);
@@ -165,6 +173,7 @@ export function Gate({ locked }: { locked: boolean }) {
   async function go() {
     setBusy(true);
     setFailed(false);
+    setUnreadable(false);
     setUnsupported(false);
     try {
       if (moved) arrival.moved = true;
@@ -176,6 +185,7 @@ export function Gate({ locked }: { locked: boolean }) {
       await (locked ? unlock() : start(moved, loginPasskey ?? undefined));
     } catch (e) {
       if (dropped()) return;
+      if (e instanceof StorageUnreadable) return setUnreadable(true);
       if (e instanceof PasskeyUnsupportedError && !locked) setUnsupported(true);
       else if (!isCancel(e)) setFailed(true);
       if (locked) setMissed(true);
@@ -258,8 +268,11 @@ export function Gate({ locked }: { locked: boolean }) {
           )}
           <Pressable style={s.secondary} onPress={() => {
               if (moved) arrival.moved = true;
+              setUnreadable(false);
               startWithoutPasskey(moved).catch((e) => {
-                if (!dropped()) throw e;
+                if (dropped()) return;
+                report(e);
+                setUnreadable(true);
               });
             }} disabled={busy} role="button">
             <Text style={s.secondaryText}>パスキーを使わずに始める</Text>
@@ -295,6 +308,7 @@ export function Gate({ locked }: { locked: boolean }) {
                 </Pressable>
                 {restoring === 'failed' && <Text style={s.notice}>コードが正しくありません。もう一度確認してください。</Text>}
                 {restoring === 'other' && <Text style={s.notice}>この復旧コードは、このアカウントのものではありません。</Text>}
+                {restoring === 'unreadable' && <Text style={s.notice}>{UNREADABLE}</Text>}
                 {restoring === 'passkey' && <Text style={s.notice}>{'パスキーを作れませんでした。\nもう一度押してください。'}</Text>}
               </View>
             ) : (
@@ -316,6 +330,7 @@ export function Gate({ locked }: { locked: boolean }) {
         </>
       )}
       {failed && <Text style={s.notice}>{'パスキーを使えませんでした。\nもう一度押してください。'}</Text>}
+      {unreadable && <Text style={s.notice}>{UNREADABLE}</Text>}
       {loginFailed === 'guide' && <Text style={s.notice}>このパスキーでは、ログインできませんでした。「復旧コードを入力」から、復旧コードで戻してください。</Text>}
       {loginFailed === 'network' && <Text style={s.notice}>通信できませんでした。通信を確認して、もう一度試してください。</Text>}
       {missed && (

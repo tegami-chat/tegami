@@ -316,6 +316,34 @@ test('closing to discard waits for the writes under way, then the records are re
   assert.deepEqual(idbOf(B), []);
 });
 
+// ---------- F5: plain records ----------
+
+/** Plain data from before encryption, with reads of it failing the first `times`. */
+function plainMessages(times) {
+  const seen = { tries: 0 };
+  ls.set('tegami.messages', JSON.stringify([{ id: 'plain-old' }]));
+  fault.ls = (k) => k === 'tegami.messages' && ++seen.tries <= times;
+  return seen;
+}
+
+test('F5 a plain record read that fails once is tried again', async () => {
+  const S = await load('lib/storage', 'f5a');
+  const A = await load('lib/at-rest', 'f5a');
+  plainMessages(1);
+  await A.openAtRest('main', SECRET);
+  assert.deepEqual(S.load('tegami.messages', null), [{ id: 'plain-old' }]);
+  A.closeAtRest();
+});
+
+test('F5 a plain record that cannot be read fails the opening and nothing is written', async () => {
+  const A = await load('lib/at-rest', 'f5b');
+  ls.set('tegami.contacts', '["c"]');
+  const seen = plainMessages(3);
+  await assert.rejects(A.openAtRest('main', SECRET), { name: 'StorageUnreadable' });
+  assert.equal(seen.tries, 3);
+  assert.deepEqual([ls.has('tegami.messages'), ls.has('tegami.contacts'), records('tegami-store', 'records').size], [true, true, 0]);
+});
+
 await chain;
 console.log(`${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
