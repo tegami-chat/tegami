@@ -1044,8 +1044,10 @@ export class Agent {
     this.stateBase = snapshot(this.state);
   }
 
-  /** Takes in what another program wrote to state.json (keeps this program's own unsaved changes). */
-  /** `now` true where an old value must not be written back: the look is otherwise at most twice a second. */
+  /**
+   * Takes in what another program wrote to state.json (keeps this program's own unsaved changes).
+   * It looks at most twice a second, unless `force`: there where an old value must not be written back.
+   */
   refreshState(force = false) {
     const now = Date.now();
     if (!force && now - (this.refreshedAt ?? 0) < 500) return;
