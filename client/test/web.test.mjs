@@ -5118,6 +5118,43 @@ async function main() {
       await a.context.close();
     });
 
+    /** What an AI got, with the envelope's lifetime in seconds: [{ rumor, ttl }]. */
+    const envelopesOf = async (secret) => {
+      const me = getPublicKey(secret);
+      const wraps = await new Promise((ok, fail) => {
+        const ws = new WebSocket(`ws://localhost:${RELAY_PORT}`);
+        const got = [];
+        const timer = setTimeout(() => (ws.close(), fail(new Error('relay did not answer'))), 5000);
+        ws.on('message', (raw) => {
+          const m = JSON.parse(raw.toString());
+          if (m[0] === 'AUTH') {
+            const auth = finalizeEvent({ kind: 22242, created_at: Math.floor(Date.now() / 1000), tags: [['relay', `ws://localhost:${RELAY_PORT}`], ['challenge', m[1]]], content: '' }, secret);
+            ws.send(JSON.stringify(['AUTH', auth]));
+            ws.send(JSON.stringify(['REQ', 'e', { kinds: [1059], '#p': [me] }]));
+          }
+          if (m[0] === 'EVENT') got.push(m[2]);
+          if (m[0] === 'EOSE') (clearTimeout(timer), ws.close(), ok(got));
+        });
+      });
+      return wraps.map((w) => ({
+        rumor: nip59.unwrapEvent(w, secret),
+        ttl: Number(w.tags.find((t) => t[0] === 'expiration')?.[1] ?? Infinity) - w.created_at,
+      }));
+    };
+    await test('友だちAI: taking back the permission for another AI stays on the relay while the computer is off', async () => {
+      const a = await person(browser, 'あおい');
+      const ai = await fakeAi(a);
+      const other = 'e'.repeat(64);
+      await setPerms(a.page, { peerAis: { [`${ai.hex}>${other}`]: { until: Math.floor(Date.now() / 1000) + 86400 } } });
+      await a.page.goto(ORIGIN + '/ai');
+      await button(a.page, 'すべての友だちAIを止める').click();
+      await inboxOf(ai.sk, (rs) => rs.some((r) => r.kind === 25067));
+      const revoke = (await envelopesOf(ai.sk)).find((e) => e.rumor.kind === 25067);
+      assert(revoke, 'no revocation was sent');
+      assert(revoke.ttl >= 29 * 86400, `the revocation is gone from the relay after ${revoke.ttl} seconds`);
+      await a.context.close();
+    });
+
     await test('Limits on sending without asking: over the limit the message waits for 送る; the list marks what an AI sent', async () => {
       const a = await person(browser, 'あおい');
       const b = await person(browser, 'テストB');

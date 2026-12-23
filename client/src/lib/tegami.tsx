@@ -198,6 +198,9 @@ export type AiDraft = { ai: string; re: string; text: string };
 
 /** Thrown when the AI gate does not let this AI read this friend's chat. */
 export class AiNotAllowedError extends Error {}
+
+/** Taking back a permission waits on the relay as long as a permission may last: the AI's computer may be off. */
+const REVOKE_TTL = 30 * 24 * 60 * 60;
 /** Thrown when the AI gate wants the person to confirm this one ask first (askAiDraft with confirmed). */
 export class AiConfirmNeededError extends Error {}
 /** Thrown when nothing in the chat may be given to the AI (lib/ai-optout.ts): reason says why. */
@@ -3661,7 +3664,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     [secret],
   );
   endGrantsRef.current = (ai, why) => {
-    for (const peer of endAiGrants(ai, why)) void tellAi(ai, AI_PEER_RESULT_KIND, { peer, until: 0, limit: 0 });
+    for (const peer of endAiGrants(ai, why)) void tellAi(ai, AI_PEER_RESULT_KIND, { peer, until: 0, limit: 0 }, REVOKE_TTL);
   };
 
   /** Answers an AI's one-time pairing code (lib/ai-pair.ts): the code and my invite link, for the AI only. */
@@ -3880,7 +3883,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const revokePeerAi = useCallback(
     async (ai: string, peer: string) => {
       removePeerAi(ai, peer);
-      await tellAi(ai, AI_PEER_RESULT_KIND, { peer, until: 0, limit: 0 });
+      await tellAi(ai, AI_PEER_RESULT_KIND, { peer, until: 0, limit: 0 }, REVOKE_TTL);
     },
     [tellAi],
   );
@@ -3948,7 +3951,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const stopAi = useCallback(async () => {
     const taken = stopAllAi();
     await Promise.all([
-      ...taken.map(([ai, peer]) => tellAi(ai, AI_PEER_RESULT_KIND, { peer, until: 0, limit: 0 })),
+      ...taken.map(([ai, peer]) => tellAi(ai, AI_PEER_RESULT_KIND, { peer, until: 0, limit: 0 }, REVOKE_TTL)),
       tellMyAis(true),
     ]);
   }, [tellAi, tellMyAis]);
