@@ -47,6 +47,7 @@ Object.defineProperty(globalThis.navigator, 'locks', {
   },
 });
 
+globalThis.BroadcastChannel ??= class { postMessage() {} };
 const A = await import('../src/lib/at-rest.ts');
 const S = await import('../src/lib/storage.ts');
 const O = await import('../src/lib/outbox.ts');
@@ -60,6 +61,7 @@ let n = 0;
 let chain = Promise.resolve();
 function test(name, fn) {
   chain = chain.then(async () => {
+    held.clear(); // a job left hanging by an earlier test
     await fn();
     n++;
     console.log(`ok ${n} ${name}`);
@@ -404,17 +406,28 @@ function screenTab(disk, box = [], rows = [], limits = {}) {
     cleared: { current: {} },
     keep: (list, write = true) => {
       t.outbox.current = list;
-      if (write) (t.writes++, (disk.outbox = JSON.stringify(list)));
+      if (write) (t.writes++, (disk.outbox = JSON.stringify(list)), list.forEach((o) => t.stored.add(o.id)));
     },
+    // What this tab has seen written to the device.
+    stored: new Set(box.map((o) => o.id)),
+    lookWait: limits.look,
+    box: () => t.outbox.current,
     show: async (update, write = () => true) => {
       t.rows = update(t.rows);
       if (write(t.rows)) (t.writes++, (disk.messages = JSON.stringify(t.rows)));
     },
   };
-  t.flush = () => {
+  // As flush() in lib/tegami.tsx does.
+  t.flush = async () => {
     if (t.queue.hold()) return;
     t.flushes++;
-    t.sent.push(...t.outbox.current.map((o) => o.id));
+    const unseen = await O.lookBeforeSend(t);
+    if (unseen.length) {
+      void t.take(opening(...unseen));
+      t.queue.hold();
+      return;
+    }
+    if (!t.queue.hold()) t.sent.push(...t.outbox.current.map((o) => o.id));
   };
   t.queue = O.noticeQueue(t.flush, limits.job);
   t.take = (told) => t.queue.add(told, () => O.followNotice(told, t));
@@ -437,6 +450,7 @@ test('a message added and cancelled in one go is not sent', async () => {
 test('several notices are followed by one send', async () => {
   const t = screenTab(disk([item('a'), item('b')], [message('a'), message('b')]));
   await Promise.all([t.take(added('a')), t.take(added('b'))]);
+  await sleep(20); // the send looks at the device first
   assert.equal(t.flushes, 1);
   assert.deepEqual(t.sent, ['a', 'b']);
 });
@@ -448,6 +462,7 @@ test('what was sent or cancelled elsewhere while a screen loaded is not sent aga
   t.outbox.current = [...t.outbox.current, item('new', 3)]; // written on this screen meanwhile
   t.flush();
   await first;
+  await sleep(20); // the send looks at the device first
   assert.deepEqual(t.sent, ['new']);
   assert.deepEqual(t.rows.map((m) => [m.id, m.pending]), [['sent', undefined]]);
 });
@@ -460,6 +475,7 @@ test('sending goes on when the first look at the records fails', async () => {
   const first = t.take(opening('x'));
   t.flush();
   await first;
+  await sleep(20); // the send looks at the device first
   assert.deepEqual(t.sent, ['x']);
 });
 
@@ -489,7 +505,7 @@ test('two tabs following at once keep the rows of both', async () => {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const never = () => new Promise(() => {});
-const short = { lock: 30, job: 80 };
+const short = { lock: 30, job: 80, look: 30 };
 
 test('sending goes on while another tab holds the lock and stands still', async () => {
   let release;
@@ -535,6 +551,37 @@ test('a job that ends after its time was up is not counted twice', async () => {
   await sleep(100);
   assert.equal(queue.hold(), false);
   assert.equal(flushes, 1);
+});
+
+// ---------- a send that runs before the notice is here ----------
+
+test('a message cancelled in another tab is not sent though its notice has not arrived', async () => {
+  const shared = disk([item('x'), item('y')], [message('x'), message('y')]);
+  const t = screenTab(shared, [item('x'), item('y')], [message('x'), message('y')]);
+  Object.assign(shared, disk([item('y')], [message('y')])); // cancelled there while this one was offline
+  await t.flush();
+  await sleep(100);
+  assert.deepEqual(t.sent, ['y']);
+  assert.deepEqual(t.rows.map((m) => m.id), ['y']);
+});
+
+test('an entry not yet written is sent, and so is everything when the device cannot be read', async () => {
+  const t = screenTab(disk(), [item('x')], [message('x')]);
+  t.stored.clear(); // never seen written
+  await t.flush();
+  await sleep(50);
+  assert.deepEqual(t.sent, ['x']);
+  const u = screenTab(disk(), [item('y')], [message('y')], { look: 30 });
+  u.peek = never;
+  void u.flush();
+  await sleep(150);
+  assert.deepEqual(u.sent, ['y']);
+  const v = screenTab(disk(), [item('z')], [message('z')]);
+  v.peek = async () => {
+    throw new Error('cannot read');
+  };
+  await v.flush();
+  assert.deepEqual(v.sent, ['z']);
 });
 
 await chain;

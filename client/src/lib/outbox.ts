@@ -257,6 +257,8 @@ export type FollowTab<M extends Bubble> = {
   keep(list: Outgoing[], write: boolean): void;
   /** Shows the messages `update` makes of those on the screen, and stores them when `write` says so. */
   show(update: (prev: M[]) => M[], write: (shown: M[]) => boolean): Promise<void>;
+  /** Ids seen written to this device (see lookBeforeSend). */
+  stored: Set<string>;
   /** How long to wait for the other tabs' turn before going on without it. */
   lockWait?: number;
   /** Waits until what was saved from this tab is written. */
@@ -314,6 +316,7 @@ async function merge<M extends Bubble>(told: FollowNotice, tab: FollowTab<M>) {
     // Looked at again once this tab's own waiting writes are down: that is what the merge has to differ from.
     await tab.written();
     stored = await read();
+    for (const o of stored.box) tab.stored.add(o.id);
   } catch {
     return;
   }
@@ -349,6 +352,36 @@ async function merge<M extends Bubble>(told: FollowNotice, tab: FollowTab<M>) {
   );
   // The lock is kept until it is stored, so the next tab reads it.
   if (writeBox || writeRows) await tab.written();
+}
+
+/** What a send looks at first. `stored`: ids seen written to this device. */
+export type SendTab = { box(): Outgoing[]; stored: Set<string>; peek(name: 'outbox'): Promise<string | null>; lookWait?: number };
+
+/** Another tab of this account can exist (the phone apps have neither). */
+export const otherTabsPossible = () => !!globalThis.navigator?.locks && typeof globalThis.BroadcastChannel === 'function';
+
+/**
+ * A send may run before the notice that another tab cancelled or sent an entry. Entries that were written to
+ * this device and are no longer in the stored outbox are returned, to be checked first (once each). When the
+ * outbox cannot be read, or not soon, nothing is returned: sending does not stop for it.
+ */
+export async function lookBeforeSend(tab: SendTab): Promise<string[]> {
+  if (!otherTabsPossible()) return [];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const text = await Promise.race([
+      tab.peek('outbox'),
+      new Promise<never>((_, no) => (timer = setTimeout(() => no(new Error('slow')), tab.lookWait ?? 2000))),
+    ]);
+    const there = new Set((JSON.parse(text ?? '[]') as Outgoing[]).map((o) => o.id));
+    const unseen = tab.box().map((o) => o.id).filter((id) => tab.stored.has(id) && !there.has(id));
+    for (const id of unseen) tab.stored.delete(id);
+    return unseen;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 const LOCK_WAIT_MS = 5000;
