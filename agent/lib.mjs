@@ -82,6 +82,8 @@ export const PEER_DAILY_LIMIT = 20;
 const HEX = /^[0-9a-f]{64}$/;
 /** Stop and resume words kept, to tell later whether a message came while this AI was stopped. */
 const STOP_LOG_MAX = 50;
+/** The sender chooses a message's time: whole seconds, never later than now, and now when it is not a time. */
+const pastTime = (t, now = Math.floor(Date.now() / 1000)) => (Number.isFinite(t) && t >= 0 ? Math.min(Math.floor(t), now) : now);
 /** Group invitations still waiting for someone's yes: kept at most, in all and from one inviter. */
 const PENDING_GROUPS = 50;
 const PENDING_GROUPS_PER_INVITER = 10;
@@ -374,13 +376,24 @@ export class Agent {
     this.profile = read(this.dir, 'profile.json', { name: 'Claude', model: '' });
     this.contacts = this.vault.read('contacts.json', []);
     const kept = this.vault.read('messages.json', []);
-    this.messages = this.fresh(kept);
+    // A time ahead saved by an earlier version would hide what comes after it.
+    const now = Math.floor(Date.now() / 1000);
+    let retimed = false;
+    for (const m of kept) {
+      const at = pastTime(m.at, now);
+      if (at !== m.at) [m.at, retimed] = [at, true];
+    }
+    this.messages = this.fresh(retimed ? kept.sort((a, b) => a.at - b.at) : kept);
     // Older than keepDays: off the disk now, not only at the next message.
-    if (this.messages.length !== kept.length) this.vault.write('messages.json', this.messages);
+    if (retimed || this.messages.length !== kept.length) this.vault.write('messages.json', this.messages);
     // Defaults under what is on disk: saveState writes only the keys that changed, so a state.json
     // can lack `replied` (it stayed at its default) and must still read as an empty list.
     this.state = { lastRead: 0, replied: [], ...this.vault.read('state.json', {}) };
     this.stateBase = snapshot(this.state);
+    if (this.state.lastRead > now) {
+      this.state.lastRead = now - 1;
+      this.saveState();
+    }
     // Claude Code sessions (one for everyone, then one per person) are not used any more: the ids are dropped.
     // (Set to null, not deleted: saveState writes what changed, and a deleted key would come back from disk.)
     if (this.state.claudeSession != null || this.state.claudeSessionAt != null || this.state.claudeSessions != null) {
@@ -1089,7 +1102,7 @@ export class Agent {
       .sort();
     const peer = others.join(',');
     if (!peer || this.messages.some((m) => m.id === rumor.id) || this.strangers.some((m) => m.id === rumor.id)) return;
-    const base = { id: rumor.id, from: rumor.pubkey, peer, at: rumor.created_at };
+    const base = { id: rumor.id, from: rumor.pubkey, peer, at: pastTime(rumor.created_at) };
     // A stranger (not a contact, not an allowed AI, not a group of contacts or one everyone said
     // yes to): only counted, in memory. Their words are never written down or handed to the AI.
     // Another command (`add`, `pair`) may have added someone since this program started.
