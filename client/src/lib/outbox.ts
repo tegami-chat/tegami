@@ -565,6 +565,24 @@ export async function writtenOrLate(written: Promise<boolean>, ms = 10_000) {
   return Promise.race([written, late]).finally(() => clearTimeout(timer));
 }
 
+/**
+ * The stored entries this tab does not have, read now, to be written along with the held ones. Null when they
+ * cannot be read: then nothing is to be written, as an older copy could leave theirs out.
+ */
+export async function storedElsewhere(peek: () => Promise<string | null>, mine: () => Outgoing[], out: (id: string) => boolean, wait = 2000) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const slow = new Promise<never>((_, no) => (timer = setTimeout(() => no(new Error('slow')), wait)));
+    const there = JSON.parse((await Promise.race([peek(), slow])) ?? '[]') as Outgoing[];
+    const here = new Set(mine().map((o) => o.id));
+    return there.filter((o) => !here.has(o.id) && !out(o.id));
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Another tab of this account can exist (the phone apps have neither). */
 export const otherTabsPossible = () => !!globalThis.navigator?.locks && typeof globalThis.BroadcastChannel === 'function';
 

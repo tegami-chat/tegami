@@ -447,7 +447,11 @@ function screenTab(disk, box = [], rows = [], limits = {}) {
     t.flushes++;
     const unseen = await O.lookBeforeSend(t);
     t.wait.add(unseen);
-    if (unseen.length && O.storedBox) t.keep(t.outbox.current, true, t.there);
+    if (unseen.length && O.storedBox) {
+      const out = (id) => t.tookOut.has(id) || t.dropped.has(id);
+      const others = O.storedElsewhere ? await O.storedElsewhere(() => t.peek('outbox'), t.box, out) : t.there;
+      if (others) t.keep(t.outbox.current, true, others);
+    }
     // The form before storedBox, so these tests say the same of it.
     if (unseen.length) await O.unstoreHeld?.(t.wait.held, () => t.peek('outbox'), t.written, (list) => (disk.outbox = JSON.stringify(list)));
     if (!t.queue.hold()) t.sent.push(...t.outbox.current.filter((o) => !o.ask && !t.wait.held.has(o.id) && !t.sent.includes(o.id)).map((o) => o.id));
@@ -999,6 +1003,34 @@ test('an older copy in a third tab is marked by word of the judgement, before it
   assert.deepEqual(JSON.parse(shared.outbox).map((o) => [o.id, o.ask]), [['x', true], ['y', undefined]]);
   a.wait.close();
   c.wait.close();
+});
+
+// A tab that misses `x`, while another stores `z` between its look and its writing back.
+async function storedMeanwhile(reads) {
+  const shared = disk([item('x')], [message('x')]);
+  const t = screenTab(shared, [item('x')], [message('x')], short);
+  Object.assign(shared, disk([], [message('x')]));
+  let looked = 0;
+  t.peekRows = async () => async () => {
+    Object.assign(shared, disk([item('z', 3)], [message('x'), message('z', 3)]));
+    return shared.messages;
+  };
+  const peek = t.peek;
+  t.peek = async (name) => {
+    if (name === 'outbox' && ++looked > 1) await reads();
+    return peek(name);
+  };
+  await t.flush();
+  t.wait.close();
+  return JSON.parse(shared.outbox).map((o) => o.id);
+}
+
+test('what another tab stored since the look is kept when the held ones are written back', async () => {
+  assert.deepEqual(await storedMeanwhile(async () => {}), ['x', 'z']);
+});
+
+test('nothing is written back when the stored outbox cannot be read again', async () => {
+  assert.deepEqual(await storedMeanwhile(async () => { throw new Error('read'); }), ['z']);
 });
 
 await chain;

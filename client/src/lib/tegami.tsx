@@ -90,7 +90,7 @@ import { clearNewMark } from './sw-store';
 import { createDeviceVault, deviceVaultAvailable, openDeviceVault, type DeviceVault } from './device-vault';
 import { setCrashReports } from './crash';
 import { MAX_FILE_BYTES, deleteStampFile, encryptAndUpload, fileFromRumor, fileTags, forgetFile, isKeptStamp, isStampRumor, keepSent, keepSentHeld, keptFile, findKept, openFile, sealLegacyFiles, shrinkAvatar, shrinkImage, shrinkStamp, uploadStamp, validFileName, validFileRef, type FileRef, copyKept } from './files';
-import { announceOutbox, followNotice, lookBeforeSend, noticeQueue, otherTabsPossible, collectNotices, readCopy, type FollowNotice, type OutboxChange, announcePhoto, backoff, holdLock, leaveSend, judgedNotice, loadOutbox, onPhotoTaken, photoLock, publishOne, readyToSend, receiveLateSends, saveOutbox, sendRound, storedBox, takenPhoto, unseenWait, type Outgoing, type PhotoTaken, type Tried, type Unseen, writtenOrLate } from './outbox';
+import { announceOutbox, followNotice, lookBeforeSend, noticeQueue, otherTabsPossible, collectNotices, readCopy, type FollowNotice, type OutboxChange, announcePhoto, backoff, holdLock, leaveSend, judgedNotice, loadOutbox, onPhotoTaken, photoLock, publishOne, readyToSend, receiveLateSends, saveOutbox, sendRound, storedBox, takenPhoto, unseenWait, type Outgoing, type PhotoTaken, type Tried, type Unseen, writtenOrLate, storedElsewhere } from './outbox';
 import { isScopeClosed, keyFor, load, openScope, rawOf, save as saveDeviceWide, watchKeySlot, type Scope } from './storage';
 import { DeviceKeyUnreadable } from './store-names';
 import { moveToDeviceVault, rewriteVault, saveKeyRecord } from './key-record';
@@ -2672,14 +2672,12 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     };
     try {
       // An entry gone from the stored outbox waits for word of why; the others go now.
-      let there: Outgoing[] = [];
       const unseen = await lookBeforeSend({
         box: () => outbox.current,
         stored: storedIds.current,
         sure: sureIds.current,
         peek: (name) => peekStored(k(name)),
         peekRows: () => peekStoredLater(k('messages')),
-        read: (list) => (there = list),
         ask: (ids) => {
           if (!scope.alive()) return;
           saveBox(outbox.current.map((o) => (ids.includes(o.id) ? { ...o, ask: true as const } : o)), true, undefined, true);
@@ -2689,10 +2687,12 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       if (!scope.alive()) return;
       unseenRef.current!.add(unseen);
       // Written at once, so that they are still there, as not sent, if this tab is closed while they wait.
+      // What the other tabs have stored is read again for it: they may have saved since the look.
       if (unseen.length) {
-        const mine = new Set(outbox.current.map((o) => o.id));
-        const others = there.filter((o) => !mine.has(o.id) && !tookOut.current.has(o.id) && !dropped.current.has(o.id));
-        saveBox(outbox.current, true, undefined, false, others);
+        const out = (id: string) => tookOut.current.has(id) || dropped.current.has(id);
+        const others = await storedElsewhere(() => peekStored(k('outbox')), () => outbox.current, out);
+        if (!scope.alive()) return;
+        if (others) saveBox(outbox.current, true, undefined, false, others);
       }
       do {
         flushAgain.current = false;
