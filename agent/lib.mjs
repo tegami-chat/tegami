@@ -1065,40 +1065,65 @@ export class Agent {
 
   /** Connects, logs in (NIP-42), and keeps receiving messages addressed to this agent. */
   async connect() {
-    // Whoever asks while the first sync is still going waits for it too: a "stop" may be in it.
-    if (this.pool) return this.synced;
+    // Whoever asks while the relay is still being read (the first time, or again after the
+    // line dropped) waits for it: a "stop" may be in it.
+    if (this.pool) return this.waitForSync();
     const onauth = async (t) => finalizeEvent(t, this.secret);
     this.onauth = onauth;
-    this.pool = new SimplePool({ enableReconnect: true });
+    // Not the library's reconnecting: it asks again without telling, so what goes out then
+    // could pass a "stop" not read yet. A dropped line ends the subscription instead.
+    this.pool = new SimplePool({ enableReconnect: false });
     this.pool.automaticallyAuth = () => onauth;
-    let eose;
-    const synced = new Promise((r) => (eose = r));
-    // When the connection drops, the library reconnects and asks again before logging
-    // in; the relay refuses and the subscription ends for good. So subscribe again
-    // whenever it ends (the pool logs in first). Envelopes carry a random time up to
-    // 2 days back, so a new subscription looks 3 days back; known messages are skipped.
-    let first = true;
-    const open = () => {
+    this.subs = new Map();
+    this.retries = new Map();
+    // Per relay: null until it has answered, true while it is being read, false once lost.
+    const read = new Map(RELAYS.map((url) => [url, null]));
+    const behind = () => (this.synced = new Promise((r) => (this.caughtUp = r)));
+    behind();
+    const mark = (url, state) => {
+      read.set(url, state);
+      const states = [...read.values()];
+      // One relay that cannot be reached does not hold up what another has given.
+      if (states.includes(true) && !states.includes(null)) {
+        this.caughtUp?.();
+        this.caughtUp = null;
+      } else if (!this.caughtUp) behind();
+    };
+    // Subscribe again whenever a subscription ends (the pool logs in first). Envelopes
+    // carry a random time up to 2 days back, so a new subscription looks 3 days back;
+    // known messages are skipped.
+    const open = (url) => {
       if (!this.pool) return;
       const filter = { kinds: [1059], '#p': [this.pubkey] };
-      if (!first) filter.since = Math.floor(Date.now() / 1000) - 3 * 86400;
-      first = false;
-      const sub = this.pool.subscribe(RELAYS, filter, {
+      if (this.subs.has(url)) filter.since = Math.floor(Date.now() / 1000) - 3 * 86400;
+      let closed = false;
+      const sub = this.pool.subscribe([url], filter, {
         onauth,
-        oneose: () => eose(),
+        // The library says "end of stored messages" for a connection that failed too, right
+        // before onclose.
+        oneose: () => queueMicrotask(() => !closed && this.subs?.get(url) === sub && mark(url, true)),
         onevent: (wrap) => this.receive(wrap),
         onclose: () => {
-          if (this.sub !== sub || !this.pool) return;
-          this.retry = setTimeout(open, 2000);
+          closed = true;
+          if (this.subs?.get(url) !== sub || !this.pool) return;
+          mark(url, false);
+          this.retries.set(url, setTimeout(open, 2000, url));
         },
       });
-      this.sub = sub;
+      this.subs.set(url, sub);
     };
-    open();
+    for (const url of RELAYS) open(url);
     // An AI with a card from an earlier run says so to the relay once per run.
     if (this.ownerCard) void this.declareAi().catch(() => {});
-    this.synced = Promise.race([synced, new Promise((r) => setTimeout(r, 8000))]).then(() => {});
-    return this.synced;
+    return this.waitForSync();
+  }
+
+  /** Until the relay has been read, 8 seconds at the most. */
+  async waitForSync() {
+    if (!this.caughtUp) return;
+    let timer;
+    await Promise.race([this.synced, new Promise((r) => (timer = setTimeout(r, 8000)))]);
+    clearTimeout(timer);
   }
 
   receive(wrap) {
@@ -1712,13 +1737,15 @@ export class Agent {
   }
 
   close() {
-    clearTimeout(this.retry);
-    const sub = this.sub;
-    this.sub = null;
-    sub?.close();
+    for (const timer of this.retries?.values() ?? []) clearTimeout(timer);
+    const subs = this.subs;
+    this.subs = null;
+    for (const sub of subs?.values() ?? []) sub.close();
     this.pool?.destroy();
     this.pool = null;
-    this.synced = null;
+    // Nobody is left waiting.
+    this.caughtUp?.();
+    this.caughtUp = null;
   }
 }
 
