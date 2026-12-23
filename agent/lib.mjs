@@ -7,7 +7,7 @@
 
 import { aboutLinkParts, aboutTagItem, withModel } from './about.mjs';
 import { createCipheriv, createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, existsSync, chmodSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync, existsSync } from 'node:fs';
 import { accountFor, forget, protect, refusePlain, storeKind, unprotect, warnPlain } from './secrets.mjs';
 import { Vault, recordsKey, replaceFile } from './vault.mjs';
 import { cleanForAi, findContact, findFile, findHold, findLink, findMoney, findSecret } from './screen.mjs';
@@ -614,13 +614,8 @@ export class Agent {
     if (!sealed && kind !== 'plain' && !existing) refusePlain("the AI's secret key");
     if (!sealed) warnPlain("the AI's secret key");
     const record = sealed ? { pubkey, ...sealed } : { pubkey, secretHex: hex };
-    const file = join(this.dir, 'key.json');
-    writeFileSync(file, JSON.stringify(record));
-    try {
-      chmodSync(file, 0o600);
-    } catch {
-      // Windows: the file sits in the user's own profile folder.
-    }
+    // Replaced as a whole: cut off in the middle, the old key is still there.
+    replaceFile(join(this.dir, 'key.json'), JSON.stringify(record), 0o600);
     this._secret = hexToBytes(hex);
     return record;
   }
