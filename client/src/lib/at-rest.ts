@@ -185,6 +185,8 @@ type Session = {
   /** The JSON text of each name of this account, as localStorage would hold it (null: none). */
   cache: Map<string, string | null>;
   dirty: Set<string>;
+  /** Names whose last write failed. */
+  failed: Set<string>;
   timer: ReturnType<typeof setTimeout> | undefined;
   chain: Promise<void>;
   /** How often the account's records had been removed when it was opened (see gone()). */
@@ -274,6 +276,7 @@ const channel: BroadcastChannel | null = (() => {
       cur.cache.set(m.key, m.raw);
       // The other tab writes it; writing it here too would only fight over the same record.
       cur.dirty.delete(m.key);
+      cur.failed.delete(m.key);
       for (const l of [...changeListeners]) l();
     };
     return c;
@@ -316,9 +319,10 @@ function flush(s: Session): Promise<void> {
       const entries: [string, SealedRecord | null][] = [];
       for (const [n, v] of values) entries.push([n, v === null ? null : await encryptWith(s.key, n, enc.encode(v))]);
       await writeRecords(entries);
+      for (const [n] of values) s.failed.delete(n);
     } catch {
       // Storage full or unavailable: the next save of these names tries again.
-      for (const [n] of values) s.dirty.add(n);
+      for (const [n] of values) (s.dirty.add(n), s.failed.add(n));
     }
   });
   return s.chain;
@@ -329,12 +333,15 @@ export function flushAtRest(): Promise<void> {
   return cur ? flush(cur) : Promise.resolve();
 }
 
-/** Writes what is waiting, and says whether these names of the open account are stored now. */
+/**
+ * Writes what is waiting, and says whether these names of the open account are stored as they were at this
+ * call. One saved again while that was written still counts: only a write that failed does not.
+ */
 export async function written(...keys: string[]): Promise<boolean> {
   const s = cur;
   if (!s) return false;
   await flush(s);
-  return cur === s && keys.every((key) => !s.dirty.has(key));
+  return cur === s && keys.every((key) => !s.failed.has(key));
 }
 
 /**
@@ -506,7 +513,7 @@ async function readAll(account: string, fingerprint: string, secret: Uint8Array,
       cache.set(k, null);
     }
   }
-  const s: Session = { account, fingerprint, own, key, cache, dirty: new Set(), timer: undefined, chain: Promise.resolve(), born: forgets.get(account) ?? 0 };
+  const s: Session = { account, fingerprint, own, key, cache, dirty: new Set(), failed: new Set(), timer: undefined, chain: Promise.resolve(), born: forgets.get(account) ?? 0 };
   // What could not be written yet is tried again with the next write.
   for (const k of unwritten) s.dirty.add(k);
   if (mine !== latest) throw new ScopeClosed();

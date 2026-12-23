@@ -350,6 +350,21 @@ test('a write that failed is reported, so the only copy of a photo is not droppe
   assert.equal(await A.written(k('outbox')), true);
 });
 
+test('a name saved again while it is being written still counts as written', async () => {
+  await started('aa000011');
+  save(k('outbox'), [item('one')]);
+  const asked = A.written(k('outbox'));
+  save(k('outbox'), [item('one'), item('two')]); // before that write ends
+  assert.equal(await asked, true);
+  assert.equal(await A.written(k('outbox')), true);
+});
+
+test('the other tabs are told also when the write does not answer in time, not when it failed', async () => {
+  assert.equal(await O.writtenOrLate(new Promise(() => {}), 10), true);
+  assert.equal(await O.writtenOrLate(Promise.resolve(false), 10), false);
+  assert.equal(await O.writtenOrLate(Promise.resolve(true), 10), true);
+});
+
 test('a photo copy that could not be read is told apart from one that is not there', async () => {
   await open('aa000010', SECRET);
   const records = new Map();

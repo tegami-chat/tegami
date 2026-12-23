@@ -555,6 +555,16 @@ export type SendTab = {
   lookWait?: number;
 };
 
+/**
+ * Whether the other tabs are told of a change: once it is written, and also when the write has not answered
+ * in time (the entries go with the notice). False only when it could not be written.
+ */
+export async function writtenOrLate(written: Promise<boolean>, ms = 10_000) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<boolean>((res) => (timer = setTimeout(res, ms, true)));
+  return Promise.race([written, late]).finally(() => clearTimeout(timer));
+}
+
 /** Another tab of this account can exist (the phone apps have neither). */
 export const otherTabsPossible = () => !!globalThis.navigator?.locks && typeof globalThis.BroadcastChannel === 'function';
 
