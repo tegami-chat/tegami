@@ -4,7 +4,6 @@
 //   node scripts/admin.mjs init                     make the operator key (once per computer)
 //   node scripts/admin.mjs whoami                   show the operator's public key
 //   node scripts/admin.mjs reports [key]            latest reports, or the reports about one key
-//   node scripts/admin.mjs new-reports              only how many reports arrived since "reports" (exit 0 none, 10 some, 1 not checked)
 //   node scripts/admin.mjs ban <key> [--invitees]   stop a key (and, with --invitees, everyone below it in the invite tree: whom it invited, whom they invited, down to 10 levels)
 //   node scripts/admin.mjs unban <key> [--invitees]
 //   node scripts/admin.mjs stop-invites <key>       the key can no longer invite
@@ -20,19 +19,14 @@
 // outside the repository. Its public key must be listed in the relay's ADMIN_PUBKEYS
 // (wrangler.jsonc, "vars"). Lost the file? Run init again and replace the public key there.
 // TEGAMI_RELAY_URL=http://localhost:8787 points the tool at a local relay.
-// TEGAMI_ADMIN_DIR=<folder> uses another folder than ~/.tegami/admin (tests).
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
 
-const DIR = process.env.TEGAMI_ADMIN_DIR || join(homedir(), '.tegami', 'admin');
+const DIR = join(homedir(), '.tegami', 'admin');
 const FILE = join(DIR, 'key.json');
-// The newest report "reports" has listed, one mark per relay. No report content.
-const SEEN_FILE = join(DIR, 'last-report.json');
-// The relay lists at most this many reports (reports.ts, LISTED).
-const LISTED = 200;
 const BASE = (process.env.TEGAMI_RELAY_URL ?? 'https://relay.tegami.chat').replace(/\/$/, '');
 const hex = (b) => Buffer.from(b).toString('hex');
 
@@ -50,33 +44,7 @@ function toHex(key) {
   throw new Error(`not a public key: ${key}`);
 }
 
-function seenMarks() {
-  try {
-    return JSON.parse(readFileSync(SEEN_FILE, 'utf8')) ?? {};
-  } catch {
-    return {}; // no file yet, or a broken one: count every report rather than hide one
-  }
-}
-
-function remember(reports) {
-  if (!reports.length) return;
-  const { id, created_at } = reports[0]; // newest first
-  writeFileSync(SEEN_FILE, JSON.stringify({ ...seenMarks(), [BASE]: { id, created_at } }), { mode: 0o600 });
-}
-
-async function newReports() {
-  const { reports } = await admin({ action: 'reports' }, AbortSignal.timeout(30_000));
-  if (!Array.isArray(reports) || !reports.every((r) => Number.isInteger(r?.id) && Number.isInteger(r?.created_at))) throw new Error('unexpected answer');
-  const seen = seenMarks()[BASE];
-  // Ids only grow (AUTOINCREMENT), but start over if the relay is created anew: a later time counts too.
-  const n = reports.filter((r) => !(r.id <= seen?.id && r.created_at <= seen?.created_at)).length;
-  if (!n) return console.log('No new reports.');
-  const many = n >= LISTED ? `${LISTED} or more new reports` : n === 1 ? '1 new report' : `${n} new reports`;
-  console.log(`${many}. Read with: node scripts/admin.mjs reports`);
-  process.exitCode = 10;
-}
-
-async function admin(body, signal) {
+async function admin(body) {
   const url = `${BASE}/admin`;
   const text = JSON.stringify(body);
   const auth = finalizeEvent(
@@ -92,7 +60,6 @@ async function admin(body, signal) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Nostr ${Buffer.from(JSON.stringify(auth)).toString('base64')}` },
     body: text,
-    signal,
   });
   const out = await res.text();
   if (res.status === 403) throw new Error('the relay does not know this operator key: add it to ADMIN_PUBKEYS and deploy');
@@ -126,20 +93,8 @@ try {
     case 'stats':
       console.log(JSON.stringify(await admin({ action: cmd }), null, 2));
       break;
-    case 'reports': {
-      const out = await admin(args[0] ? { action: 'reports', pubkey: toHex(args[0]) } : { action: 'reports' });
-      console.log(JSON.stringify(out, null, 2));
-      if (!args[0]) remember(out.reports);
-      break;
-    }
-    case 'new-reports':
-      try {
-        await newReports();
-      } catch {
-        // Not the error's text: an odd answer from the relay could carry a report's words.
-        console.error('Could not check for new reports (no connection, no permission or an odd answer). "reports" shows the error.');
-        process.exitCode = 1;
-      }
+    case 'reports':
+      console.log(JSON.stringify(await admin(args[0] ? { action: 'reports', pubkey: toHex(args[0]) } : { action: 'reports' }), null, 2));
       break;
     case 'ban':
     case 'unban':
@@ -158,7 +113,7 @@ try {
       console.log(JSON.stringify(await admin({ action: 'set-limit', pubkey: toHex(args[0]), per_day: Number(args[1]) }), null, 2));
       break;
     default:
-      console.log(readFileSync(new URL(import.meta.url), 'utf8').split('\n').slice(1, 23).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'));
+      console.log(readFileSync(new URL(import.meta.url), 'utf8').split('\n').slice(1, 18).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'));
       process.exitCode = cmd ? 1 : 0;
   }
 } catch (e) {
