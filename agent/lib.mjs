@@ -1153,8 +1153,11 @@ export class Agent {
     const open = async (url) => {
       if (!this.pool) return;
       const filter = { kinds: [1059], '#p': [this.pubkey] };
-      // Never ahead of now, should the clock be set back.
-      if (readThrough.has(url)) filter.since = Math.min(readThrough.get(url), Math.floor(Date.now() / 1000)) - 3 * 86400;
+      // Never ahead of now, should the clock be set back. Kept so: days later, "now" says nothing.
+      if (readThrough.has(url)) {
+        readThrough.set(url, Math.min(readThrough.get(url), Math.floor(Date.now() / 1000)));
+        filter.since = readThrough.get(url) - 3 * 86400;
+      }
       const mine = {};
       this.subs.set(url, mine);
       const current = () => this.subs?.get(url) === mine;

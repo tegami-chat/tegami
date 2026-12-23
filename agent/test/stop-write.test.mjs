@@ -189,4 +189,28 @@ const forget = (a) => rmSync(join(a.dir, 'stop.json'), { force: true });
   agent.close();
   await R.stop();
 }
+{
+  // This PC's clock was ahead while the relay was read, then put right; then the line is gone for days.
+  const R = await fakeRelay(PORT);
+  const agent = newAgent('e');
+  forget(agent);
+  const real = Date.now;
+  let ahead = 10;
+  Date.now = () => real() + ahead * 86400_000;
+  await agent.connect();
+  ahead = 0;
+  await R.stop();
+  await sleep(3000);
+  // Said a day after the line went, and it is back four days later.
+  ahead = 1;
+  R.events.push(stopFromOwner(agent));
+  ahead = 5;
+  await R.start();
+  await sleep(4000);
+  await agent.connect();
+  check('after a clock that was ahead, a stop said early in a long drop is still read', agent.stopped, JSON.stringify(R.filters.at(-1)));
+  Date.now = real;
+  agent.close();
+  await R.stop();
+}
 finish();
