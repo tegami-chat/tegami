@@ -90,6 +90,13 @@ try {
   for (const [what, members] of [['a contact invited to', byPal], ['the owner invited to', byOwner], ['the owner answered', said]])
     check(`a group ${what} stays after 60 invitations from strangers`, !!ai.state.groups[roomOf(members)]);
 
+  // An invitation without a time cannot be put in order.
+  for (const bad of ['soon', null, -1, 1.5]) {
+    const members = [owner, key()];
+    ai.applyGroup({ ...invite(members[1], members), created_at: bad });
+    check(`an invitation dated ${JSON.stringify(bad)} is dropped`, !ai.state.groups[roomOf(members)]);
+  }
+
 } finally {
   rmSync(HOME, { recursive: true, force: true });
 }

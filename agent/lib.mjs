@@ -1623,6 +1623,8 @@ export class Agent {
 
   /** An invitation into a group, or a member's answer (client/src/lib/ai-actions.ts). */
   applyGroup(rumor) {
+    // Words are put in order by their time.
+    if (!Number.isInteger(rumor.created_at) || rumor.created_at <= 0) return;
     let r;
     try {
       r = JSON.parse(rumor.content);
