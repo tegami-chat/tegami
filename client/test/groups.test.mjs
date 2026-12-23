@@ -121,4 +121,57 @@ test('the lines the chat shows', () => {
   assert.equal(changeText({ op: 'rename', by: A, added: [], removed: [], admins: [], name: '親戚' }, name), 'あきらがグループ名を「親戚」に変更しました。');
 });
 
+// ---------- the states read from the old mailbox during a move ----------
+const NEW = 'e'.repeat(64);
+/** Runs readMovedStates as the move does, on a small set of records. A is the old key. */
+function moved(groups, rumors) {
+  const rec = { groups: [...groups], cleared: {}, contacts: [{ pubkey: B }, { pubkey: C }], lines: [] };
+  const held = new Map(rumors.map((r, i) => [`w${i}`, { rumor: { kind: G.GROUP_KIND, ...r, content: JSON.stringify(r.state) }, open: false }]));
+  G.readMovedStates(held, {
+    reader: () => ({ me: A, groups: rec.groups.map((g) => G.rekeyed(g, NEW, A)), contacts: rec.contacts, cleared: rec.cleared }),
+    accept: () => true,
+    validAvatar: () => null,
+    nameOf: (k) => k.slice(0, 1),
+    drop: (g, at) => {
+      rec.cleared = { ...rec.cleared, [g.id]: G.clearedUpTo([], g.id, rec.cleared, at) };
+      rec.groups = rec.groups.filter((x) => x.id !== g.id);
+    },
+    keep: (g) => (rec.groups = [...rec.groups.filter((x) => x.id !== g.id), g]),
+    line: (message) => rec.lines.push(message),
+  });
+  return rec;
+}
+const mine = (o) => ({ id: groupRoom(GID), gid: GID, name: '家族', members: [B, C], mode: 'admin', admins: [A], v: 100, vid: 'x1', since: 100, ...o });
+
+test('a group changed during a move keeps the old key as its admin, like one that did not change', () => {
+  const rec = moved([mine({ admins: [A, B] })], [{ id: 'x2', pubkey: B, created_at: 200, state: state({ mode: 'admin', admins: [A, B], members: [A, B], op: 'remove' }) }]);
+  assert.deepEqual(rec.groups[0].members, [B]);
+  assert.deepEqual(rec.groups[0].admins, [A, B]);
+  assert.deepEqual(rec.groups[0].past, [C]);
+  assert.equal(rec.lines.length, 1);
+  // Removed from the group meanwhile: what names me in the past is the old key too.
+  const out = moved([mine({ admins: [B] })], [{ id: 'x2', pubkey: B, created_at: 200, state: state({ mode: 'admin', admins: [B], members: [B, C], op: 'remove' }) }]);
+  assert.deepEqual(out.groups[0].past, [A]);
+});
+
+test('a group left and joined again during a move is there', () => {
+  const rec = moved(
+    [mine({ admins: [B] })],
+    [
+      { id: 'x2', pubkey: A, created_at: 200, state: state({ mode: 'admin', admins: [B], members: [B, C], op: 'leave' }) },
+      { id: 'x3', pubkey: B, created_at: 300, state: state({ mode: 'admin', admins: [B], members: [A, B, C], op: 'add' }) },
+    ],
+  );
+  assert.equal(rec.cleared[groupRoom(GID)], 200);
+  assert.equal(rec.groups.length, 1);
+  assert.equal(rec.groups[0].since, 300);
+});
+
+test('a deleted chat is cleared up to now, and a later clear is never moved back', () => {
+  const now = Math.floor(Date.now() / 1000);
+  assert.ok(G.clearedUpTo([], 'r', {}) >= now);
+  assert.equal(G.clearedUpTo([{ peer: 'r', at: now + 50 }], 'r', {}), now + 50);
+  assert.equal(G.clearedUpTo([], 'r', { r: 500 }, 200), 500);
+});
+
 console.log(`${passed} passed`);

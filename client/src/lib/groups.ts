@@ -18,7 +18,7 @@
 //   in the group at the time. The app also ignores messages older than the state that added me.
 
 import type { FileRef } from './files';
-import type { Group } from './tegami';
+import type { Contact, Group, Message } from './tegami';
 
 /** Rumor kind for a group's state (Tegami's own, not a standard NIP). */
 export const GROUP_KIND = 10103;
@@ -243,4 +243,100 @@ export function changeText(c: GroupChange, nameOf: (pubkey: string) => string) {
       return parts.join('\n') || `${by}がグループを変更しました。`;
     }
   }
+}
+
+export type StateRumor = { id: string; pubkey: string; created_at: number; content: string };
+/** The records a state is judged against. */
+type Records = { me: string; groups: Group[]; contacts: Contact[]; cleared: Record<string, number> };
+type ValidAvatar = (x: unknown) => FileRef | null;
+
+/**
+ * What a group state means for these records. null: not a state, or older than the cleared chat. done: the
+ * group after it; otherwise since: the time I joined, when this older state moves it back.
+ */
+export function judgeGroupState(rumor: StateRumor, to: Records, validAvatar: ValidAvatar) {
+  const st = parseGroupState(rumor.content, validAvatar);
+  if (!st) return null;
+  const room = groupRoom(st.gid);
+  if (rumor.created_at <= (to.cleared[room] ?? 0)) return null;
+  const prev = to.groups.find((g) => g.id === room);
+  const isFriend = (pk: string) => to.contacts.some((c) => c.pubkey === pk);
+  const done = applyGroupState(prev, st, rumor.pubkey, rumor.created_at, rumor.id, to.me, isFriend);
+  return { room, prev, done, since: done ? null : earlierJoin(prev, st, rumor.pubkey, rumor.created_at, to.me) };
+}
+
+/**
+ * A state of mine that says I left (on another device): the group to take out, or null when there is none or
+ * it has changed since. undefined: any other state.
+ */
+export function leftElsewhere(rumor: StateRumor, me: string, groups: Group[], validAvatar: ValidAvatar): Group | null | undefined {
+  const st = rumor.pubkey === me ? parseGroupState(rumor.content, validAvatar) : null;
+  if (st?.op !== 'leave') return undefined;
+  const g = groups.find((x) => x.gid === st.gid);
+  return g && rumor.created_at > (g.v ?? 0) ? g : null;
+}
+
+/** A group with my key written as another one (a move), where a group names me. */
+export function rekeyed(g: Group, from: string, to: string): Group {
+  const swap = (xs: string[]) => xs.map((x) => (x === from ? to : x));
+  return { ...g, ...(g.admins ? { admins: swap(g.admins) } : {}), ...(g.past ? { past: swap(g.past) } : {}) };
+}
+
+/**
+ * The group states left in the old key's mailbox during a move, applied to the new account's groups, oldest
+ * first. They are judged as the old key, the one they were written to. Those taken are removed from `held`.
+ */
+export function readMovedStates<R extends StateRumor & { kind: number }, T extends Records>(
+  held: Map<string, { rumor: R; open: boolean }>,
+  env: {
+    reader(): T;
+    accept(rumor: R, open: boolean, to: T): boolean;
+    validAvatar: ValidAvatar;
+    nameOf(pubkey: string): string;
+    /** I left this group on another device, at `at`. */
+    drop(g: Group, at: number): void;
+    keep(g: Group): void;
+    /** The line a chat shows for a change. */
+    line(message: Message, group: Group): void;
+  },
+) {
+  const states = [...held].filter(([, h]) => h.rumor.kind === GROUP_KIND).sort(([, a], [, b]) => a.rumor.created_at - b.rumor.created_at || (a.rumor.id < b.rumor.id ? -1 : 1));
+  for (const [wrapId, { rumor, open }] of states) {
+    const to = env.reader();
+    if (!env.accept(rumor, open, to)) continue;
+    const left = leftElsewhere(rumor, to.me, to.groups, env.validAvatar);
+    if (left !== undefined) {
+      if (left) {
+        env.drop(left, rumor.created_at);
+        held.delete(wrapId);
+      }
+      continue;
+    }
+    const judged = judgeGroupState(rumor, to, env.validAvatar);
+    if (!judged) continue;
+    const { room, prev, done, since } = judged;
+    if (!done) {
+      if (prev && since !== null) env.keep({ ...prev, since });
+      // A group not known yet: an earlier state of it may still come.
+      if (prev) held.delete(wrapId);
+      continue;
+    }
+    held.delete(wrapId);
+    const text = changeText(done.change, env.nameOf);
+    const group = { ...done.group, note: text };
+    // Kept under the old key, like the groups that did not change: the friends' devices still name that one.
+    env.keep(group);
+    env.line({ id: rumor.id, from: rumor.pubkey, peer: room, text, at: rumor.created_at, notice: true }, group);
+  }
+}
+
+/**
+ * How far a chat is cleared when it is deleted here: up to now, or the last message in it if that is later.
+ * With `until` (a group left at that time, read later) it goes no further than that.
+ */
+export function clearedUpTo(messages: { peer: string; at: number }[], room: string, cleared: Record<string, number>, until?: number) {
+  if (until !== undefined) return Math.max(cleared[room] ?? 0, until);
+  let upTo = Math.floor(Date.now() / 1000);
+  for (const m of messages) if (m.peer === room) upTo = Math.max(upTo, m.at);
+  return upTo;
 }
