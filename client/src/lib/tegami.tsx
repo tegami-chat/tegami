@@ -651,9 +651,17 @@ export function displayName(c: Contact) {
 
 const STRANGER_CARDS = 200;
 
-/** Cards from people who are not my friends (name, picture, mark against AIs), kept for their chat and for adding them. */
-export type StrangerCard = { name?: string; avatar?: FileRef; noai?: true };
+/**
+ * Cards from people who are not my friends (name, picture, mark against AIs), kept for their chat and for adding
+ * them. at: the time of the profile card it came from (an older one is not taken again).
+ */
+export type StrangerCard = { name?: string; avatar?: FileRef; noai?: true; at?: number };
 let strangerCardsNow: Record<string, StrangerCard> = {};
+
+/** All that stays of a person who is removed or blocked: their mark against AIs, and the time of the card it came from. */
+function markOnly(at?: number): StrangerCard {
+  return { noai: true, ...(at ? { at } : {}) };
+}
 
 /** The cards with this person's one as the newest, or without it when it says nothing. At most STRANGER_CARDS. */
 function withStrangerCard(cards: Record<string, StrangerCard>, pubkey: string, card: StrangerCard) {
@@ -1352,7 +1360,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
             if (rumor.pubkey === me || blockedRef.current.includes(rumor.pubkey)) return;
             // The relay gives old cards again, in any order: the time of the card a friend's record was taken from is
             // kept with the record, so that after a reload an older card cannot take back a newer 「AIに読ませない」.
-            const takenAt = contactsRef.current.find((c) => c.pubkey === rumor.pubkey)?.cardAt ?? 0;
+            const takenAt = contactsRef.current.find((c) => c.pubkey === rumor.pubkey)?.cardAt ?? strangerCardsRef.current[rumor.pubkey]?.at ?? 0;
             if (rumor.created_at < Math.max(profileAt.current.get(rumor.pubkey) ?? 0, takenAt)) return;
             const data = JSON.parse(rumor.content) as { name?: unknown; avatar?: unknown; noai?: unknown };
             if (!data || typeof data !== 'object') return;
@@ -1370,6 +1378,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
                 ...(pname === undefined ? (prevCard?.name ? { name: prevCard.name } : {}) : pname ? { name: pname } : {}),
                 ...(avatar ? { avatar } : avatar === undefined && prevCard?.avatar ? { avatar: prevCard.avatar } : {}),
                 ...(off ? { noai: true as const } : {}),
+                at: rumor.created_at,
               };
               keepStrangerCards(withStrangerCard(strangerCardsRef.current, rumor.pubkey, card));
               return;
@@ -1389,7 +1398,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
                 if (off !== (was === true)) marked = true;
                 const shown = pname === undefined ? oldName : pname || undefined;
                 const picture = avatar === undefined ? oldAvatar : (avatar ?? undefined);
-                return { ...rest, ...(shown ? { profileName: shown } : {}), ...(picture ? { avatar: picture } : {}), ...(off ? { noai: true as const } : {}), cardAt: Math.min(rumor.created_at, Math.floor(Date.now() / 1000) + 600) };
+                return { ...rest, ...(shown ? { profileName: shown } : {}), ...(picture ? { avatar: picture } : {}), ...(off ? { noai: true as const } : {}), cardAt: rumor.created_at };
               });
               contactsRef.current = next;
               save(k('contacts'), next);
@@ -2151,7 +2160,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         // Their mark against AIs: the friend's own as it is, else what their card said.
         const noai = old ? old.noai : card?.noai;
         const since = old ? old.since : Math.floor(Date.now() / 1000);
-        const next = [...rest, { pubkey, name, ...(since ? { since } : {}), ...(pname ? { profileName: pname } : {}), ...(m ? { model: m } : {}), ...(avatar ? { avatar } : {}), ...(noai ? { noai } : {}), ...(old?.mine ? { mine: true as const } : {}), ...(old?.owner ? { owner: old.owner } : {}), ...(old?.self ? { self: old.self } : {}), ...((about ?? old?.about) ? { about: about ?? old?.about } : {}) }];
+        // The time of the card their choice came from: an older card must not undo it (PROFILE_KIND).
+        const cardAt = old ? old.cardAt : card?.at;
+        const next = [...rest, { pubkey, name, ...(since ? { since } : {}), ...(pname ? { profileName: pname } : {}), ...(m ? { model: m } : {}), ...(avatar ? { avatar } : {}), ...(noai ? { noai } : {}), ...(old?.mine ? { mine: true as const } : {}), ...(old?.owner ? { owner: old.owner } : {}), ...(old?.self ? { self: old.self } : {}), ...((about ?? old?.about) ? { about: about ?? old?.about } : {}), ...(cardAt ? { cardAt } : {}) }];
         contactsRef.current = next;
         save(k('contacts'), next);
         return next;
@@ -2284,7 +2295,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const removeContact = useCallback((pubkey: string) => {
     profileAt.current.delete(pubkey);
     // Only their mark against AIs stays, so that adding them again keeps it.
-    if (contactsRef.current.find((c) => c.pubkey === pubkey)?.noai) keepStrangerCards(withStrangerCard(strangerCardsRef.current, pubkey, { noai: true }));
+    const gone = contactsRef.current.find((c) => c.pubkey === pubkey);
+    if (gone?.noai) keepStrangerCards(withStrangerCard(strangerCardsRef.current, pubkey, markOnly(gone.cardAt)));
     setContacts((prev) => {
       const old = prev.find((c) => c.pubkey === pubkey);
       if (!old) return prev;
@@ -2298,7 +2310,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
 
   const block = useCallback((pubkey: string) => {
     const card = strangerCardsRef.current[pubkey];
-    if (card) keepStrangerCards(withStrangerCard(strangerCardsRef.current, pubkey, card.noai ? { noai: true } : {}));
+    if (card) keepStrangerCards(withStrangerCard(strangerCardsRef.current, pubkey, card.noai ? markOnly(card.at) : {}));
     setBlocked((prev) => {
       if (prev.includes(pubkey)) return prev;
       const next = [...prev, pubkey];
@@ -4275,12 +4287,12 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
           const card = cards[c.pubkey];
           if (!card || current.contacts.some((o) => o.pubkey === c.pubkey)) return c;
           cards = withStrangerCard(cards, c.pubkey, {});
-          return { ...c, ...(card.name ? { profileName: card.name } : {}), ...(card.avatar ? { avatar: card.avatar } : {}), ...(card.noai ? { noai: true as const } : {}) };
+          return { ...c, ...(card.name ? { profileName: card.name } : {}), ...(card.avatar ? { avatar: card.avatar } : {}), ...(card.noai ? { noai: true as const } : {}), ...(card.at ? { cardAt: card.at } : {}) };
         });
         // Removed on my other device: only their mark against AIs stays, as when removed here.
         for (const c of current.contacts) {
           if (next.contacts.some((n) => n.pubkey === c.pubkey)) continue;
-          if (c.noai) cards = withStrangerCard(cards, c.pubkey, { noai: true });
+          if (c.noai) cards = withStrangerCard(cards, c.pubkey, markOnly(c.cardAt));
           if (c.avatar?.sha256) void forgetFile(`avatar:${c.avatar.sha256}`);
         }
         keepStrangerCards(cards);

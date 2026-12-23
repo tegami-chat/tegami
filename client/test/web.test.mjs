@@ -4758,7 +4758,8 @@ async function main() {
       const hex = getPublicKey(sk);
       await devTrust(sk);
       await befriend(a, `${ORIGIN}/i#${nip19.npubEncode(hex)}&n=${encodeURIComponent('テストB')}`);
-      const now = Math.floor(Date.now() / 1000);
+      // Their clock runs an hour ahead of mine.
+      const now = Math.floor(Date.now() / 1000) + 3600;
       const card = (noai, at) => nip59.wrapEvent({ kind: 10100, content: JSON.stringify({ name: 'テストB', noai }), tags: [['p', a.hex]], created_at: at }, sk, a.hex);
       const newer = card(true, now);
       // After the reload the relay gives the older card again and not (yet) the newer one.
@@ -4784,6 +4785,21 @@ async function main() {
       // A card newer than the refusal still turns it off.
       await relaySend(sk, card(false, now + 1));
       await p.waitForFunction((h) => !JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').find((c) => c.pubkey === h)?.noai, hex, { timeout: 15000 });
+      await a.context.close();
+    });
+
+    await test('AI opt-out: a 「AIに読ませない」 that arrives before I add the person is kept when I add them', async () => {
+      const a = await person(browser, 'あおい');
+      const sk = generateSecretKey();
+      const hex = getPublicKey(sk);
+      await devTrust(sk);
+      const p = a.page;
+      await p.goto(ORIGIN + '/');
+      await waitOpen(p);
+      await relaySend(sk, nip59.wrapEvent({ kind: 10100, content: JSON.stringify({ name: 'テストB', noai: true }), tags: [['p', a.hex]], created_at: Math.floor(Date.now() / 1000) }, sk, a.hex));
+      await p.waitForFunction((h) => JSON.parse(__tegamiStore.getItem('tegami.strangerCards') || '{}')[h]?.noai === true, hex, { timeout: 15000 });
+      await befriend(a, `${ORIGIN}/i#${nip19.npubEncode(hex)}&n=${encodeURIComponent('テストB')}`);
+      await p.waitForFunction((h) => JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').some((c) => c.pubkey === h && c.noai), hex, { timeout: 15000 });
       await a.context.close();
     });
 
