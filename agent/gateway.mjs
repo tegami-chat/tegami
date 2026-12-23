@@ -18,6 +18,8 @@ export const TOOLS_NO_EFFECT = 'The tools setting is on, but this backend has no
 // What the AI's owner gets for a message of theirs that is kept from AIs (a forward, most often):
 // silence would look like a broken AI.
 const NOT_READ_NOTICE = 'AIに読ませない相手の文か、「AIに読ませない」が付いた文なので、読みませんでした。';
+// What the AI's owner gets, once a day, when the AI's setting cannot be read.
+const BROKEN_NOTICE = 'AIの設定が読めないので、返事を作っていません。パソコンでAIを選び直してください。';
 // What the AI's owner gets, once a day per chat, when the daily limit stops the replies.
 const limitNotice = (name, n) =>
   `今日は${name}への返事が上限の${n}通に達したので、明日まで返事を止めます。上限は tegami-agent setting dailyReplies <数> で変えられます。`;
@@ -135,9 +137,21 @@ export function createGateway(agent) {
     return true;
   }
 
-  /** The function that writes replies, with the backend set for this AI friend (or a command for this run). */
+  /**
+   * The function that writes replies, with the backend set for this AI friend (or a command for this
+   * run). The setting is read at each reply: one that cannot be read makes no reply (BACKEND), and
+   * once it is set again the next reply uses it.
+   */
   function responder(command) {
-    return makeResponder({ dir: agent.dir, config: loadBackend(agent.dir), system: () => systemFor(agent.dir), draftSystem: DRAFT_SYSTEM, checkSystem: CHECK_SYSTEM, state: agent.state, saveState: () => agent.saveState(), command, settings: agent.settings, vault: agent.vault });
+    const overridden = typeof command === 'string' && !!command.trim();
+    const make = () => makeResponder({ dir: agent.dir, config: overridden ? { type: 'command' } : loadBackend(agent.dir), system: () => systemFor(agent.dir), draftSystem: DRAFT_SYSTEM, checkSystem: CHECK_SYSTEM, state: agent.state, saveState: () => agent.saveState(), command, settings: agent.settings, vault: agent.vault });
+    // What is missing in a setting that does read is said at once.
+    try {
+      make();
+    } catch (e) {
+      if (e.code !== 'BACKEND') throw e;
+    }
+    return async (prompt, opts) => make()(prompt, opts);
   }
 
   /**
@@ -295,6 +309,7 @@ export function createGateway(agent) {
           log(`made a reply draft for ${name}`);
         } catch (e) {
           log(`could not make a reply draft for ${name}: ${e.message}`);
+          if (e.code === 'BACKEND') await tellOwnerBroken();
         }
       });
     };
@@ -397,6 +412,7 @@ export function createGateway(agent) {
         } catch (e) {
           if (e.code === 'DAILY_LIMIT') await tellOwnerLimit(peer, name);
           else log(`could not reply to ${who}: ${e.message}`);
+          if (e.code === 'BACKEND') await tellOwnerBroken();
         }
         markReplied(batch);
       }
@@ -418,6 +434,14 @@ export function createGateway(agent) {
         else log(`could not ask the owner to send the reply to ${name}: ${e.message}`);
       }
     }
+    /** Once a day: tells the owner that the AI's setting cannot be read. The notice carries none of any message. */
+    async function tellOwnerBroken() {
+      const day = new Date().toISOString().slice(0, 10);
+      if (agent.state.brokenTold === day || !agent.owner || agent.stopped) return;
+      agent.state.brokenTold = day;
+      agent.saveState();
+      await agent.send(agent.owner.pubkey, BROKEN_NOTICE, { notice: true }).catch((e) => log(`could not tell the owner: ${e.message}`));
+    }
     /** Once a day per chat: tells the owner that the daily limit stopped the replies. */
     async function tellOwnerLimit(peer, name) {
       log(`daily limit (${agent.settings.dailyReplies}) reached for ${shortId(peer)}: no more replies today`);
@@ -428,12 +452,18 @@ export function createGateway(agent) {
       agent.saveState();
       await agent.send(agent.owner.pubkey, limitNotice(name, agent.settings.dailyReplies), { notice: true }).catch((e) => log(`could not tell the owner: ${e.message}`));
     }
-    if (agent.settings.tools) {
-      const spec = commandSpec(loadBackend(agent.dir), command);
+    let config = null;
+    try {
+      config = loadBackend(agent.dir);
+    } catch (e) {
+      log(e.message);
+    }
+    if (agent.settings.tools && (config || command)) {
+      const spec = commandSpec(config, command);
       if (spec?.runWithTools && typeof command !== 'string') log(TOOLS_OPEN);
       else log(TOOLS_NO_EFFECT);
     }
-    const ownerFile = ownerFileNote(loadBackend(agent.dir), command);
+    const ownerFile = ownerFileNote(config, command);
     if (ownerFile) log(ownerFile);
     log(agent.recordsLine());
     if (agent.stopped) log('stopped by the owner: no replies until resumed (tegami-agent resume, or the app)');

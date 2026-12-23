@@ -18,7 +18,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, st
 import { homedir } from 'node:os';
 import { delimiter, extname, isAbsolute, join } from 'node:path';
 import { accountFor, forget, protect, refusePlain, storeKind, unprotect, warnPlain } from './secrets.mjs';
-import { Vault } from './vault.mjs';
+import { replaceFile, Vault } from './vault.mjs';
 
 /**
  * kind: how the request is shaped. key: an API key is needed ('optional' for servers that
@@ -99,19 +99,28 @@ export function readJson(dir, file, fallback) {
   }
 }
 
+// Written beside and put in place: a program that reads meanwhile never gets half a file.
 function writePrivate(dir, file, value) {
-  const path = join(dir, file);
-  writeFileSync(path, JSON.stringify(value, null, 2));
-  try {
-    chmodSync(path, 0o600);
-  } catch {
-    // Windows: the file sits in the user's own profile folder.
-  }
+  replaceFile(join(dir, file), JSON.stringify(value, null, 2), 0o600);
 }
 
-/** The backend set for this AI friend (Claude Code when none is set). */
+/** backend.json is there but cannot be used: better no reply than one by another AI than the owner chose. */
+const brokenBackend = () => Object.assign(new Error('The AI setting (backend.json) cannot be read, or is not one this version knows. Choose the AI again: tegami-agent backend <type>'), { code: 'BACKEND' });
+const known = (type) => Object.hasOwn(BACKENDS, type);
+
+/** The backend set for this AI friend (Claude Code when none is set). Throws (BACKEND) when the file cannot be used. */
 export function loadBackend(dir) {
-  return readJson(dir, 'backend.json', { type: 'claude-code' });
+  for (let i = 0; ; i++) {
+    try {
+      const config = JSON.parse(readFileSync(join(dir, 'backend.json'), 'utf8'));
+      if (known(config?.type)) return config;
+    } catch (e) {
+      if (e.code === 'ENOENT') return { type: 'claude-code' };
+    }
+    // A reading that failed for a moment (another program holds the file) goes through shortly after.
+    if (i === 3) throw brokenBackend();
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  }
 }
 
 /**
@@ -247,8 +256,8 @@ export function makeResponder({ dir, config, system, draftSystem, checkSystem = 
   // history.json is sealed by the AI friend's vault (vault.mjs). Without one it stays in memory.
   const records = vault ?? new Vault(dir, () => null);
   const { tools = false, remember = true, keepDays = 30 } = settings;
-  const b = BACKENDS[config.type] ?? BACKENDS['claude-code'];
   const spec = commandSpec(config, command);
+  const b = BACKENDS[config.type];
   if (spec)
     return async (prompt, { draft = false, check = false, peer = '', timeout, signal } = {}) => {
       if (check) draft = true;
@@ -318,7 +327,8 @@ export function ownerFileNote(config, override, { env = process.env, home = home
  */
 export function commandSpec(config, override) {
   if (typeof override === 'string' && override.trim()) return { run: override.trim(), input: 'stdin' };
-  const b = BACKENDS[config?.type] ?? BACKENDS['claude-code'];
+  if (!known(config?.type)) throw brokenBackend();
+  const b = BACKENDS[config.type];
   if (b.preset) return b.preset;
   if (b.kind === 'command' && config?.run) {
     return { run: config.run, runWithTools: config.runWithTools || undefined, input: config.input === 'arg' ? 'arg' : 'stdin' };

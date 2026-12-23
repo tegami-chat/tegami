@@ -78,7 +78,11 @@ export function listFriends() {
     const dir = join(root, id);
     if (!existsSync(join(dir, 'key.json'))) continue;
     const profile = read(dir, 'profile.json', { name: id, model: '' });
-    const backend = read(dir, 'backend.json', { type: 'claude-code' });
+    // One friend whose setting cannot be read is still listed, with no AI shown.
+    let backend = { type: '' };
+    try {
+      backend = loadBackend(dir);
+    } catch {}
     const key = read(dir, 'key.json', {});
     out.push({
       id,
@@ -196,6 +200,16 @@ export function friendPicture(id) {
 /** The settings the screen may change. tools, modelCheck and the MCP ones stay with `tegami-agent setting`. */
 const SCREEN_SETTINGS = ['remember', 'keepDays', 'dailyReplies'];
 
+// Nothing is said about what an AI may do while its setting cannot be read: the screen still opens.
+function permissionsOf(dir) {
+  try {
+    return permissions(dir);
+  } catch (e) {
+    if (e.code !== 'BACKEND') throw e;
+    return { allowed: [], denied: [] };
+  }
+}
+
 /**
  * What the instructions and settings screen of one AI friend shows: the fixed rules, the owner's
  * part, the settings it may change (with their ranges), and what the AI may and may not do.
@@ -212,7 +226,7 @@ export function friendDetail(id) {
     maxInstructions: MAX_INSTRUCTIONS,
     settings: Object.fromEntries(SCREEN_SETTINGS.map((k) => [k, s[k]])),
     ranges: { keepDays: SETTING_RANGE.keepDays, dailyReplies: SETTING_RANGE.dailyReplies },
-    ...permissions(dir),
+    ...permissionsOf(dir),
   };
 }
 

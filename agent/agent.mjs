@@ -277,7 +277,7 @@ const commands = {
     if (note) console.log(note);
     if (BACKENDS[type].key === true && !loadKeys(agent.dir)[type]) console.log(`Now save the API key: tegami-agent key ${type}`);
     console.log('People who added this AI before see the new model after they read a new QR code (tegami-agent pair).');
-    console.log('A watcher that is running uses the new backend after it starts again.');
+    console.log('A watcher that is running uses the new backend from its next reply.');
   },
   async key() {
     // Saves an API key, read from the keyboard (hidden) or from stdin. Never from the command
