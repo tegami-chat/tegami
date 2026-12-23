@@ -17,6 +17,9 @@ const results = await Promise.all(
   ].map(outcome),
 );
 for (const [i, name] of ['send', 'sendDraft', 'askOwner', 'askOwnerToSend'].entries()) check(`${name} fails while unread`, results[i] === 'NOT_READ', results[i]);
+// Not "a group": whoever asked would go on to tell the owner, and that could not go out either.
+const forGroup = await outcome(agent.askOwnerToSend('group-1', 'words for a group', 'CHECK'));
+check('a group fails the same way', forGroup === 'NOT_READ', forGroup);
 check('no profile card either', (await agent.shareProfile()) === 0);
 check('nothing reached the relay', R.got.length === 0, `${R.got.length}`);
 check('the day count is untouched', !agent.state.sendCount[owner]);

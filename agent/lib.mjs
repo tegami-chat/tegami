@@ -1635,7 +1635,7 @@ export class Agent {
     if (findSecret(body)) throw Object.assign(new Error('Not asked: the text looks like it carries a secret.'), { code: 'SECRET' });
     if (!group) await this.connect();
     haltIfStopped(this, 'Nothing is asked');
-    if (!group) holdIfUnread(this);
+    holdIfUnread(this);
     if (!this.countSend(peer)) throw Object.assign(new Error(`Today's limit of ${this.settings.dailyReplies} messages to this chat is used up.`), { code: 'DAILY_LIMIT' });
     if (group) throw Object.assign(new Error('The owner can send to one person only, not to a group.'), { code: 'GROUP' });
     const id = randomBytes(16).toString('hex');
