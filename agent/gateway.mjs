@@ -5,7 +5,7 @@
 import { appendFileSync, existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { uptime } from 'node:os';
 import { join } from 'node:path';
-import { loadBackend, makeResponder, commandSpec, endPrograms, ownerFileNote, stopLeftovers } from './backends.mjs';
+import { loadBackend, makeResponder, commandSpec, endPrograms, ownerFileNote, startedAt, stopLeftovers } from './backends.mjs';
 import { CHECK_SYSTEM, heldNotice, modelCheck } from './check.mjs';
 import { buildSystem, systemFor } from './instructions.mjs';
 import { DRAFT_DETAIL, DRAFT_TTL, parseAsk, shortId } from './lib.mjs';
@@ -51,14 +51,27 @@ function alive(pid) {
   }
 }
 
-/** The process number written in a lock file, when that process is alive (and the file is not from before this boot). */
+// When the program with the number in a lock file started. Reading it runs a program and the desktop
+// app asks often, so it is kept per number and writing of the file (a failed reading, for a minute).
+const starts = new Map();
+
+/** Whether the number now belongs to a program that started after the lock was written: not its writer. */
+function another(pid, written) {
+  const key = `${pid} ${written}`;
+  let start = starts.get(key);
+  if (!start || (start.at === null && Date.now() - start.asked > 60_000)) starts.set(key, (start = { at: startedAt(pid), asked: Date.now() }));
+  return start.at !== null && start.at > written + 2000;
+}
+
+/** The process number written in a lock file, when the program that wrote it is alive (and the file is not from before this boot). */
 export function pidIn(file) {
   try {
     // A file written before this boot is left over from a shutdown: its number may now
     // belong to another process, which would keep the AI from starting at sign-in.
-    if (statSync(file).mtimeMs < Date.now() - uptime() * 1000) return null;
+    const written = statSync(file).mtimeMs;
+    if (written < Date.now() - uptime() * 1000) return null;
     const pid = Number(readFileSync(file, 'utf8'));
-    return pid && pid !== process.pid && alive(pid) ? pid : null;
+    return pid && pid !== process.pid && alive(pid) && !another(pid, written) ? pid : null;
   } catch {
     return null;
   }
