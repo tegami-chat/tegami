@@ -5084,6 +5084,22 @@ async function main() {
       await b.page.waitForTimeout(3000);
       assert((await storedTexts(b.page)).filter((t) => t === '印を外した端末がある').length === 1, 'two devices with different AI mark settings sent テストB two messages');
       assert(await a2.page.evaluate(() => JSON.parse(__tegamiStore.getItem('tegami.ai.mark') || 'null')?.all === false), 'the AI mark setting did not reach the other device');
+      // The other device was stopped while the setting changed and comes back while the ask is still fresh:
+      // it must not send its own version before it has read what was waiting for it.
+      for (const words of ['止まっていた端末へ1', '止まっていた端末へ2']) {
+        await a2.page.close();
+        await a.page.goto(ORIGIN + '/ai');
+        await a.page.getByRole('switch', { name: 'AIが書いたと表示する' }).click();
+        await a.page.waitForTimeout(1500);
+        await a.page.goto(ORIGIN + '/');
+        await ai.ask(25062, { to: b.hex, text: words });
+        await waitText(b.page, words);
+        a2.page = await a2.context.newPage();
+        await a2.page.goto(ORIGIN + '/');
+        await waitOpen(a2.page);
+        await b.page.waitForTimeout(4000);
+        assert((await storedTexts(b.page)).filter((x) => x === words).length === 1, 'a device that was stopped sent テストB a second message');
+      }
       // Sending after checking: pressing 送る on one device takes the waiting message off the other.
       for (const u of [a, a2]) await setPerms(u.page, { all: { autosend: false }, friends: { [b.hex]: { autosend: false } } });
       await ai.ask(25062, { to: b.hex, text: '片方で送る' });

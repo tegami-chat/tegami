@@ -978,6 +978,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   aiHoldsRef.current = aiHolds;
   // Set below, once the functions it needs exist: handles an AI ask or a group answer.
   const aiRumorRef = useRef<(rumor: ReturnType<typeof nip59.createRumor>) => void>(() => {});
+  const holdAsksRef = useRef(false);
+  const heldAsksRef = useRef<ReturnType<typeof nip59.createRumor>[]>([]);
   /**
    * The AIs a group message also goes to: every member said yes (as far as this device knows).
    * One of my own AI friends also needs my switches to let it read at all.
@@ -1364,6 +1366,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       // again for older ones (lib/catch-up.ts) until nothing new arrives, so a full mailbox is read whole.
       const seen = new Set<string>();
       let oldest = Infinity;
+      // Until what waited on the relay is read, my AI's asks to send wait: another of my devices may
+      // have handled them already, or changed the settings they are sent with.
+      holdAsksRef.current = true;
       const s = p.subscribe(RELAYS, filter, {
         onauth,
         onevent: (ev) => {
@@ -1377,7 +1382,13 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
           // Answered now, but `messages` has the envelopes only once they are opened.
           const answered = Date.now();
           afterThese(() => setSyncedAt(answered));
-          if (!seen.size) return;
+          const release = () =>
+            afterThese(() => {
+              if (disposed || sub !== s) return;
+              holdAsksRef.current = false;
+              for (const rumor of heldAsksRef.current.splice(0)) aiRumorRef.current(rumor);
+            });
+          if (!seen.size) return release();
           void catchUp({
             seen,
             oldest,
@@ -1401,7 +1412,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
                   onclose: (reasons) => !answered && resolve({ events, closed: reasons.map((r) => r.reason).join(' ') || 'closed' }),
                 });
               }),
-          });
+          }).finally(release);
         },
         onclose: () => {
           if (disposed || sub !== s) return;
@@ -2958,6 +2969,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     async (rumor: ReturnType<typeof nip59.createRumor>, ai: Contact) => {
       const ask = parseSendAsk(rumor.content);
       if (!ask) return void tellAi(ai.pubkey, AI_SEND_RESULT_KIND, { re: rumor.id, status: 'invalid' });
+      // Another of my devices sent it already (its copy came with what was waiting): nothing to do here.
+      if (messagesRef.current.some((m) => m.from === me && m.peer === ask.to && m.at === rumor.created_at && m.text === ask.text)) return;
       const r = { ai: ai.pubkey, model: ai.model, friend: ask.to, content: { kind: 'text' as const, text: ask.text }, readOthers: ask.readOthers };
       // Without asking: the gate may let it go, or show the confirm window (photos, links, money, "ask each time").
       let auto = decideAi(getAiPermissions(), { ...r, action: 'autosend' }, isPersonFriend);
@@ -2985,7 +2998,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       ]);
       void tellAi(ai.pubkey, AI_SEND_RESULT_KIND, { re: rumor.id, status: 'waiting', ...(auto.by === 'limit' ? { reason: 'limit' } : {}) });
     },
-    [isPersonFriend, sendFromAi, tellAi, putProposals, aiInARow],
+    [isPersonFriend, sendFromAi, tellAi, putProposals, aiInARow, me],
   );
 
   /** My AI asks for my friend list (people only). */
@@ -3205,6 +3218,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     if (!ai || !freshAsk(rumor.created_at) || handledAsk(rumor.id)) return;
+    // Not marked as handled while it waits: closing the app before then must not lose it.
+    if (rumor.kind === AI_SEND_ASK_KIND && holdAsksRef.current) return void heldAsksRef.current.push(rumor);
     if (rumor.kind !== AI_SEND_ASK_KIND && rumor.kind !== AI_CONTACTS_ASK_KIND && rumor.kind !== AI_PEER_ASK_KIND) return;
     markHandled(rumor.id);
     if (rumor.kind === AI_SEND_ASK_KIND) void handleSendAsk(rumor, ai);
