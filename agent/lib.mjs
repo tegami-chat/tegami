@@ -7,7 +7,7 @@
 
 import { aboutLinkParts, aboutTagItem, withModel } from './about.mjs';
 import { createCipheriv, createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, rmSync, statSync, existsSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync, existsSync, writeFileSync } from 'node:fs';
 import { accountFor, forget, protect, refusePlain, storeKind, unprotect, warnPlain } from './secrets.mjs';
 import { Vault, recordsKey, replaceFile } from './vault.mjs';
 import { cleanForAi, findContact, findFile, findHold, findLink, findMoney, findSecret } from './screen.mjs';
@@ -108,6 +108,41 @@ function readStop(dir) {
   }
 }
 
+/** How long to wait for another program, and how old a lock is when its holder has died. */
+const LOCK_WAIT_MS = 500;
+const LOCK_STALE_MS = 1000;
+
+/**
+ * Runs a read and write of one file in the folder while no other program of this AI does the same.
+ * After LOCK_WAIT_MS it runs without the lock: a stop must never fail to be written.
+ */
+function locked(dir, name, fn) {
+  const lock = join(dir, name);
+  const until = Date.now() + LOCK_WAIT_MS;
+  let mine = false;
+  while (!mine && Date.now() < until) {
+    try {
+      writeFileSync(lock, String(process.pid), { flag: 'wx' });
+      mine = true;
+    } catch {
+      try {
+        if (Math.abs(Date.now() - statSync(lock).mtimeMs) > LOCK_STALE_MS) rmSync(lock, { force: true });
+        else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+      } catch {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+      }
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    try {
+      if (mine) rmSync(lock, { force: true });
+    } catch {
+      // Left behind: it goes stale.
+    }
+  }
+}
 /** Whether the AI friend in this folder is stopped, read as its Agent reads it, without opening its keys. */
 export function stoppedIn(dir) {
   const { app, pc } = Agent.prototype.stopFile.call({ dir });
@@ -711,6 +746,18 @@ export class Agent {
    * is still logged (wasStopped needs both ends). Where the two cannot be told apart, the stop holds.
    */
   setStopped(stopped, at = Math.floor(Date.now() / 1000), by = 'owner', said = at, id) {
+    // The app's words and this computer's commands reach stop.json from different programs.
+    if (!locked(this.dir, 'stop.lock', () => this.#writeStop(stopped, at, by, said, id))) return false;
+    if (!this.stopped) {
+      // A person stepped in: two AIs may talk again from zero.
+      this.refreshState();
+      this.state.aiTalk = {};
+      this.saveState();
+    }
+    return true;
+  }
+
+  #writeStop(stopped, at, by, said, id) {
     const { cur, app, pc, log: before, heard } = this.stopFile();
     const r = { app, pc };
     const side = by === 'owner' ? 'app' : 'pc';
@@ -757,12 +804,6 @@ export class Agent {
       return false;
     }
     write(this.dir, 'stop.json', { stopped: r.app.stopped || r.pc.stopped, at, by, ...rest });
-    if (!this.stopped) {
-      // A person stepped in: two AIs may talk again from zero.
-      this.refreshState();
-      this.state.aiTalk = {};
-      this.saveState();
-    }
     return true;
   }
 
