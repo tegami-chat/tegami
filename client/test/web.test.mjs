@@ -182,6 +182,15 @@ async function newUser(browser, { prf = true, wrap = {}, authenticator = true, o
   // The desktop app's preload marks its window like this (desktop/preload.js).
   if (desktop) await context.addInitScript(() => { window.tegamiDesktop = { desktop: true }; });
   const page = await context.newPage();
+  // The app writes what it keeps a moment after the change (it is encrypted first). A test that opens another
+  // address right after a change reloads the page, so wait for the writes: a person moves inside the app instead.
+  for (const how of ['goto', 'reload']) {
+    const go = page[how].bind(page);
+    page[how] = async (...args) => {
+      await page.evaluate(() => globalThis.__tegamiStore?.flush()).catch(() => {});
+      return go(...args);
+    };
+  }
   if (!NARROW) preferOpenScreen(page);
   const cdp = await context.newCDPSession(page);
   await cdp.send('WebAuthn.enable');
