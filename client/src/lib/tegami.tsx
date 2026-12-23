@@ -90,7 +90,7 @@ import { clearNewMark } from './sw-store';
 import { createDeviceVault, deviceVaultAvailable, openDeviceVault, type DeviceVault } from './device-vault';
 import { setCrashReports } from './crash';
 import { MAX_FILE_BYTES, deleteStampFile, encryptAndUpload, fileFromRumor, fileTags, forgetFile, isKeptStamp, isStampRumor, keepSent, keepSentHeld, keptFile, findKept, openFile, sealLegacyFiles, shrinkAvatar, shrinkImage, shrinkStamp, uploadStamp, validFileName, validFileRef, type FileRef, copyKept } from './files';
-import { announceOutbox, followedMessages, followedOutbox, onOutboxChange, readCopy, withNoticed, type OutboxChange, announcePhoto, backoff, holdLock, leaveSend, loadOutbox, onPhotoTaken, photoLock, publishOne, readyToSend, receiveLateSends, saveOutbox, sendRound, takenPhoto, type Outgoing, type PhotoTaken, type Tried } from './outbox';
+import { announceOutbox, followNotice, noticeQueue, onOutboxChange, readCopy, type FollowNotice, type OutboxChange, announcePhoto, backoff, holdLock, leaveSend, loadOutbox, onPhotoTaken, photoLock, publishOne, readyToSend, receiveLateSends, saveOutbox, sendRound, takenPhoto, type Outgoing, type PhotoTaken, type Tried } from './outbox';
 import { isScopeClosed, keyFor, load, openScope, save as saveDeviceWide, watchKeySlot, type Scope } from './storage';
 import { DeviceKeyUnreadable } from './store-names';
 import { moveToDeviceVault, rewriteVault, saveKeyRecord } from './key-record';
@@ -835,6 +835,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     // Leaving a group has no message left on this device (lib/groups.ts), but must still go.
     outbox.current = box.filter((o) => ids.has(o.id) || o.peer.endsWith('#leave'));
     if (outbox.current.length !== box.length) saveOutbox(outbox.current);
+    loadedBox.current = outbox.current.map((o) => o.id);
     const waiting = new Set(outbox.current.map((o) => o.id));
     setMessages(
       stored.map((m) => {
@@ -2235,6 +2236,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     return ran && written(...keys);
   }, []);
 
+  // The outbox entries this screen read when it loaded.
+  const loadedBox = useRef<string[]>([]);
   // Entries taken out here or in another tab: another tab's stored list does not bring them back.
   const tookOut = useRef(new Set<string>());
   // Rows cancelled, given up or renamed here or in another tab: a stored copy does not bring them back.
@@ -2337,56 +2340,43 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     [takePhoto],
   );
 
-  /** Takes in what another tab of this account put in the outbox or took out of it (lib/outbox.ts). */
+  // Notices from the other tabs (lib/outbox.ts). Sending waits until they are all taken in.
+  const notices = useRef<ReturnType<typeof noticeQueue> | null>(null);
+  notices.current ??= noticeQueue(() => void flushRef.current());
   const followOutbox = useCallback(
-    async ({ account, added, gone, cancelled, items }: OutboxChange) => {
-      if (!scope.alive() || account !== scope.id) return;
-      let box: Outgoing[];
-      let theirs: Message[];
-      let cleared: Record<string, number>;
-      let deleted: string[];
-      try {
-        box = JSON.parse((await peekStored(k('outbox'))) ?? '[]') as Outgoing[];
-        theirs = JSON.parse((await peekStored(k('messages'))) ?? '[]') as Message[];
-        cleared = JSON.parse((await peekStored(k('cleared'))) ?? '{}') as Record<string, number>;
-        deleted = JSON.parse((await peekStored(k('deleted'))) ?? '[]') as string[];
-      } catch {
-        return;
-      }
-      if (!scope.alive()) return;
-      ({ box, theirs } = withNoticed(box, theirs, items));
-      // From a tab that does not say what was cancelled, one still stored as waiting is not taken as sent.
-      for (const id of gone) if (cancelled || !theirs.find((m) => m.id === id)?.pending) tookOut.current.add(id);
-      // What another tab deleted or cleared leaves this one too.
-      const erased = new Set(deleted.filter((id) => !deletedRef.current.has(id)));
-      const upTo = Object.fromEntries(Object.entries(cleared).filter(([room, at]) => at > (clearedRef.current[room] ?? 0)));
-      deletedRef.current = new Set([...deletedRef.current, ...erased]);
-      clearedRef.current = { ...clearedRef.current, ...upTo };
-      for (const id of cancelled ?? []) dropped.current.add(id);
-      const skip = (x: { id: string; peer: string; at: number }) => dropped.current.has(x.id) || deletedRef.current.has(x.id) || x.at <= (clearedRef.current[x.peer] ?? 0);
-      const next = followedOutbox(outbox.current, box, tookOut.current, skip);
-      saveBox(next, true);
-      setMessages((prev) => {
-        const here = prev.filter((m) => !erased.has(m.id) && !(m.at <= (upTo[m.peer] ?? 0)));
-        const shown = followedMessages(here, theirs, gone, skip, cancelled);
-        messagesRef.current = shown;
-        save(k('messages'), shown);
-        return shown;
-      });
-      if (added.length) void flushRef.current();
-    },
+    (told: FollowNotice) =>
+      followNotice<Message>(told, {
+        account: scope.id,
+        alive: scope.alive,
+        peek: (name) => peekStored(k(name)),
+        outbox,
+        tookOut: tookOut.current,
+        dropped: dropped.current,
+        deleted: deletedRef,
+        cleared: clearedRef,
+        keep: (list) => saveBox(list, true),
+        show: (update) =>
+          new Promise<void>((done) => {
+            setMessages((prev) => {
+              const shown = update(prev);
+              messagesRef.current = shown;
+              save(k('messages'), shown);
+              done();
+              return shown;
+            });
+            setTimeout(done, 5000); // A screen that is gone never runs it.
+          }),
+      }),
     [saveBox],
   );
-  // One notice at a time: each reads what is stored and writes over it.
-  const following = useRef(Promise.resolve());
   useEffect(() => {
     if (!secret || !me) return;
-    const take = (told: OutboxChange) => {
-      following.current = following.current.then(() => followOutbox(told)).catch(() => {});
+    const take = (told: FollowNotice) => {
+      void notices.current!.add(told, () => followOutbox(told));
     };
     const stop = onOutboxChange(take);
     // What another tab wrote between the loading of this screen and now was told to nobody here.
-    take({ account: scope.id, added: [], gone: [], cancelled: [] });
+    take({ account: scope.id, added: [], gone: [], cancelled: [], opening: loadedBox.current });
     return stop;
   }, [secret, me, followOutbox]);
 
@@ -2510,7 +2500,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       flushAgain.current = true;
       return;
     }
-    if (!pool.current || !outbox.current.length || !scope.alive()) return;
+    if (notices.current!.hold() || !pool.current || !outbox.current.length || !scope.alive()) return;
     flushing.current = true;
     clearTimeout(outboxTimer.current);
     let ok = true;
@@ -2522,7 +2512,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     try {
       do {
         flushAgain.current = false;
-        ok = await sendRound(() => outbox.current, held, attempt, never);
+        ok = await sendRound(() => (notices.current!.hold() ? [] : outbox.current), held, attempt, never);
       } while (ok && flushAgain.current && outbox.current.length);
     } finally {
       flushing.current = false;

@@ -233,6 +233,101 @@ export function followedMessages<M extends Bubble>(mine: M[], stored: M[], gone:
   return next.sort((a, b) => a.at - b.at);
 }
 
+// ---------- taking a notice in ----------
+
+/** `opening`: the first look after loading, with the ids of the outbox entries read then. */
+export type FollowNotice = OutboxChange & { opening?: string[] };
+
+/** What the screen of an open account lends to followNotice. */
+export type FollowTab<M extends Bubble> = {
+  account: string;
+  alive(): boolean;
+  /** A record as it is stored now (lib/at-rest.ts, peekStored). */
+  peek(name: 'outbox' | 'messages' | 'cleared' | 'deleted'): Promise<string | null>;
+  outbox: { current: Outgoing[] };
+  tookOut: Set<string>;
+  dropped: Set<string>;
+  deleted: { current: Set<string> };
+  cleared: { current: Record<string, number> };
+  /** Takes this as the outbox, without telling the other tabs. */
+  keep(list: Outgoing[]): void;
+  /** Shows and stores the messages `update` makes of those on the screen. */
+  show(update: (prev: M[]) => M[]): Promise<void>;
+};
+
+/** Takes in what another tab of this account put in the outbox or took out of it. */
+export async function followNotice<M extends Bubble>(told: FollowNotice, tab: FollowTab<M>) {
+  const { account, items, opening } = told;
+  let { gone, cancelled } = told;
+  if (!tab.alive() || account !== tab.account) return;
+  let box: Outgoing[];
+  let theirs: M[];
+  let cleared: Record<string, number>;
+  let deleted: string[];
+  try {
+    box = JSON.parse((await tab.peek('outbox')) ?? '[]') as Outgoing[];
+    theirs = JSON.parse((await tab.peek('messages')) ?? '[]') as M[];
+    cleared = JSON.parse((await tab.peek('cleared')) ?? '{}') as Record<string, number>;
+    deleted = JSON.parse((await tab.peek('deleted')) ?? '[]') as string[];
+  } catch {
+    return;
+  }
+  if (!tab.alive()) return;
+  if (opening) {
+    // Gone from the stored outbox since this screen read it: sent when its message is stored, cancelled if not.
+    const boxed = new Set(box.map((o) => o.id));
+    const rows = new Set(theirs.map((m) => m.id));
+    const left = opening.filter((id) => !boxed.has(id));
+    gone = [...gone, ...left];
+    cancelled = [...(cancelled ?? []), ...left.filter((id) => !rows.has(id))];
+  }
+  ({ box, theirs } = withNoticed(box, theirs, items));
+  // From a tab that does not say what was cancelled, one still stored as waiting is not taken as sent.
+  for (const id of gone) if (cancelled || !theirs.find((m) => m.id === id)?.pending) tab.tookOut.add(id);
+  // What another tab deleted or cleared leaves this one too.
+  const erased = new Set(deleted.filter((id) => !tab.deleted.current.has(id)));
+  const upTo = Object.fromEntries(Object.entries(cleared).filter(([room, at]) => at > (tab.cleared.current[room] ?? 0)));
+  tab.deleted.current = new Set([...tab.deleted.current, ...erased]);
+  tab.cleared.current = { ...tab.cleared.current, ...upTo };
+  for (const id of cancelled ?? []) tab.dropped.add(id);
+  const skip = (x: { id: string; peer: string; at: number }) => tab.dropped.has(x.id) || tab.deleted.current.has(x.id) || x.at <= (tab.cleared.current[x.peer] ?? 0);
+  tab.keep(followedOutbox(tab.outbox.current, box, tab.tookOut, skip));
+  await tab.show((prev) => {
+    const here = prev.filter((m) => !erased.has(m.id) && !(m.at <= (upTo[m.peer] ?? 0)));
+    return followedMessages(here, theirs, gone, skip, cancelled);
+  });
+}
+
+/**
+ * Notices are taken in one at a time: each reads what is stored and writes over it. Nothing is sent while
+ * one is waiting (a later one may cancel what an earlier one added); once all are in, `flush` runs once.
+ */
+export function noticeQueue(flush: () => void) {
+  let last: Promise<unknown> = Promise.resolve();
+  let waiting = 0;
+  let wanted = false;
+  return {
+    /** True while sending has to wait. Asking counts: `flush` then runs when the waiting is over. */
+    hold() {
+      if (waiting) wanted = true;
+      return waiting > 0;
+    },
+    add(told: OutboxChange, job: () => Promise<unknown>) {
+      waiting++;
+      if (told.added.length) wanted = true;
+      last = last
+        .then(job)
+        .catch(() => {})
+        .then(() => {
+          if (--waiting || !wanted) return;
+          wanted = false;
+          flush();
+        });
+      return last;
+    },
+  };
+}
+
 // ---------- a send that outlived its account ----------
 
 type Shown = { id: string; at: number };

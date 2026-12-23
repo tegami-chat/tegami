@@ -359,5 +359,84 @@ test('a photo copy that could not be read is told apart from one that is not the
   }
 });
 
+// ---------- notices from another tab, and sending ----------
+
+/** A tab's screen over records shared with the other tabs (`disk`), with a queue of notices and a sender. */
+function screenTab(disk, box = [], rows = []) {
+  const t = {
+    rows,
+    sent: [],
+    flushes: 0,
+    writes: 0,
+    account: 'main',
+    alive: () => true,
+    peek: async (name) => disk[name] ?? null,
+    written: async () => {},
+    outbox: { current: box },
+    tookOut: new Set(),
+    dropped: new Set(),
+    deleted: { current: new Set() },
+    cleared: { current: {} },
+    keep: (list, write = true) => {
+      t.outbox.current = list;
+      if (write) (t.writes++, (disk.outbox = JSON.stringify(list)));
+    },
+    show: async (update, write = () => true) => {
+      t.rows = update(t.rows);
+      if (write(t.rows)) (t.writes++, (disk.messages = JSON.stringify(t.rows)));
+    },
+  };
+  t.flush = () => {
+    if (t.queue.hold()) return;
+    t.flushes++;
+    t.sent.push(...t.outbox.current.map((o) => o.id));
+  };
+  t.queue = O.noticeQueue(t.flush);
+  t.take = (told) => t.queue.add(told, () => O.followNotice(told, t));
+  return t;
+}
+const notice = (more) => ({ account: 'main', added: [], gone: [], cancelled: [], ...more });
+const added = (id) => notice({ added: [id], items: [{ item: item(id), message: message(id) }] });
+const opening = (...list) => notice({ opening: list });
+const disk = (box = [], rows = []) => ({ outbox: JSON.stringify(box), messages: JSON.stringify(rows) });
+
+test('a message added and cancelled in one go is not sent', async () => {
+  const t = screenTab(disk());
+  const one = t.take(added('x'));
+  const two = t.take(notice({ gone: ['x'], cancelled: ['x'] }));
+  t.flush(); // something else asks to send meanwhile
+  await Promise.all([one, two]);
+  assert.deepEqual(t.sent, []);
+});
+
+test('several notices are followed by one send', async () => {
+  const t = screenTab(disk([item('a'), item('b')], [message('a'), message('b')]));
+  await Promise.all([t.take(added('a')), t.take(added('b'))]);
+  assert.equal(t.flushes, 1);
+  assert.deepEqual(t.sent, ['a', 'b']);
+});
+
+test('what was sent or cancelled elsewhere while a screen loaded is not sent again', async () => {
+  const sentRow = { ...message('sent'), pending: undefined };
+  const t = screenTab(disk([], [sentRow]), [item('sent'), item('cancelled')], [message('sent'), message('cancelled')]);
+  const first = t.take(opening('sent', 'cancelled'));
+  t.outbox.current = [...t.outbox.current, item('new', 3)]; // written on this screen meanwhile
+  t.flush();
+  await first;
+  assert.deepEqual(t.sent, ['new']);
+  assert.deepEqual(t.rows.map((m) => [m.id, m.pending]), [['sent', undefined]]);
+});
+
+test('sending goes on when the first look at the records fails', async () => {
+  const t = screenTab(disk(), [item('x')], [message('x')]);
+  t.peek = async () => {
+    throw new Error('cannot read');
+  };
+  const first = t.take(opening('x'));
+  t.flush();
+  await first;
+  assert.deepEqual(t.sent, ['x']);
+});
+
 await chain;
 A.closeAtRest();
