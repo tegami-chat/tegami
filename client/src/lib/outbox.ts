@@ -261,8 +261,8 @@ export type FollowTab<M extends Bubble> = {
   stored: Set<string>;
   /** How long to wait for the other tabs' turn before going on without it. */
   lockWait?: number;
-  /** Waits until what was saved from this tab is written. */
-  written(): Promise<unknown>;
+  /** Waits until what was saved from this tab is written; false when it could not be. */
+  written(): Promise<boolean>;
 };
 
 /** The same rows, whatever the order of the rows and of their fields. */
@@ -309,7 +309,10 @@ async function merge<M extends Bubble>(told: FollowNotice, tab: FollowTab<M>) {
   let cleared: Record<string, number>;
   let deleted: string[];
   let stored: { box: Outgoing[]; theirs: M[] };
+  let down = true;
   try {
+    // What was loaded is compared with the device only when this tab's own writes are down.
+    if (opening) down = await tab.written();
     ({ box, theirs } = await read());
     cleared = JSON.parse((await tab.peek('cleared')) ?? '{}') as Record<string, number>;
     deleted = JSON.parse((await tab.peek('deleted')) ?? '[]') as string[];
@@ -321,7 +324,7 @@ async function merge<M extends Bubble>(told: FollowNotice, tab: FollowTab<M>) {
     return;
   }
   if (!tab.alive()) return;
-  if (opening) {
+  if (opening && down) {
     // Gone from the stored outbox since this screen read it: sent when its message is stored, cancelled if not.
     const boxed = new Set(box.map((o) => o.id));
     const rows = new Set(theirs.map((m) => m.id));

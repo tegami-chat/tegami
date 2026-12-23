@@ -584,5 +584,14 @@ test('an entry not yet written is sent, and so is everything when the device can
   assert.deepEqual(v.sent, ['z']);
 });
 
+test('what was loaded stays when this device could not write it', async () => {
+  // The writes failed: the stored outbox does not have the entry this screen read.
+  const t = screenTab(disk(), [item('x')], [message('x')], short);
+  t.written = async () => false;
+  await t.take(opening('x'));
+  assert.deepEqual(t.outbox.current.map((o) => o.id), ['x']);
+  assert.deepEqual(t.rows.map((m) => [m.id, m.pending]), [['x', 'unsent']]);
+});
+
 await chain;
 A.closeAtRest();
