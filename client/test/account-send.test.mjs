@@ -1035,6 +1035,65 @@ test('a try past its time that ends any other way is let go at once', async () =
   assert.deepEqual([[...ids], over], [[], 1]);
 });
 
+// The rests, on a clock that moves only when `tick` is called.
+function resting(ids, body) {
+  const real = [globalThis.setTimeout, globalThis.clearTimeout];
+  let now = 0;
+  const due = new Map();
+  let next = 0;
+  globalThis.setTimeout = (fn, ms) => (due.set(++next, [now + ms, fn]), next);
+  globalThis.clearTimeout = (n) => due.delete(n);
+  const tick = (ms) => {
+    now += ms;
+    for (const [n, [at, fn]] of due) if (at <= now) due.delete(n), fn();
+  };
+  try {
+    const marked = [];
+    const freed = [];
+    const rests = O.lateRests((id) => ids.has(id), (id) => marked.push(id));
+    body({ tick, marked, freed, rests, rest: (id) => rests.rest(id, () => freed.push(id)) });
+  } finally {
+    [globalThis.setTimeout, globalThis.clearTimeout] = real;
+  }
+}
+
+test('an entry another tab already sent is not marked, and does not wait', () =>
+  resting(new Set(), (r) => {
+    r.rest('x');
+    assert.deepEqual([r.marked, r.freed], [[], ['x']]);
+  }));
+
+test('each entry waits longer each time its late try ends as later', () =>
+  resting(new Set(['x', 'y']), (r) => {
+    for (const n of [1, 2, 3]) {
+      r.freed.length = 0;
+      r.rest('x');
+      r.tick(O.backoff(n) - 1);
+      assert.deepEqual(r.freed, [], `try ${n}`);
+      r.tick(1);
+      assert.deepEqual(r.freed, ['x'], `try ${n}`);
+    }
+    // Another entry has its own count.
+    r.freed.length = 0;
+    r.rest('y');
+    r.tick(O.backoff(1));
+    assert.deepEqual(r.freed, ['y']);
+  }));
+
+test('asking to send again ends the wait and starts the count again', () =>
+  resting(new Set(['x']), (r) => {
+    r.rest('x');
+    r.tick(O.backoff(1));
+    r.rest('x');
+    r.freed.length = 0;
+    r.rests.now();
+    assert.deepEqual(r.freed, ['x']);
+    r.freed.length = 0;
+    r.rest('x');
+    r.tick(O.backoff(1));
+    assert.deepEqual(r.freed, ['x']);
+  }));
+
 // A tab that misses `x`, while another stores `z` between its look and its writing back.
 async function storedMeanwhile(reads) {
   const shared = disk([item('x')], [message('x')]);

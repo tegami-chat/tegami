@@ -91,7 +91,7 @@ import { clearNewMark } from './sw-store';
 import { createDeviceVault, deviceVaultAvailable, openDeviceVault, type DeviceVault } from './device-vault';
 import { setCrashReports } from './crash';
 import { MAX_FILE_BYTES, deleteStampFile, encryptAndUpload, fileFromRumor, fileTags, forgetFile, isKeptStamp, isStampRumor, keepSent, keepSentHeld, keptFile, findKept, openFile, sealLegacyFiles, shrinkAvatar, shrinkImage, shrinkStamp, uploadStamp, validFileName, validFileRef, type FileRef, copyKept } from './files';
-import { announceOutbox, followNotice, lookBeforeSend, noticeQueue, otherTabsPossible, collectNotices, readCopy, type FollowNotice, type OutboxChange, announcePhoto, backoff, holdLock, leaveSend, judgedNotice, loadOutbox, onPhotoTaken, photoLock, publishOne, readyToSend, receiveLateSends, saveOutbox, sendRound, storedBox, takenPhoto, unseenWait, type Outgoing, type PhotoTaken, type Tried, type Unseen, writtenOrLate, storedElsewhere } from './outbox';
+import { announceOutbox, followNotice, lookBeforeSend, noticeQueue, otherTabsPossible, collectNotices, readCopy, type FollowNotice, type OutboxChange, announcePhoto, backoff, holdLock, leaveSend, judgedNotice, loadOutbox, onPhotoTaken, photoLock, publishOne, readyToSend, receiveLateSends, saveOutbox, sendRound, storedBox, takenPhoto, unseenWait, type Outgoing, type PhotoTaken, type Tried, type Unseen, writtenOrLate, storedElsewhere, lateRests } from './outbox';
 import { isScopeClosed, keyFor, load, openScope, rawOf, save as saveDeviceWide, watchKeySlot, type Scope } from './storage';
 import { DeviceKeyUnreadable } from './store-names';
 import { moveToDeviceVault, rewriteVault, saveKeyRecord } from './key-record';
@@ -2380,6 +2380,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       const gone = [...before].filter((id) => !after.has(id));
       for (const id of gone) {
         tookOut.current.add(id);
+        rests.current?.forget(id);
         if (!quiet && id !== sent) dropped.current.add(id);
       }
       outbox.current = list;
@@ -2423,8 +2424,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const flushAgain = useRef(false);
   // Entries whose try has not ended in a long time (lib/outbox.ts, sendRound).
   const slow = useRef(new Set<string>());
-  // Those of them that ended as 'later' and wait out the backoff: each call ends one wait.
-  const resting = useRef(new Map<string, () => void>());
+  // Those of them that ended as 'later' and wait out the backoff.
+  const rests = useRef<ReturnType<typeof lateRests> | undefined>(undefined);
+  rests.current ??= lateRests((id) => outbox.current.some((o) => o.id === id), (id) => setPending([id], 'unsent'));
   const outboxTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   /**
@@ -2711,17 +2713,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         ok = await sendRound(() => (notices.current!.hold() ? [] : outbox.current), held, attempt, never, {
           ids: slow.current,
           over: () => void flushRef.current(),
-          rest: (id, free) => {
-            const end = () => {
-              clearTimeout(timer);
-              resting.current.delete(id);
-              free();
-            };
-            failures.current += 1;
-            setPending([id], 'unsent');
-            const timer = setTimeout(end, backoff(failures.current));
-            resting.current.set(id, end);
-          },
+          rest: rests.current!.rest,
         });
       } while (ok && flushAgain.current && outbox.current.length);
     } finally {
@@ -3388,7 +3380,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     failures.current = 0;
     stuck.current.clear();
     clearTimeout(outboxTimer.current);
-    for (const end of [...resting.current.values()]) end(); // asked for now: no more waiting
+    rests.current!.now();
     void flushRef.current();
   }, [saveBox, setPending]);
 

@@ -61,6 +61,43 @@ const ATTEMPT_MS = 60_000;
  */
 export type Late = { ids: Set<string>; over(): void; ms?: number; rest?(id: string, free: () => void): void };
 
+/**
+ * What `Late.rest` does: an entry still waiting here is marked and waits out the backoff, counted for that
+ * entry alone. One no longer here (another tab sent it) is let go at once and is not marked.
+ */
+export function lateRests(waiting: (id: string) => boolean, mark: (id: string) => void) {
+  const ends = new Map<string, () => void>();
+  const tries = new Map<string, number>();
+  return {
+    rest(id: string, free: () => void) {
+      if (!waiting(id)) {
+        tries.delete(id);
+        free();
+        return;
+      }
+      const count = (tries.get(id) ?? 0) + 1;
+      tries.set(id, count);
+      mark(id);
+      const end = () => {
+        clearTimeout(timer);
+        ends.delete(id);
+        free();
+      };
+      const timer = setTimeout(end, backoff(count));
+      ends.set(id, end);
+    },
+    /** It is not waiting to be sent any more. */
+    forget(id: string) {
+      tries.delete(id);
+    },
+    /** Asked for now: every wait ends and is counted from the start again. */
+    now() {
+      tries.clear();
+      for (const end of [...ends.values()]) end();
+    },
+  };
+}
+
 /** One round over what is waiting, oldest first. False when something is left to be tried again later. */
 export async function sendRound(list: () => Outgoing[], held: () => ReadonlySet<string>, attempt: (item: Outgoing) => Promise<Tried>, never: (id: string) => void, late?: Late) {
   const seen = new Set<string>();
