@@ -126,6 +126,43 @@ setInterval(() => {}, 1000);
     syncBuiltinESMExports();
   }
 
+  // Another program (Windows: a virus check, a backup) can have a left-over file open for a moment.
+  if (process.platform === 'win32') {
+    const hold = async (file, ms) => {
+      const holder = spawn(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', `$f=[IO.File]::Open('${file}','Open','Read','Read'); 'held'; Start-Sleep -Milliseconds ${ms}; $f.Close()`],
+        { stdio: ['ignore', 'pipe', 'ignore'] },
+      );
+      await new Promise((r) => holder.stdout.once('data', r));
+      return holder;
+    };
+    const take = () => {
+      try {
+        return createGateway({}).takeLock(lock);
+      } catch (e) {
+        return e.code;
+      }
+    };
+    for (const [what, file] of [['claim', `${lock}.claim`], ['lock', lock]]) {
+      for (const [how, ms] of [['for a moment', 250], ['for long', 8000]]) {
+        rmSync(lock, { force: true });
+        writeFileSync(file, '999999');
+        const before = new Date(Date.now() - 30_000);
+        utimesSync(file, before, before);
+        const holder = await hold(file, ms);
+        const got = take();
+        if (ms < 1000) check(`a left-over ${what} held open ${how}: taken`, got === true);
+        else check(`a left-over ${what} held open ${how}: an error, not "running"`, typeof got === 'string');
+        holder.kill();
+        await new Promise((r) => holder.once('exit', r));
+        rmSync(lock, { force: true });
+        rmSync(`${lock}.claim`, { force: true });
+      }
+    }
+    writeFileSync(lock, String(other.pid));
+  }
+
   other.kill();
   await new Promise((r) => other.once('exit', r));
   check('a program that ended: not running', pidIn(lock) === null);

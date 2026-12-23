@@ -126,11 +126,24 @@ export function pidIn(file, proc = PROC) {
   }
 }
 
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/** Windows refuses a file for a moment while another program has it open or it is being deleted: tries again. */
+function patiently(op) {
+  for (let ms = 20; ; ms *= 2) {
+    try {
+      return op();
+    } catch (e) {
+      if (ms > 320 || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) throw e;
+      pause(ms);
+    }
+  }
+}
+
 /** What the lock file is now (its number and when it was written), or null when there is none. */
 function lockStamp(file) {
   try {
-    const at = statSync(file).mtimeMs;
-    return { at, text: readFileSync(file, 'utf8') };
+    return patiently(() => ({ at: statSync(file).mtimeMs, text: readFileSync(file, 'utf8') }));
   } catch (e) {
     if (e.code === 'ENOENT') return null;
     throw e;
@@ -152,7 +165,7 @@ function inTurn(file, write) {
       // One that is not fresh was left by a start that was killed in its turn.
       const left = lockStamp(turn);
       if (i || !left || fresh(left.at)) return false;
-      rmSync(turn, { force: true });
+      patiently(() => rmSync(turn, { force: true }));
     }
   }
   try {
@@ -176,9 +189,9 @@ function claim(file) {
     // Looking takes a moment: a left-over lock goes only while it is still the one that was looked at.
     const now = lockStamp(file);
     if (now && (now.at !== found?.at || now.text !== found?.text)) return false;
-    if (now) rmSync(file, { force: true });
+    if (now) patiently(() => rmSync(file, { force: true }));
     try {
-      writeFileSync(file, String(process.pid), { flag: 'wx' });
+      patiently(() => writeFileSync(file, String(process.pid), { flag: 'wx' }));
       return true;
     } catch (e) {
       if (e.code === 'EEXIST') return false;
