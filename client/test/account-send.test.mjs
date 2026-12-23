@@ -630,5 +630,15 @@ test('what was collected for a screen that closed is dropped', async () => {
   assert.deepEqual(got, []);
 });
 
+test('the same rows in another order compare as the same, and a changed one does not', () => {
+  const a = [item('x'), item('y')];
+  const turned = [...a].reverse().map((o) => Object.fromEntries(Object.entries(o).reverse()));
+  assert.equal(O.sameRows(a, turned), true);
+  assert.equal(O.sameRows(a, [item('x'), item('z')]), false);
+  assert.equal(O.sameRows(a, [item('x'), { ...item('y'), at: 1 }]), false);
+  assert.equal(O.sameRows(a, [item('x')]), false);
+  assert.equal(O.sameRows([item('x'), item('x')], [item('x'), item('x')]), false); // doubled ids are written again
+});
+
 await chain;
 A.closeAtRest();

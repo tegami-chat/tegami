@@ -2402,8 +2402,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       void notices.current!.add(told, () => followOutbox(told));
     };
     const detach = (heard.current ??= collectNotices()).take(take);
-    // What another tab wrote without a notice reaching here is seen in what is stored.
-    take({ account: scope.id, added: [], gone: [], cancelled: [], opening: loadedBox.current });
+    // What another tab wrote without a notice reaching here is seen in what is stored. The phone apps have no
+    // other tab, and do not read it all again.
+    if (otherTabsPossible()) take({ account: scope.id, added: [], gone: [], cancelled: [], opening: loadedBox.current });
     return detach;
   }, [secret, me, followOutbox]);
 

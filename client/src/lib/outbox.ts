@@ -291,10 +291,20 @@ export type FollowTab<M extends Bubble> = {
 };
 
 /** The same rows, whatever the order of the rows and of their fields. */
-function sameRows(a: { id: string }[], b: { id: string }[]) {
+export function sameRows(a: { id: string }[], b: { id: string }[]) {
+  // Cheapest first: the count, the ids, then each row. Fields are put in order only for a row that differs.
+  if (a.length !== b.length) return false;
+  const theirs = new Map(b.map((row) => [row.id, row]));
+  if (theirs.size !== b.length) return false;
+  const pairs: [object, object][] = [];
+  for (const row of a) {
+    const other = theirs.get(row.id);
+    if (!other) return false;
+    theirs.delete(row.id);
+    pairs.push([row, other]);
+  }
   const sorted = (_: string, v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort()) : v);
-  const text = (list: { id: string }[]) => JSON.stringify([...list].sort((x, y) => x.id.localeCompare(y.id)), sorted);
-  return text(a) === text(b);
+  return pairs.every(([x, y]) => JSON.stringify(x) === JSON.stringify(y) || JSON.stringify(x, sorted) === JSON.stringify(y, sorted));
 }
 
 /**
