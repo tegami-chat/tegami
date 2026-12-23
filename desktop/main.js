@@ -26,6 +26,8 @@ const { setupAi, makeAiView } = require('./ai-main');
 const { makeWebHandler, readHeaders } = require('./web-serve');
 const { makeOldTasks, realRun } = require('./old-tasks');
 const { startUpdates } = require('./updater');
+const { startsAtLogin, setStartsAtLogin } = require('./login-item');
+const { makeQuit } = require('./quit');
 
 const APP_URL = new URL('https://app.tegami.chat/');
 const ORIGIN = APP_URL.origin;
@@ -78,7 +80,6 @@ let unread = 0;
 let gateways = null;
 let aiApi = null; // the AI screen's side (ai-main.js)
 let agentNow = null; // the agent's modules once loaded
-let quitStopped = false;
 /** The pairing code of the link this shell opened itself (a one-time code of the AI friend's own gateway), for 10 minutes. */
 let ownPair = null;
 const troubled = new Set(); // AI friends that already told about their trouble (once per episode)
@@ -191,6 +192,7 @@ function start() {
   void startAi();
   updates = startUpdates({
     log: (m) => console.warn(m),
+    onError: () => quitFlow.installFailed(),
     onReady: (version) => {
       updateReady = true;
       refreshTray();
@@ -560,6 +562,7 @@ async function startAi() {
   });
   aiApi = setupAi({
     app, dialog, ipcMain, nativeImage, shell, view: aiView, parent: () => win, gateways, agent, oldTasks,
+    loginChanged: refreshTray,
     logFor: (id) => path.join(agentsRoot(), id, 'watch.log'),
     openLink: openConnectLink,
     account: openAccount,
@@ -568,11 +571,16 @@ async function startAi() {
   if (seen) {
     seen.gateways = gateways;
   }
-  for (const f of mods.friends.listFriends()) if (f.autostart) gateways.start(f.id);
+  startFriends();
   refreshTray();
   void updateRail();
   // A sign-in that ran out shows only in a gateway's log, with no status change: look again now and then.
   setInterval(() => void updateRail(), 10_000).unref();
+}
+
+/** Starts the AI friends that are meant to run with the app. */
+function startFriends() {
+  for (const f of friendList()) if (f.autostart) gateways?.start(f.id);
 }
 
 /**
@@ -630,13 +638,15 @@ function openConnectLink(link) {
   show();
 }
 
-/** Stops the gateways before the app ends, so each lets go of its lock. */
-app.on('before-quit', (e) => {
-  if (quitStopped || !gateways) return;
-  e.preventDefault();
-  quitStopped = true;
-  gateways.stopAll().finally(() => app.quit());
+/** Stops the gateways before the app ends or updates, so each lets go of its lock. */
+const quitFlow = makeQuit({
+  gateways: () => gateways,
+  quit: () => app.quit(),
+  install: () => updates.restart(),
+  setQuitting: (value) => (quitting = value),
+  resume: startFriends,
 });
+app.on('before-quit', (e) => quitFlow.beforeQuit(e));
 
 function countFrom(title) {
   const m = /^\((\d+)(\+?)\)/.exec(title || '');
@@ -706,15 +716,18 @@ function makeTray() {
   tray.setToolTip('Tegami');
   const menu = () =>
     Menu.buildFromTemplate([
-      ...(updateReady && updates ? [{ label: T.restartToUpdate(), click: () => { quitting = true; updates.restart(); } }, { type: 'separator' }] : []),
+      ...(updateReady && updates ? [{ label: T.restartToUpdate(), click: () => void quitFlow.restart() }, { type: 'separator' }] : []),
       { label: T.open(), click: show },
       { label: T.aiScreen(), click: showAi },
       ...aiItems(),
       {
         label: T.login(),
         type: 'checkbox',
-        checked: app.getLoginItemSettings().openAtLogin,
-        click: (item) => app.setLoginItemSettings({ openAtLogin: item.checked, args: ['--hidden'] }),
+        checked: startsAtLogin(app),
+        click: (item) => {
+          setStartsAtLogin(app, item.checked);
+          refreshTray();
+        },
       },
       { type: 'separator' },
       { label: T.quit(), click: () => { quitting = true; app.quit(); } },
