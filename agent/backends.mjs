@@ -396,7 +396,6 @@ const TIMEOUT = 300_000;
 export const REPLY_TIMEOUT = 30 * 60_000;
 export const TOOLS_TIMEOUT = 2 * 60 * 60_000;
 
-/** The error of a reply that was stopped (the owner's stop). */
 // The log is not encrypted, and what a program or a service says in an error can repeat a friend's
 // words or the reply: the screen shows it, the log gets `log` (the kind, the code, the length, and
 // the few fixed phrases that say what to do; the desktop app looks for the signed-out ones).
@@ -408,6 +407,7 @@ function outsideError(message, kind, said) {
 /** An error for what a program that ended printed. */
 const programError = (said, code, otherwise) => (said ? outsideError(said.slice(-300), `the program failed (exit code ${code}`, said) : new Error(otherwise));
 
+/** The error of a reply that was stopped (the owner's stop). */
 const stoppedError = () => Object.assign(new Error('stopped by the owner'), { code: 'STOPPED' });
 
 async function post(url, headers, body, signal) {
