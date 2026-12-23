@@ -1,0 +1,21 @@
+---
+// The support page: how to reach us, and the first things people need help with. The App Store asks for its address.
+import Section from '~/components/ui/Section.astro';
+import SectionHeading from '~/components/ui/SectionHeading.astro';
+import Prose from '~/components/ui/Prose.astro';
+import { t, type Lang } from '~/site';
+const { lang = 'en' } = Astro.props as { lang?: Lang };
+const x = (k: string) => t(k, lang);
+---
+<main>
+  <Section rhythm="page" width="prose">
+    <SectionHeading level={1} title={x('sup.h')} />
+    <Prose>
+      {['1', '2', '3', '4', '5', '6'].map((n) => (<Fragment>
+        <h2>{x('sup.' + n + '.h')}</h2>
+        <p><Fragment set:html={x('sup.' + n + '.p')} /></p>
+        {n === '1' && <p>{x('sup.1.p2')}</p>}
+      </Fragment>))}
+    </Prose>
+  </Section>
+</main>

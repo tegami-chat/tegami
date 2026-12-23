@@ -30,6 +30,7 @@ const KS = await import('../src/lib/phone-ai/key-store.ts');
 const P = await import('../src/lib/phone-ai/providers.ts');
 const G = await import('../src/lib/phone-ai/guard.ts');
 const Q = await import('../src/lib/phone-ai/ask.ts');
+const C = await import('../src/lib/phone-ai/consent.ts');
 const { k, save, load } = S;
 
 const SECRET = new Uint8Array(32).fill(7);
@@ -169,6 +170,44 @@ const draftArgs = (text = 'こんにちは') => ({ peer: F, system: 'S', message
 const PERM = await import('../src/lib/ai-permissions.ts');
 // The whole account allows reply drafts: a chat that picked nothing follows it.
 PERM.setAiLevel({ layer: 'all' }, 'draft');
+
+test('送る許可が無いと何も送らず、回数も数えない。古い印は許可にならない', async () => {
+  const f = fakeFetch(200, okBody('はい'));
+  save(k('ai.phoneNotice'), true);
+  for (const broken of [null, true, 'yes', 1, [], { anthropic: true }, { anthropic: { draft: 'true', self: 1 } }]) {
+    save(k('ai.phoneConsent'), broken);
+    await assert.rejects(Q.askPhoneAi({ ...draftArgs(), fetchImpl: f }), (e) => e.reason === 'consent');
+    await assert.rejects(Q.askPhoneAi({ ...draftArgs(), peer: 'self', fetchImpl: f }), (e) => e.reason === 'consent');
+  }
+  assert.equal(f.calls.length, 0, 'nothing left the device');
+  assert.equal(G.phoneAsked(F), 0);
+  assert.equal(G.phoneAsked('self'), 0);
+});
+
+test('許可は会社ごと、用途ごと', async () => {
+  const f = fakeFetch(200, okBody('はい'));
+  save(k('ai.phoneConsent'), {});
+  C.givePhoneConsent('draft', 'anthropic');
+  await assert.rejects(Q.askPhoneAi({ ...draftArgs(), peer: 'self', fetchImpl: f }), (e) => e.reason === 'consent');
+  assert.equal(await Q.askPhoneAi({ ...draftArgs(), fetchImpl: f }), 'はい');
+  KS.getKeyStore().set('openai', 'openai-key-1234');
+  Q.chooseProvider('openai');
+  await assert.rejects(Q.askPhoneAi({ ...draftArgs(), fetchImpl: f }), (e) => e.reason === 'consent');
+  assert.equal(f.calls.length, 1);
+  C.givePhoneConsent('self', 'anthropic');
+  assert.equal(C.phoneConsented('draft', 'anthropic'), true, 'the other use stays');
+  assert.equal(C.phoneConsented('self', 'anthropic'), true);
+  assert.equal(C.phoneConsented('self', 'openai'), false);
+  KS.getKeyStore().remove('openai');
+  Q.chooseProvider('anthropic');
+  save(k('ai.phoneSent'), { day: '2000-01-01', counts: {} });
+});
+
+// The tests below are about the other limits: the owner has given both permissions.
+chain = chain.then(() => {
+  C.givePhoneConsent('draft', 'anthropic');
+  C.givePhoneConsent('self', 'anthropic');
+});
 
 test('AIに任せることの段階に従う：全体か、このトークが「何もさせない」「読むだけ」なら呼ばない', async () => {
   const f = fakeFetch(200, okBody('はい'));

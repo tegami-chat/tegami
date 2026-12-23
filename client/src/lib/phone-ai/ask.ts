@@ -6,6 +6,7 @@ import { useSyncExternalStore } from 'react';
 import { effectiveLevel, getAiPermissions } from '../ai-permissions';
 import { findSecret } from '../ai-screen';
 import { k, load, save } from '../storage';
+import { phoneConsented } from './consent';
 import { PhoneAiRefused, phoneAiStopped, phoneMayAsk, plainReply, recordPhoneAsk } from './guard';
 import { getKeyStore, notifyPhoneAiChanged, subscribePhoneAi, type ProviderId } from './key-store';
 import { callProvider, getProvider, hasProvider, type ChatMessage } from './providers';
@@ -62,7 +63,7 @@ export type AskArgs = {
 
 /**
  * Sends the messages to the AI and returns its answer. Throws PhoneAiRefused before anything
- * leaves the device (stopped, no key, daily limit, a secret in the text), or after the answer
+ * leaves the device (stopped, no key, no permission for the company, daily limit, a secret in the text), or after the answer
  * came back (a secret in the answer), and ProviderError for a failed call.
  */
 export async function askPhoneAi({ peer, system, messages, signal, fetchImpl }: AskArgs): Promise<string> {
@@ -77,6 +78,8 @@ export async function askPhoneAi({ peer, system, messages, signal, fetchImpl }: 
   const { provider, model } = phoneChoice();
   const key = getKeyStore().get(provider);
   if (!key) throw new PhoneAiRefused('noKey');
+  // Every screen asks for permission first; this stops a send from one that forgot to.
+  if (!phoneConsented(peer === 'self' ? 'self' : 'draft', provider)) throw new PhoneAiRefused('consent');
   if (!phoneMayAsk(peer)) throw new PhoneAiRefused('daily');
   if (findSecret(system) || messages.some((m) => findSecret(m.content))) throw new PhoneAiRefused('secret');
   recordPhoneAsk(peer);

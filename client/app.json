@@ -13,8 +13,7 @@
       "infoPlist": {
         "CFBundleDevelopmentRegion": "ja",
         "CFBundleLocalizations": [
-          "ja",
-          "en"
+          "ja"
         ],
         "ITSAppUsesNonExemptEncryption": false
       }

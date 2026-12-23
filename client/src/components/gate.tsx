@@ -457,7 +457,6 @@ function Hero() {
   const h1 = [s.h1, wide ? s.h1Wide : { fontSize: phone, lineHeight: Math.round(phone * 1.2) }];
   return (
     <View style={s.hero}>
-      <Text style={s.beta}>ベータ版</Text>
       <Text style={s.kicker}>
         <Text style={s.nostr}>Nostrで動く</Text>オープンソースのメッセージアプリ
       </Text>
@@ -508,7 +507,6 @@ const styles = (c: Palette) =>
     start: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', gap: 8, paddingHorizontal: 16, paddingVertical: 32 },
     icon: { width: 72, height: 72, borderRadius: 18, marginBottom: 24, borderWidth: StyleSheet.hairlineWidth, borderColor: c.line },
     hero: { alignItems: 'center', marginBottom: 32 },
-    beta: { fontSize: 12, color: c.accent, backgroundColor: c.selected, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 2, overflow: 'hidden' },
     kicker: { marginTop: 12, fontSize: 14, fontWeight: '500', color: c.muted, textAlign: 'center' },
     nostr: { color: c.nostr },
     h1: { marginTop: 16, fontSize: 40, lineHeight: 46, fontWeight: '700', color: c.text, textAlign: 'center', letterSpacing: -0.5 },

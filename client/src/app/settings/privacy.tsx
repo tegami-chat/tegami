@@ -23,7 +23,7 @@ export default function PrivacySettings() {
         </SettingsSection>
       )}
 
-      <SettingsSection title="不具合の報告" footer="報告には、エラーの内容だけが入ります。名前や会話は入りません。">
+      <SettingsSection title="不具合の報告" footer="報告には、エラーの内容、アプリの版、端末の種類が入ります。名前や会話は入りません。">
         <SwitchRow label="不具合が起きた時に報告を送る" value={crashReports} onChange={setCrashReportsOn} />
       </SettingsSection>
     </SettingsPage>
