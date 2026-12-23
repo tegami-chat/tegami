@@ -862,10 +862,10 @@ export class Agent {
   }
 
   /**
-   * Whether the time `t` (unix seconds) falls in a span this AI was stopped, by either side. Both ends
+   * Whether the time `t` (unix seconds; or any from `t` to `end`) falls in a span this AI was stopped, by either side. Both ends
    * count as stopped. The words may have arrived in any order: they are put in the order of `at`.
    */
-  wasStopped(t) {
+  wasStopped(t, end = t) {
     const { log, ...r } = this.stopFile();
     return ['app', 'pc'].some((side) => {
       // Same second: the stop first, so the span closes; the side's current stop keeps it open.
@@ -879,11 +879,11 @@ export class Agent {
       for (const w of words) {
         if (w.stopped) from ??= w.at;
         else if (from !== null) {
-          if (t >= from && t <= w.at) return true;
+          if (end >= from && t <= w.at) return true;
           from = null;
         }
       }
-      return from !== null && t >= from;
+      return from !== null && end >= from;
     });
   }
 

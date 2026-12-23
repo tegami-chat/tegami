@@ -485,12 +485,12 @@ export function createGateway(agent) {
       const halt = new AbortController();
       writing.add(halt);
       // `stop` then `resume` at this computer may both come between two looks, and nothing tells this
-      // process: stop.json is asked about each second that has passed. A stop over before now is not one.
+      // process: stop.json is asked about the time that has passed. A stop over before now is not one.
       let since = Math.floor(Date.now() / 1000);
       if (agent.wasStopped(since)) since++;
       const stoppedMeanwhile = () => {
         const now = Math.floor(Date.now() / 1000);
-        for (let t = since; t <= now; t++) if (agent.wasStopped(t)) return true;
+        if (agent.wasStopped(since, Math.max(since, now))) return true;
         since = Math.max(since, now);
         return false;
       };
