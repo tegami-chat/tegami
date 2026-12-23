@@ -414,5 +414,13 @@ test('a time limit running out keeps the limits on sending', () => {
   assert.equal(P.getAiPermissions().limits?.chat, 3);
 });
 
+test('a chat no longer off (from my other device) is told as more', () => {
+  const empty = { all: { read: true, draft: true, send: true }, ais: {}, friends: {}, peerAis: {} };
+  const off = { ...empty, friends: { [TEST_B]: { read: false } } };
+  assert.equal(P.aiWidened(off, empty), true);
+  // Sending without asking has no default: no entry is off.
+  assert.equal(P.aiWidened(empty, { ...empty, friends: { [TEST_B]: { autosend: false } } }), false);
+});
+
 await chain;
 console.log(`\n${n} passed`);

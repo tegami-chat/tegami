@@ -281,7 +281,12 @@ export function aiWidened(prev: AiPermissions, next: AiPermissions, at = now()):
   for (const act of AI_ACTIONS) if (more(prev.all[act], next.all[act], false)) return true;
   for (const field of ['ais', 'friends'] as const) {
     const ids = new Set([...Object.keys(prev[field]), ...Object.keys(next[field])]);
-    for (const id of ids) for (const act of AI_ACTIONS) if (more(prev[field][id]?.[act], next[field][id]?.[act], field !== 'friends')) return true;
+    // A chat's ban taken away: the chat follows the account again (except sending without asking,
+    // which is off until picked).
+    for (const id of ids) for (const act of AI_ACTIONS) {
+      const follows = field !== 'friends' || (act !== 'autosend' && prev.friends[id]?.[act] === false);
+      if (more(prev[field][id]?.[act], next[field][id]?.[act], follows)) return true;
+    }
   }
   for (const [id, g] of Object.entries(next.peerAis)) if (g.until > at && g.until > (prev.peerAis[id]?.until ?? 0)) return true;
   const a = aiLimits(prev);
