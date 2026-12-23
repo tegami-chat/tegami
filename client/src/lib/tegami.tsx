@@ -218,7 +218,12 @@ export const PROFILE_KIND = 10100;
  * name: what I call them (may be empty). profileName: the name in their own profile card. What
  * the screen shows is displayName(): my name for them, else their own, else a short id.
  */
-export type Contact = { pubkey: string; name: string; profileName?: string; model?: string; avatar?: FileRef; mine?: true; noai?: true; owner?: OwnerMark; self?: AiSelf; about?: AiAbout };
+export type Contact = { pubkey: string; name: string; profileName?: string; model?: string; avatar?: FileRef; mine?: true; noai?: true; owner?: OwnerMark; self?: AiSelf; about?: AiAbout; since?: number };
+// since: when I added them (unix seconds). Messages a sender registered without an invite wrote
+// before that are not shown, as the site says (「友だちに追加したあとに届くメッセージから」). The relay
+// hands the old envelopes out again at every start, so being a friend now is not enough.
+/** A sender's clock may be this far behind mine, in seconds. */
+const SINCE_SLACK = 2;
 
 /** My own AI (the mark I set), not someone who only says they are an AI. */
 export const isMyAi = (c: Contact) => c.mine === true;
@@ -1121,7 +1126,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
           // Written by a key registered without an invite: only from friends and groups I know.
           // Keys made in bulk cannot reach strangers this way (relay/src/members.ts).
           if ((wrap as { tegami_open?: number }).tegami_open === 1 && rumor.pubkey !== me) {
-            const known = contactsRef.current.some((c) => c.pubkey === rumor.pubkey);
+            const friend = contactsRef.current.find((c) => c.pubkey === rumor.pubkey);
+            const beforeAdded = (rumor.kind === 14 || rumor.kind === 15) && !!friend?.since && rumor.created_at < friend.since - SINCE_SLACK;
+            const known = !!friend && !beforeAdded;
             const room = roomOf([rumor.pubkey, ...rumor.tags.filter((t) => t[0] === 'p').map((t) => t[1])].filter((x) => x !== me));
             const gidHere = groupTagOf(rumor.tags);
             const inGroup = gidHere ? groupsRef.current.some((g) => g.gid === gidHere) : isGroup(room) && groupsRef.current.some((g) => g.id === room);
@@ -1868,7 +1875,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         const m = model ?? old?.model;
         const avatar = old?.avatar ?? card?.avatar;
         const pname = old?.profileName ?? card?.name ?? (profileName?.trim().slice(0, 40) || undefined);
-        const next = [...rest, { pubkey, name, ...(pname ? { profileName: pname } : {}), ...(m ? { model: m } : {}), ...(avatar ? { avatar } : {}), ...(old?.mine ? { mine: true as const } : {}), ...(old?.owner ? { owner: old.owner } : {}), ...(old?.self ? { self: old.self } : {}), ...((about ?? old?.about) ? { about: about ?? old?.about } : {}) }];
+        const since = old ? old.since : Math.floor(Date.now() / 1000);
+        const next = [...rest, { pubkey, name, ...(since ? { since } : {}), ...(pname ? { profileName: pname } : {}), ...(m ? { model: m } : {}), ...(avatar ? { avatar } : {}), ...(old?.mine ? { mine: true as const } : {}), ...(old?.owner ? { owner: old.owner } : {}), ...(old?.self ? { self: old.self } : {}), ...((about ?? old?.about) ? { about: about ?? old?.about } : {}) }];
         contactsRef.current = next;
         save(k('contacts'), next);
         return next;

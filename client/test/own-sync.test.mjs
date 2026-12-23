@@ -62,7 +62,7 @@ test('a friend added on one device appears on the other', () => {
   const a = all(null, lists(), 1000);
   const a2 = S.stamp(a, 'c', lists({ contacts: [{ pubkey: X, name: 'えっくす', model: 'Anthropic Claude' }] }), 2000).ledger;
   const b = deliver(a2, null, lists(), 2500);
-  assert.deepEqual(b.lists.contacts, [{ pubkey: X, name: 'えっくす', model: 'Anthropic Claude' }]);
+  assert.deepEqual(b.lists.contacts, [{ pubkey: X, name: 'えっくす', model: 'Anthropic Claude', since: 2 }]);
   assert(b.changed.has('c'));
 });
 

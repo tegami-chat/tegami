@@ -3929,6 +3929,10 @@ async function main() {
         await button(b.page, '送る').click();
         await waitText(a.page, '友達になった後の手紙');
         assert(!(await text(a.page)).includes('知らない人からの手紙'), 'the message from before A added B showed up');
+        // Nor after a restart, when the relay hands the old envelope out again and B is a friend.
+        await a.page.reload();
+        await waitText(a.page, '友達になった後の手紙');
+        await noText(a.page, '知らない人からの手紙', 2500);
         // C opens A's invite link: registered as invited by A, even though C starts a new account.
         const c = await newUser(browser, { prf: false });
         await c.page.goto(a.link.replace('https://app.tegami.chat', ORIGIN));

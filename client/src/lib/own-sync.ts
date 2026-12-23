@@ -164,9 +164,10 @@ export function materialize(ledger: Ledger, current: AccountLists): AccountLists
       .sort((x, y) => x[1].at - y[1].at);
   const contactValues = new Map(live('c:').map(([key, e]) => [key.slice(2), e.v as { n: string; p?: string; m?: string; y?: 1 }]));
   const contacts: Contact[] = [];
-  const contactOf = (pubkey: string, v: { n: string; p?: string; m?: string; y?: 1 }, avatar?: Contact['avatar'], noai?: true, owner?: Contact['owner'], self?: Contact['self'], profileName?: string): Contact => ({
+  const contactOf = (pubkey: string, v: { n: string; p?: string; m?: string; y?: 1 }, avatar?: Contact['avatar'], noai?: true, owner?: Contact['owner'], self?: Contact['self'], profileName?: string, since?: number): Contact => ({
     pubkey,
     name: v.n,
+    ...(since ? { since } : {}),
     ...(v.p || profileName ? { profileName: v.p || profileName } : {}),
     ...(v.m ? { model: v.m } : {}),
     ...(v.y === 1 ? { mine: true as const } : {}),
@@ -178,10 +179,15 @@ export function materialize(ledger: Ledger, current: AccountLists): AccountLists
   for (const c of current.contacts) {
     const v = contactValues.get(c.pubkey);
     if (!v) continue;
-    contacts.push(contactOf(c.pubkey, v, c.avatar, c.noai, c.owner, c.self, c.profileName));
+    contacts.push(contactOf(c.pubkey, v, c.avatar, c.noai, c.owner, c.self, c.profileName, c.since));
     contactValues.delete(c.pubkey);
   }
-  for (const [pubkey, v] of contactValues) contacts.push(contactOf(pubkey, v));
+  // A friend added on another device: the time of its entry stands for when I added them (it is not
+  // in the entry itself, or devices on an older version would keep rewriting it).
+  for (const [pubkey, v] of contactValues) {
+    const at = ledger[`c:${pubkey}`].at;
+    contacts.push(contactOf(pubkey, v, undefined, undefined, undefined, undefined, undefined, at > BASELINE_AT ? Math.floor(at / 1000) : undefined));
+  }
 
   const groupValues = new Map(live('g:').map(([key, e]) => [key.slice(2), e.v as { n: string }]));
   const groups: Group[] = [];
