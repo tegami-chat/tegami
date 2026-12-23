@@ -417,18 +417,22 @@ function screenTab(disk, box = [], rows = [], limits = {}) {
       if (write(t.rows)) (t.writes++, (disk.messages = JSON.stringify(t.rows)));
     },
   };
-  // As flush() in lib/tegami.tsx does.
+  // As flush() in lib/tegami.tsx does (an entry is sent once).
   t.flush = async () => {
     if (t.queue.hold()) return;
     t.flushes++;
-    const unseen = await O.lookBeforeSend(t);
-    if (unseen.length) {
-      void t.take(opening(...unseen));
-      t.queue.hold();
-      return;
-    }
-    if (!t.queue.hold()) t.sent.push(...t.outbox.current.map((o) => o.id));
+    t.wait.add(await O.lookBeforeSend(t));
+    if (!t.queue.hold()) t.sent.push(...t.outbox.current.map((o) => o.id).filter((id) => !t.wait.held.has(id) && !t.sent.includes(id)));
   };
+  t.wait = O.unseenWait(
+    (ids) => {
+      const found = O.revivedNotice(t.account, ids, t.outbox.current, t.rows);
+      if (found) void t.take(found);
+      void t.flush();
+    },
+    () => t.queue.hold(),
+    limits.tick ?? 100,
+  );
   t.queue = O.noticeQueue(t.flush, limits.job);
   t.take = (told) => t.queue.add(told, () => O.followNotice(told, t));
   return t;
@@ -505,7 +509,7 @@ test('two tabs following at once keep the rows of both', async () => {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const never = () => new Promise(() => {});
-const short = { lock: 30, job: 80, look: 30 };
+const short = { lock: 30, job: 80, look: 30, tick: 20 };
 
 test('sending goes on while another tab holds the lock and stands still', async () => {
   let release;
@@ -560,9 +564,46 @@ test('a message cancelled in another tab is not sent though its notice has not a
   const t = screenTab(shared, [item('x'), item('y')], [message('x'), message('y')]);
   Object.assign(shared, disk([item('y')], [message('y')])); // cancelled there while this one was offline
   await t.flush();
+  assert.deepEqual(t.sent, ['y']); // the others do not wait
   await sleep(100);
+  await t.take(notice({ gone: ['x'], cancelled: ['x'] })); // within the wait
+  await sleep(500);
   assert.deepEqual(t.sent, ['y']);
   assert.deepEqual(t.rows.map((m) => m.id), ['y']);
+});
+
+test('an entry another tab saved an older list over is written back and sent once', async () => {
+  const shared = disk([item('x')], [message('x')]);
+  const t = screenTab(shared, [item('x')], [message('x')]);
+  Object.assign(shared, disk()); // the other tab had not heard of it, and closed
+  await t.flush();
+  await sleep(100);
+  assert.deepEqual(t.sent, []);
+  await sleep(500);
+  await t.flush();
+  assert.deepEqual(t.sent, ['x']);
+  assert.deepEqual(t.outbox.current.map((o) => o.id), ['x']);
+  assert.deepEqual(JSON.parse(shared.outbox).map((o) => o.id), ['x']);
+  assert.deepEqual(JSON.parse(shared.messages).map((m) => m.id), ['x']);
+});
+
+test('an entry waits once, and the wait starts again for a tab that was stopped', async () => {
+  const over = [];
+  const wait = O.unseenWait((ids) => over.push(...ids), () => false, 50);
+  wait.add(['x']);
+  await sleep(10);
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500); // the tab stands still past the whole wait
+  await sleep(80);
+  assert.deepEqual(over, []);
+  assert.equal(wait.held.has('x'), true);
+  await sleep(300);
+  assert.deepEqual(over, ['x']);
+  wait.add(['x']);
+  assert.equal(wait.held.has('x'), false);
+  wait.add(['y']);
+  wait.close();
+  await sleep(250);
+  assert.deepEqual(over, ['x']);
 });
 
 test('an entry not yet written is sent, and so is everything when the device cannot be read', async () => {

@@ -400,8 +400,8 @@ export const otherTabsPossible = () => !!globalThis.navigator?.locks && typeof g
 
 /**
  * A send may run before the notice that another tab cancelled or sent an entry. Entries that were written to
- * this device and are no longer in the stored outbox are returned, to be checked first (once each). When the
- * outbox cannot be read, or not soon, nothing is returned: sending does not stop for it.
+ * this device and are no longer in the stored outbox are returned, to wait for that notice (once each,
+ * unseenWait). When the outbox cannot be read, or not soon, nothing is returned: sending does not stop for it.
  */
 export async function lookBeforeSend(tab: SendTab): Promise<string[]> {
   if (!otherTabsPossible()) return [];
@@ -420,6 +420,54 @@ export async function lookBeforeSend(tab: SendTab): Promise<string[]> {
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * Entries that are gone from the stored outbox, held back from sending for a while. Not being stored does not
+ * say why: another tab may have cancelled or sent them, or may have saved an older list over them. A notice
+ * says the first (followNotice takes the entry out); `over` is called when the wait ends, and what is still
+ * here then is a live message. An entry waits once. The wait is counted in timer ticks, not by the clock, so a
+ * tab that was stopped waits after it wakes; a tick that came very late does not count. `busy`: notices are
+ * still being taken in.
+ */
+export function unseenWait(over: (ids: string[]) => void, busy: () => boolean, tick = 1000, ticks = 3) {
+  const held = new Set<string>();
+  const waited = new Set<string>();
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  return {
+    held: held as ReadonlySet<string>,
+    add(unseen: string[]) {
+      const ids = unseen.filter((id) => !waited.has(id));
+      if (!ids.length) return;
+      for (const id of ids) (held.add(id), waited.add(id));
+      let left = ticks;
+      const step = () => {
+        const from = Date.now();
+        const timer = setTimeout(() => {
+          timers.delete(timer);
+          if (Date.now() - from <= 2 * tick) left -= 1;
+          if (left > 0 || busy()) return step();
+          for (const id of ids) held.delete(id);
+          over(ids);
+        }, tick);
+        timers.add(timer);
+      };
+      step();
+    },
+    close() {
+      for (const timer of timers) clearTimeout(timer);
+      timers.clear();
+    },
+  };
+}
+
+/**
+ * The notice a tab gives itself for entries whose wait ended with no word of them: taking it in writes them
+ * back to this device with their messages. null: none is left.
+ */
+export function revivedNotice(account: string, ids: string[], box: Outgoing[], rows: { id: string; peer?: string; at: number }[]): OutboxChange | null {
+  const items = box.filter((o) => ids.includes(o.id)).map((item) => ({ item, message: rows.find((m) => m.id === item.id) }));
+  return items.length ? { account, added: items.map((i) => i.item.id), gone: [], cancelled: [], items } : null;
 }
 
 const LOCK_WAIT_MS = 5000;
