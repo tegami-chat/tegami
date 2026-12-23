@@ -650,12 +650,13 @@ export class Agent {
   }
 
   /** Counts one message with another person's AI; false when today's limit is used up. */
-  countPeer(pubkey) {
+  countPeer(pubkey, { count = true } = {}) {
     const g = this.peerGrant(pubkey);
     if (!g) return false;
     const day = new Date().toISOString().slice(0, 10);
     const c = this.state.peerCount[pubkey]?.day === day ? this.state.peerCount[pubkey] : { day, n: 0 };
     if (c.n >= (g.limit ?? PEER_DAILY_LIMIT)) return false;
+    if (!count) return true;
     this.state.peerCount[pubkey] = { day, n: c.n + 1 };
     this.saveState();
     return true;
@@ -1335,7 +1336,17 @@ export class Agent {
         this.saveState();
         const waiting = this.peerWaiting.get(data.peer) ?? [];
         this.peerWaiting.delete(data.peer);
-        if (this.peerGrant(data.peer)) for (const w of waiting) if (this.receive(w) === false) this.opened.delete(w.id);
+        // Each on its own, and out of `opened` until it went through: one that cannot be written is
+        // taken again from the relay, and does not lose the ones after it.
+        if (this.peerGrant(data.peer))
+          for (const w of waiting) {
+            this.opened.delete(w.id);
+            try {
+              if (this.receive(w) !== false) this.opened.add(w.id);
+            } catch (e) {
+              console.error(`Could not take in a message: ${e.message}`);
+            }
+          }
       }
       const w = this.waiters.get(data.re);
       if (w) {
@@ -1439,7 +1450,8 @@ export class Agent {
     // Another person's AI writing as itself: only with the owner's permission, and within the limit.
     const selfTag = rumor.tags.find((t) => t[0] === 'ai' && t[1] === rumor.pubkey);
     const isPeerAi = !!selfTag && rumor.pubkey !== this.pubkey && !this.contacts.some((c) => c.pubkey === rumor.pubkey);
-    if (isPeerAi && !rumor.tags.some((t) => t[0] === 'p' && t[1] !== this.pubkey)) {
+    const limited = isPeerAi && !rumor.tags.some((t) => t[0] === 'p' && t[1] !== this.pubkey);
+    if (limited) {
       if (!this.peerGrant(rumor.pubkey)) {
         const waiting = this.peerWaiting.get(rumor.pubkey) ?? [];
         const kept = waiting.some((w) => w.id === wrap.id);
@@ -1450,8 +1462,7 @@ export class Agent {
       }
       if (this.messages.some((m) => m.id === rumor.id)) return;
       // Over the day's limit: tomorrow it counts.
-      if (!this.countPeer(rumor.pubkey)) return false;
-      this.aiTalkCheck(rumor.pubkey);
+      if (!this.countPeer(rumor.pubkey, { count: false })) return false;
     }
     // The chat is everyone except this agent (author and p tags), sorted and joined
     // with ','. One person means a 1:1 chat; more means a group (same as the app).
@@ -1493,6 +1504,15 @@ export class Agent {
     const messages = this.fresh([...this.messages, m].sort((a, b) => a.at - b.at));
     this.vault.write('messages.json', messages);
     this.messages = messages;
+    // Counted once written: one that has to be taken again counts only then.
+    if (limited) {
+      try {
+        this.countPeer(rumor.pubkey);
+        this.aiTalkCheck(rumor.pubkey);
+      } catch (e) {
+        console.error(`Could not count a message: ${e.message}`);
+      }
+    }
     for (const l of this.listeners) l(m);
   }
 

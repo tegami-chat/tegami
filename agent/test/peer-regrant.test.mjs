@@ -296,6 +296,57 @@ try {
     }
   }
 
+  // Messages from another AI that waited for the permission, when writing one of them down fails.
+  {
+    const peerSk = generateSecretKey();
+    const peerPk = getPublicKey(peerSk);
+    const said = (to, text) => {
+      const rumor = nip59.createRumor({ kind: 14, content: text, tags: [['p', to], ['ai', peerPk]], created_at: now() - 5 }, peerSk);
+      return nip59.createWrap(nip59.createSeal(rumor, peerSk, to), to);
+    };
+    /** `words` waiting for a permission of `limit` a day; the write of messages.json number `at` fails. */
+    const run = (words, limit, at) => {
+      const s = setup();
+      const msgs = words.map((w) => said(s.ai.pubkey, w));
+      const take = (w) => {
+        if (s.ai.receive(w) !== false) s.ai.opened.add(w.id);
+      };
+      s.ai.askAboutPeer = () => {};
+      for (const w of msgs) take(w);
+      const write = s.ai.vault.write.bind(s.ai.vault);
+      let count = 0;
+      s.ai.vault.write = (file, v) => {
+        if (file === 'messages.json' && ++count === at) throw new Error('disk full');
+        return write(file, v);
+      };
+      const error = console.error;
+      console.error = () => {};
+      try {
+        take(s.grant(now() - 1, limit, peerPk));
+      } catch {
+      } finally {
+        console.error = error;
+      }
+      // The relay hands over again what was not taken in.
+      const again = () => msgs.filter((w) => !s.ai.opened.has(w.id)).forEach(take);
+      const texts = () => s.ai.messages.map((m) => m.text).sort().join();
+      return { ...s, again, texts, counted: () => s.ai.state.peerCount[peerPk]?.n ?? 0 };
+    };
+    {
+      const r = run(['a', 'b', 'c'], 5, 1);
+      check('waited: one that cannot be written does not lose the ones after it', r.texts() === 'b,c' ? [] : [r.texts() || 'none']);
+      r.again();
+      r.again();
+      check('waited: the failed one is taken when handed over again, none twice', r.texts() === 'a,b,c' ? [] : [r.texts() || 'none']);
+      check('waited: each counted once', r.counted() === 3 ? [] : [`counted ${r.counted()}`]);
+    }
+    {
+      const r = run(['a'], 1, 1);
+      r.again();
+      check('a limit of 1: a failed write does not use up the day', r.texts() === 'a' && r.counted() === 1 ? [] : [`${r.texts() || 'none'}, counted ${r.counted()}`]);
+    }
+  }
+
   // The clock of the device that granted is off by `off` seconds (the revoking one is right).
   for (const off of [300, 3600, 86400, -300, -3600, -86400]) {
     const t = now();
