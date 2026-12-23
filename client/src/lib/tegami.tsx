@@ -92,6 +92,7 @@ import { setCrashReports } from './crash';
 import { MAX_FILE_BYTES, deleteStampFile, encryptAndUpload, fileFromRumor, fileTags, forgetFile, isKeptStamp, isStampRumor, keepSent, keepSentHeld, keptFile, findKept, openFile, sealLegacyFiles, shrinkAvatar, shrinkImage, shrinkStamp, uploadStamp, validFileName, validFileRef, type FileRef, copyKept } from './files';
 import { announcePhoto, backoff, holdLock, leaveSend, loadOutbox, onPhotoTaken, photoLock, publishOne, readyToSend, receiveLateSends, saveOutbox, sendRound, takenPhoto, type Outgoing, type PhotoTaken, type Tried } from './outbox';
 import { isScopeClosed, keyFor, load, openScope, save as saveDeviceWide, watchKeySlot, type Scope } from './storage';
+import { DeviceKeyUnreadable } from './store-names';
 import { flushAtRest, heldText, holdAtRest, openAtRest, type Held, peekStored, readStored, written } from './at-rest';
 import { replaceAiPermissions, useAiPermissions } from './ai-permissions';
 import { adoptChatDefaults, chatDefaultsDone, freezeBeforeAccountChange, migrateChatDefaults } from './ai-chat-defaults';
@@ -865,6 +866,11 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let alive = true;
+    // Thrown while rendering: the failure screen (app/_layout.tsx), whose 「もう一度」 reads again.
+    const fail = (e: unknown) =>
+      setLoaded(() => {
+        throw e;
+      });
     (async () => {
       const v = load<Vault | null>(k('vault'), null);
       const device = load<DeviceVault | null>(k('device'), null);
@@ -873,7 +879,12 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       if (!v && device) {
         try {
           sk = await openDeviceVault(device);
-        } catch {
+        } catch (e) {
+          // Could not be read just now: the failure screen below, as for the records. Nothing is written.
+          if (e instanceof DeviceKeyUnreadable) {
+            if (alive) fail(e);
+            return;
+          }
           // The device key is gone (site data partly cleared). Nothing can open this account.
           sk = null;
         }
@@ -897,10 +908,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
           await loadPrivate(sk);
         } catch (e) {
           if (isScopeClosed(e)) return;
-          // Thrown while rendering: the failure screen (app/_layout.tsx), whose 「もう一度」 reads again.
-          setLoaded(() => {
-            throw e;
-          });
+          fail(e);
           return;
         }
       }

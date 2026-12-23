@@ -3,6 +3,7 @@
 //   2. 開いていないアカウントのログアウトは、もう片方のタブの一覧だけを変える
 //   3. アカウントを追加している途中のタブは、もう片方の一覧の変化で壊れない
 //   4. 端末の記録が読めない時は、何も書かず、もう一度試せる
+//   5. 端末の鍵が読めない時は、新しく始める画面へ進まない
 //
 // 使い方：node test/account-tabs-web.test.mjs [--skip-build] [--only=1,3b]
 //   番地は RELAY_PORT（既定 7497）と WEB_PORT（既定 7498）で変える。書き出しに番地が焼き込まれるので、
@@ -106,6 +107,10 @@ const contexts = new Set();
 const FAULTS = () => {
   const get = IDBObjectStore.prototype.get;
   IDBObjectStore.prototype.get = function (key) {
+    if (sessionStorage.getItem('breakKey') && !window.__readable && this.transaction.db.name === 'tegami') {
+      window.__failedKeyReads = (window.__failedKeyReads || 0) + 1;
+      throw new DOMException('broken', 'UnknownError');
+    }
     if (sessionStorage.getItem('breakRead') && !window.__readable && this.transaction.db.name === 'tegami-store') {
       window.__failedReads = (window.__failedReads || 0) + 1;
       throw new DOMException('broken', 'UnknownError');
@@ -521,6 +526,34 @@ async function unreadableAtUnlock(browser) {
   await waitText(p, 'Aの元の手紙');
 }
 
+// ----- 5. 端末の鍵が読めない -----
+
+async function unreadableKey(browser) {
+  const u = await newUser(browser);
+  const p = u.page;
+  await createPlain(p);
+  await nameSelf(p, 'テストA');
+  await befriend(p, 'ともだちC');
+  await say(p, 'Aの元の手紙');
+  await p.goto(ORIGIN + '/');
+  await waitOpen(p);
+  await p.waitForTimeout(1000);
+  const before = await records(p);
+  const key = await p.evaluate(() => localStorage.getItem('tegami.device'));
+  await p.evaluate(() => sessionStorage.setItem('breakKey', '1'));
+  await p.reload();
+  await p.waitForFunction(() => /問題が起きて|アカウントを作成/.test(document.body.innerText));
+  assert((await text(p)).includes('問題が起きて、画面を表示できませんでした'), `失敗の画面ではない（画面：${await screen(p)}）`);
+  assert((await p.evaluate(() => window.__failedKeyReads)) >= 3, '準備：3回読んでいない');
+  assert((await records(p)) === before, '読めないのに記録が書き換わった');
+  assert((await p.evaluate(() => localStorage.getItem('tegami.device'))) === key, '鍵が書き換わった');
+  await p.evaluate(() => (window.__readable = true));
+  await button(p, 'もう一度').click();
+  await waitOpen(p);
+  await openChatFromList(p, 'ともだちC');
+  await waitText(p, 'Aの元の手紙');
+}
+
 // ---------- 実行 ----------
 
 async function main() {
@@ -546,6 +579,7 @@ async function main() {
     await test('3b', '鍵が残っているのに一覧から消えた時は、消さず、読み直さない', () => staleListKeeps(browser));
     await test('4', '記録が読めない時は失敗の画面を出し、何も書かず、「もう一度」で開く', () => unreadableAtStart(browser));
     await test('4b', 'ロックの解除でも、読めない時は何も書かず、もう一度押せる', () => unreadableAtUnlock(browser));
+    await test('5', '端末の鍵が読めない時は失敗の画面を出し、直ると元の履歴で開く', () => unreadableKey(browser));
   } finally {
     await browser?.close();
     server?.closeAllConnections?.();
