@@ -578,13 +578,23 @@ export function createGateway(agent) {
         else log(`could not ask the owner to send the reply to ${who}: ${e.message}`);
       }
     }
+    // A reply and a draft can fail at once: while one tells, the other does not.
+    let tellingBroken = false;
     /** Once a day: tells the owner that the AI's setting cannot be read. The notice carries none of any message. */
     async function tellOwnerBroken() {
       const day = new Date().toISOString().slice(0, 10);
-      if (agent.state.brokenTold === day || !agent.owner || agent.stopped) return;
-      agent.state.brokenTold = day;
-      agent.saveState();
-      await agent.send(agent.owner.pubkey, BROKEN_NOTICE, { notice: true }).catch((e) => log(`could not tell the owner: ${e.message}`));
+      if (tellingBroken || agent.state.brokenTold === day || !agent.owner || agent.stopped) return;
+      tellingBroken = true;
+      try {
+        await agent.send(agent.owner.pubkey, BROKEN_NOTICE, { notice: true });
+        // Noted only once it went out: one that could not be sent is tried again at the next failure.
+        agent.state.brokenTold = day;
+        agent.saveState();
+      } catch (e) {
+        log(`could not tell the owner: ${e.message}`);
+      } finally {
+        tellingBroken = false;
+      }
     }
     /** Once a day per chat: tells the owner that the daily limit stopped the replies. */
     async function tellOwnerLimit(peer, name) {

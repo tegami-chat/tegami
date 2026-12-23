@@ -3,6 +3,7 @@
 // (starts the dev relay on RELAY_PORT, default 7652).
 import { existsSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { setup, slowAi, sleep, until } from './gateway-harness.mjs';
 
 let failures = 0;
@@ -49,8 +50,33 @@ try {
   check('a config of an unknown type makes no reply', made === 'BACKEND' && !existsSync(claudeLog));
 
   // The watcher starts with the broken file, stays up and says so.
+  // In the watcher, a notice to the owner fails while `notice-fails` is there, and takes 2 s while `notice-slow` is.
+  const fails = join(h.TOOLS, 'notice-fails');
+  const slow = join(h.TOOLS, 'notice-slow');
+  const preload = join(h.TOOLS, 'notice.mjs');
+  writeFileSync(
+    preload,
+    `import { existsSync } from 'node:fs';
+const { Agent } = await import(${JSON.stringify(pathToFileURL(join(import.meta.dirname, '../lib.mjs')).href)});
+const send = Agent.prototype.send;
+Agent.prototype.send = async function (peer, text, opts) {
+  if (opts?.notice && existsSync(${JSON.stringify(fails)})) throw new Error('not sent');
+  if (opts?.notice && existsSync(${JSON.stringify(slow)})) await new Promise((r) => setTimeout(r, 2000));
+  return send.call(this, peer, text, opts);
+};
+`,
+  );
+  writeFileSync(fails, '');
+  h.env.NODE_OPTIONS = `--import ${pathToFileURL(preload).href}`;
   await h.start('');
+  delete h.env.NODE_OPTIONS;
   check('the watcher starts anyway', true);
+  await h.friend.say('友だちの最初の文');
+  check('a notice that could not be sent is logged', await until(() => readFileSync(join(h.HOME, 'watch.log'), 'utf8').includes('could not tell the owner')));
+  unlinkSync(fails);
+  writeFileSync(slow, '');
+  // A reply and a draft fail at the same time: one notice.
+  await h.owner.askDraft([{ mine: false, text: '下書きの文' }]);
   await h.friend.say('友だちの秘密の文');
   await h.friend.say('友だちの二つ目の文');
   check('the owner is told', await until(() => h.owner.inbox.includes(NOTICE)));
