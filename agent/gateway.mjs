@@ -475,12 +475,58 @@ export function createGateway(agent) {
       agent.state.replied = [...agent.state.replied, ...batch.map((m) => m.id)].slice(-1000);
       agent.saveState();
     };
+    /**
+     * Nothing goes out while the relay is unread (a "stop" may be there): what was written waits and
+     * goes out as it is. `still` is asked before each new try: it throws, or says false to drop it.
+     * `onWait`, at the first refusal, may drop it too. False when dropped.
+     */
+    const onceRead = async (send, still = () => true, onWait = () => true) => {
+      // A stop heard while waiting counts, also when a resume follows it.
+      const halt = new AbortController();
+      writing.add(halt);
+      try {
+        for (let waiting = false; ; waiting = true) {
+          try {
+            await send();
+            return true;
+          } catch (e) {
+            if (e.code !== 'NOT_READ') throw e;
+          }
+          if (!waiting) {
+            if (!onWait()) return false;
+            log('the relay has not been read yet: what was written waits to be sent');
+          }
+          const from = performance.now();
+          await agent.connect().catch(() => {});
+          // connect() may return at once, or fail: a second between tries at least.
+          await new Promise((r) => setTimeout(r, Math.max(0, 1000 - (performance.now() - from))));
+          if (halt.signal.aborted) throw new Error('stopped by the owner');
+          if (!still()) return false;
+        }
+      } finally {
+        writing.delete(halt);
+      }
+    };
+    // The notices waiting for the relay: the same words are not kept twice.
+    const waitingNotices = new Set();
+    const tellOwner = async (text) => {
+      let kept = false;
+      try {
+        return await onceRead(
+          () => agent.send(agent.owner.pubkey, text, { notice: true }),
+          undefined,
+          () => !waitingNotices.has(text) && (kept = !!waitingNotices.add(text)),
+        );
+      } finally {
+        if (kept) waitingNotices.delete(text);
+      }
+    };
     /** Once per message, also across restarts. The notice carries none of the message. */
     const tellOwnerNotRead = async (m) => {
       if (agent.state.replied.includes(m.id) || agent.stopped) return;
       markReplied([m]);
       log('did not read a message from the owner: it is kept from AIs');
-      await agent.send(m.from, NOT_READ_NOTICE, { notice: true }).catch((e) => log(`could not tell the owner: ${e.message}`));
+      await tellOwner(NOT_READ_NOTICE).catch((e) => log(`could not tell the owner: ${e.message}`));
     };
     agent.stopListeners.add((stop) => {
       if (stop) for (const halt of writing) halt.abort();
@@ -521,7 +567,11 @@ export function createGateway(agent) {
         try {
           const text = await reply(prompt, { draft: true });
           if (agent.stopped) throw new Error('stopped by the owner');
-          if (text.trim()) await agent.sendDraft(a.from, a.id, text.trim());
+          const stillWanted = () => {
+            if (agent.stopped) throw new Error('stopped by the owner');
+            return !tooOld(a);
+          };
+          if (text.trim() && !(await onceRead(() => agent.sendDraft(a.from, a.id, text.trim()), stillWanted))) return void log(`did not make a reply draft for ${name}: the request is too old`);
           log(`made a reply draft for ${name}`);
         } catch (e) {
           log(`could not make a reply draft for ${name}: ${e.log ?? e.message}`);
@@ -581,6 +631,13 @@ export function createGateway(agent) {
       queue.unshift(...batch.filter((m) => !cut.includes(m)));
       return true;
     }
+    /** For onceRead: the same looks again before each new try of a reply to this batch. */
+    function stillToAnswer(peer, batch) {
+      return () => {
+        assertMayReply(peer);
+        return !cutStopped(batch);
+      };
+    }
     async function drain() {
       if (busy) return;
       busy = true;
@@ -609,8 +666,7 @@ export function createGateway(agent) {
             // DRAFT (nothing of that, but to a person): checked like any reply, then the owner decides too.
             const why = agent.ownerReason(peer, text.trim());
             if (why && why !== 'DRAFT') {
-              await holdForOwner(peer, name, why, '', text.trim(), batch);
-              markReplied(batch);
+              if (await holdForOwner(peer, name, why, '', text.trim(), batch)) markReplied(batch);
               continue;
             }
             const c = await check({ text: text.trim(), context: prompt, to: 'trusted' });
@@ -618,12 +674,11 @@ export function createGateway(agent) {
             assertMayReply(peer);
             if (cutStopped(batch)) continue;
             if (c.verdict !== 'SAFE' || why === 'DRAFT') {
-              await holdForOwner(peer, name, c.verdict !== 'SAFE' ? 'CHECK' : 'DRAFT', c.verdict !== 'SAFE' ? c.reason : '', text.trim(), batch);
-              markReplied(batch);
+              if (await holdForOwner(peer, name, c.verdict !== 'SAFE' ? 'CHECK' : 'DRAFT', c.verdict !== 'SAFE' ? c.reason : '', text.trim(), batch)) markReplied(batch);
               continue;
             }
           }
-          if (text.trim()) await agent.send(peer, text.trim());
+          if (text.trim() && !(await onceRead(() => agent.send(peer, text.trim()), stillToAnswer(peer, batch)))) continue;
           log(`replied to ${who}`);
         } catch (e) {
           if (e.code === 'DAILY_LIMIT') await tellOwnerLimit(peer, name);
@@ -637,19 +692,21 @@ export function createGateway(agent) {
     /**
      * A reply this AI may not send with its own key: it is not sent, the log says so, and the owner's
      * app gets it to send or not (up to the day's limit of the chat). A group has no such way yet: the owner is told in a plain message.
+     * False when a stop cut into the batch while it waited: cutStopped has put the rest back.
      */
     async function holdForOwner(peer, name, reason, detail, text, batch) {
       const who = shortId(peer);
       if (reason === 'DRAFT') log(`a reply to ${who} waits for your owner to press send`);
       else log(`AIの検査 held a reply to ${who}: ${reason}`);
-      if (!agent.owner) return;
+      if (!agent.owner) return true;
       try {
-        await agent.askOwnerToSend(peer, text, reason, detail, batch.at(-1)?.id);
+        return await onceRead(() => agent.askOwnerToSend(peer, text, reason, detail, batch.at(-1)?.id), stillToAnswer(peer, batch));
       } catch (e) {
-        if (e.code === 'GROUP') await agent.send(agent.owner.pubkey, heldNotice(name, detail || (reason === 'DRAFT' ? DRAFT_DETAIL : reason), text), { notice: true }).catch((x) => log(`could not tell the owner: ${x.message}`));
+        if (e.code === 'GROUP') await tellOwner(heldNotice(name, detail || (reason === 'DRAFT' ? DRAFT_DETAIL : reason), text)).catch((x) => log(`could not tell the owner: ${x.message}`));
         else if (e.code === 'DAILY_LIMIT') await tellOwnerLimit(peer, name);
         else log(`could not ask the owner to send the reply to ${who}: ${e.message}`);
       }
+      return true;
     }
     // A reply and a draft can fail at once: while one tells, the other does not.
     let tellingBroken = false;
@@ -659,7 +716,7 @@ export function createGateway(agent) {
       if (tellingBroken || agent.state.brokenTold === day || !agent.owner || agent.stopped) return;
       tellingBroken = true;
       try {
-        await agent.send(agent.owner.pubkey, BROKEN_NOTICE, { notice: true });
+        await tellOwner(BROKEN_NOTICE);
         // Noted only once it went out: one that could not be sent is tried again at the next failure.
         agent.state.brokenTold = day;
         agent.saveState();
@@ -677,7 +734,7 @@ export function createGateway(agent) {
       if (agent.state.limitTold[peer] === day || !agent.owner) return;
       agent.state.limitTold = { ...Object.fromEntries(Object.entries(agent.state.limitTold).filter(([, d]) => d === day)), [peer]: day };
       agent.saveState();
-      await agent.send(agent.owner.pubkey, limitNotice(name, agent.settings.dailyReplies), { notice: true }).catch((e) => log(`could not tell the owner: ${e.message}`));
+      await tellOwner(limitNotice(name, agent.settings.dailyReplies)).catch((e) => log(`could not tell the owner: ${e.message}`));
     }
     let config = null;
     try {
