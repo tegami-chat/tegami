@@ -1628,8 +1628,10 @@ export class Relay extends DurableObject<Env> {
     let looked = 0;
     // Rows the database read for this REQ (only told to tests).
     let read = 0;
+    // The answer is full.
+    let full = false;
     for (const f of filters) {
-      if (rows >= rowsCap || bytes >= bytesCap) break;
+      if (full || rows >= rowsCap || bytes >= bytesCap) break;
       // Every read has a LIMIT: a filter with no limit (or a negative one) gets 500, and the answer as a whole is cut at rowsCap.
       const asked = Number.isFinite(Number(f.limit)) ? Math.floor(Number(f.limit)) : 500;
       const limit = Math.max(0, Math.min(asked, 500, rowsCap - rows));
@@ -1654,7 +1656,8 @@ export class Relay extends DurableObject<Env> {
           continue;
         }
         const n = row.n as number;
-        if (rows >= rowsCap || (rows > 0 && bytes + n > bytesCap)) break;
+        full = rows > 0 && bytes + n > bytesCap;
+        if (full || rows >= rowsCap) break;
         looked++;
         const one = this.sql.exec('SELECT raw FROM events WHERE rowid = ?', row.r as number);
         const raw = one.toArray()[0]?.raw as string | undefined;
