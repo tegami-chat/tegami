@@ -425,12 +425,9 @@ export function openAtRest(account: string, secret: Uint8Array): Promise<void> {
   return promise;
 }
 
-async function readAll(account: string, fingerprint: string, secret: Uint8Array, mine: number) {
+/** Every record and plain copy of an account, as stored. Writes nothing. Throws StorageUnreadable. */
+async function readStorage(account: string) {
   await closing.get(account);
-  const key = await deriveKey(secret);
-  const cache = new Map<string, string | null>();
-  const unwritten: string[] = [];
-  // Every record and plain copy is read before anything is written (moveIn writes).
   const records = new Map<string, SealedRecord | undefined>();
   const plains = new Map<string, string | null>();
   for (const name of SEALED_NAMES) {
@@ -440,9 +437,28 @@ async function readAll(account: string, fingerprint: string, secret: Uint8Array,
       // No localStorage at all is "none"; a read of it that fails is not.
       plains.set(k, await readRetried(() => globalThis.localStorage?.getItem(k) ?? null));
     } catch (e) {
-      throw mine === latest ? new StorageUnreadable(e) : new ScopeClosed();
+      throw new StorageUnreadable(e);
     }
   }
+  return { records, plains };
+}
+
+/**
+ * Whether everything kept for an account can be read now. Opens, moves and writes nothing: for work
+ * that must not start (make a passkey) when opening would fail, and must not touch anything yet.
+ */
+export async function checkAtRest(account: string): Promise<void> {
+  await readStorage(account);
+}
+
+async function readAll(account: string, fingerprint: string, secret: Uint8Array, mine: number) {
+  // Every record and plain copy is read before anything is written (moveIn writes).
+  const { records, plains } = await readStorage(account).catch((e) => {
+    throw mine === latest ? e : new ScopeClosed();
+  });
+  const key = await deriveKey(secret);
+  const cache = new Map<string, string | null>();
+  const unwritten: string[] = [];
   for (const name of SEALED_NAMES) {
     const k = keyFor(account, name);
     const plain = plains.get(k) ?? null;

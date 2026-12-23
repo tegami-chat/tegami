@@ -94,7 +94,7 @@ import { announceOutbox, followedMessages, followedOutbox, onOutboxChange, readC
 import { isScopeClosed, keyFor, load, openScope, save as saveDeviceWide, watchKeySlot, type Scope } from './storage';
 import { DeviceKeyUnreadable } from './store-names';
 import { moveToDeviceVault, saveKeyRecord } from './key-record';
-import { flushAtRest, heldText, holdAtRest, openAtRest, type Held, peekStored, readStored, written } from './at-rest';
+import { checkAtRest, closeAtRest, flushAtRest, heldText, holdAtRest, openAtRest, type Held, peekStored, readStored, written } from './at-rest';
 import { replaceAiPermissions, useAiPermissions } from './ai-permissions';
 import { adoptChatDefaults, chatDefaultsDone, freezeBeforeAccountChange, migrateChatDefaults } from './ai-chat-defaults';
 import { chatReadTable, onChatReadChanged, replaceChatReadTable } from './ai-optout';
@@ -1613,54 +1613,63 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const start = useCallback(
     async (moved?: Bundle, login?: Ceremony) => {
       const sk = moved ? bundleSecret(moved) : generateSecretKey();
-      // Open the encrypted records first: adopt() and the code after it save into them, and when they cannot
-      // be read no passkey is made. Before the restored keys are taken, so that a try after a failed read
-      // still finds them.
+      // When what is kept here cannot be read, no passkey is made. Nothing is opened or written until the
+      // passkey has gone through: a cancelled one leaves everything as it was.
       keySlot.check();
-      await openAtRest(scope.id, sk);
+      await checkAtRest(scope.id);
       scope.check();
       // Logging in with an existing passkey seals the key with that passkey; otherwise a new passkey is made
       // (named after the account when it is known).
       const c = login ?? (await createPasskey(moved?.myName));
       scope.check();
       const v = await seal(sk as Uint8Array<ArrayBuffer>, c.prf1, c.credentialId, c.userId, c.aaguid);
-      scope.check();
-      const restored = takeRestoredKeys(scope.id);
-      // A new passkey's wrapped copy of the current recovery code, so this passkey can log in later.
-      let wrap: { id: string; body: string } | undefined;
-      const known = restored?.code ?? ((moved?.sync?.['r:code'] as [number, unknown] | undefined)?.[1] as string | undefined);
-      if (!login && c.prf2 && known) {
-        try {
-          const slot = await slotFor(c.prf2);
-          wrap = { id: slot.slotId, body: await wrapCode(known, slot) };
-        } catch {
-          // Not a code: no wrapped copy.
-        }
-      }
       keySlot.check();
-      if (moved) await adopt(moved, sk, restored, wrap);
-      else {
-        forgetRecovery();
-        // A new account gets a recovery code at once. The upload waits for the relay to know the account (the
-        // pending flag), and the code is shown until the person says they kept it.
-        const code = makeCode();
-        const keys = await deriveKeys(code);
-        let first: { id: string; body: string } | undefined;
-        if (c.prf2) {
-          const slot = await slotFor(c.prf2);
-          first = { id: slot.slotId, body: await wrapCode(code, slot) };
+      // adopt() and the code after it save into the encrypted records. Before the restored keys are taken,
+      // so that a try after a failed read still finds them.
+      await openAtRest(scope.id, sk);
+      try {
+        scope.check();
+        const restored = takeRestoredKeys(scope.id);
+        // A new passkey's wrapped copy of the current recovery code, so this passkey can log in later.
+        let wrap: { id: string; body: string } | undefined;
+        const known = restored?.code ?? ((moved?.sync?.['r:code'] as [number, unknown] | undefined)?.[1] as string | undefined);
+        if (!login && c.prf2 && known) {
+          try {
+            const slot = await slotFor(c.prf2);
+            wrap = { id: slot.slotId, body: await wrapCode(known, slot) };
+          } catch {
+            // Not a code: no wrapped copy.
+          }
         }
-        await saveLocal(sk, { keys, stale: [], pending: true, ...(first ? { wrap: first } : {}) }, scope);
-        setRecoveryOn(true);
-        save(k('codeUnsaved'), true);
-        setNewCode(formatCode(keys.code ?? code));
+        keySlot.check();
+        if (moved) await adopt(moved, sk, restored, wrap);
+        else {
+          forgetRecovery();
+          // A new account gets a recovery code at once. The upload waits for the relay to know the account (the
+          // pending flag), and the code is shown until the person says they kept it.
+          const code = makeCode();
+          const keys = await deriveKeys(code);
+          let first: { id: string; body: string } | undefined;
+          if (c.prf2) {
+            const slot = await slotFor(c.prf2);
+            first = { id: slot.slotId, body: await wrapCode(code, slot) };
+          }
+          await saveLocal(sk, { keys, stale: [], pending: true, ...(first ? { wrap: first } : {}) }, scope);
+          setRecoveryOn(true);
+          save(k('codeUnsaved'), true);
+          setNewCode(formatCode(keys.code ?? code));
+        }
+        scope.check();
+        beginAccount();
+        keySlot.check();
+        saveKeyRecord(scope, 'vault', v);
+        setVault(v);
+        setSecret(sk);
+      } catch (e) {
+        // No key was saved: what was opened is closed again (not once another account is open).
+        if (scope.alive()) closeAtRest();
+        throw e;
       }
-      scope.check();
-      beginAccount();
-      keySlot.check();
-      saveKeyRecord(scope, 'vault', v);
-      setVault(v);
-      setSecret(sk);
       // A passkey chosen at login or made for a moved account gets that account's name now. Not myNameRef:
       // while another account is open here (adding an account), it still holds that other account's name.
       void renamePasskey(v.userId, moved?.myName ?? '');
@@ -1673,19 +1682,25 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       const sk = moved ? bundleSecret(moved) : generateSecretKey();
       // The data first, the key last: a switch in between leaves no account that opens empty.
       keySlot.check();
-      await openAtRest(scope.id, sk);
-      // Sealed before anything is written: when the device key cannot be read, nothing is left behind. Saved last.
+      // Sealed before anything is opened: when the device key cannot be read, nothing is touched. Saved last.
       const device = deviceVaultAvailable() ? await createDeviceVault(sk as Uint8Array<ArrayBuffer>) : null;
       scope.check();
-      if (moved) await adopt(moved, sk, takeRestoredKeys(scope.id));
-      else forgetRecovery();
-      scope.check();
-      beginAccount();
-      await flushAtRest();
-      keySlot.check();
-      if (device) saveKeyRecord(scope, 'device', device);
-      else saveKeyRecord(scope, 'account', { secretHex: bytesToHex(sk) });
-      setSecret(sk);
+      await openAtRest(scope.id, sk);
+      try {
+        scope.check();
+        if (moved) await adopt(moved, sk, takeRestoredKeys(scope.id));
+        else forgetRecovery();
+        scope.check();
+        beginAccount();
+        await flushAtRest();
+        keySlot.check();
+        if (device) saveKeyRecord(scope, 'device', device);
+        else saveKeyRecord(scope, 'account', { secretHex: bytesToHex(sk) });
+        setSecret(sk);
+      } catch (e) {
+        if (scope.alive()) closeAtRest();
+        throw e;
+      }
     },
     [adopt, forgetRecovery, beginAccount],
   );
@@ -1741,8 +1756,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       const sk = bundleSecret(restored);
       const mine = accounts().list.find((a) => a.id === scope.id)?.pubkey;
       if (!mine || getPublicKey(sk) !== mine) throw new Error('other-account');
-      // The records are read first: when they cannot be, no passkey is made.
-      await openAtRest(scope.id, sk);
+      // The records are read first: when they cannot be, no passkey is made. They are opened after it.
+      await checkAtRest(scope.id);
       scope.check();
       // A new passkey for this account (the old one stays where it is; the vault now points at the new one).
       const c = await createPasskey(restored.myName || myNameRef.current);
@@ -1750,22 +1765,27 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       const v = await seal(sk as Uint8Array<ArrayBuffer>, c.prf1, c.credentialId, c.userId, c.aaguid);
       keySlot.check();
       // What was kept on this device stays: it is read as an unlock reads it, and the backup is not adopted over it.
-      await loadPrivate(sk);
-      let wrap: { id: string; body: string } | undefined;
-      if (c.prf2) {
-        try {
-          const slot = await slotFor(c.prf2);
-          wrap = { id: slot.slotId, body: await wrapCode(keys.code ?? '', slot) };
-        } catch {
-          // Not a code: no wrapped copy.
+      try {
+        await loadPrivate(sk);
+        let wrap: { id: string; body: string } | undefined;
+        if (c.prf2) {
+          try {
+            const slot = await slotFor(c.prf2);
+            wrap = { id: slot.slotId, body: await wrapCode(keys.code ?? '', slot) };
+          } catch {
+            // Not a code: no wrapped copy.
+          }
         }
+        await saveLocal(sk, { keys, stale: [], pending: true, ...(wrap ? { wrap } : {}) }, scope);
+        setRecoveryOn(true);
+        keySlot.check();
+        saveKeyRecord(scope, 'vault', v);
+        setVault(v);
+        setSecret(sk);
+      } catch (e) {
+        if (scope.alive()) closeAtRest();
+        throw e;
       }
-      await saveLocal(sk, { keys, stale: [], pending: true, ...(wrap ? { wrap } : {}) }, scope);
-      setRecoveryOn(true);
-      keySlot.check();
-      saveKeyRecord(scope, 'vault', v);
-      setVault(v);
-      setSecret(sk);
       void renamePasskey(v.userId, restored.myName || myNameRef.current);
     },
     [loadPrivate],

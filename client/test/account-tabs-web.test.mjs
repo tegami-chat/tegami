@@ -123,6 +123,18 @@ const FAULTS = () => {
     }
     return get.call(this, key);
   };
+  // パスキーを作る所でキャンセルする。
+  const create = navigator.credentials.create.bind(navigator.credentials);
+  navigator.credentials.create = (o) => (window.__cancelCreate ? Promise.reject(new DOMException('cancelled', 'NotAllowedError')) : create(o));
+  // 端末の鍵で秘密鍵（32バイト）を包んだ回数。window.__slowVault の間は、そこを遅くする。
+  const encrypt = crypto.subtle.encrypt.bind(crypto.subtle);
+  crypto.subtle.encrypt = async (alg, key, data) => {
+    if (data?.byteLength === 32) {
+      window.__sealedKeys = (window.__sealedKeys || 0) + 1;
+      if (window.__slowVault) await new Promise((r) => setTimeout(r, window.__slowVault));
+    }
+    return encrypt(alg, key, data);
+  };
 };
 
 async function newUser(browser, { prf = false } = {}) {
@@ -632,6 +644,75 @@ async function unreadableWithoutPasskey(browser) {
   await waitOpen(p);
 }
 
+// ----- 8. パスキーが通るまで、保存済みの記録に触らない -----
+
+/** 暗号化の前の形で残っている記録。 */
+const setPlain = (p) => p.evaluate(() => localStorage.setItem('tegami.readAt', '{"plain":1}'));
+const plain = (p) => p.evaluate(() => localStorage.getItem('tegami.readAt'));
+const credentialsOf = async (u) => (await u.cdp.send('WebAuthn.getCredentials', { authenticatorId: u.authenticatorId })).credentials.length;
+
+async function cancelledCreate(browser) {
+  const u = await newUser(browser, { prf: true });
+  const p = u.page;
+  await button(p, 'アカウントを作成').waitFor();
+  await setPlain(p);
+  await p.evaluate(() => (window.__cancelCreate = true));
+  await button(p, 'アカウントを作成').click();
+  await p.waitForTimeout(3000);
+  assert((await plain(p)) === '{"plain":1}', 'キャンセルしたのに、前の形の記録が動いた');
+}
+
+/** 復旧コードの控えがあるアカウントを作り、ロックの画面にする。 */
+async function lockedWithCode(browser) {
+  const u = await newUser(browser, { prf: true });
+  const p = u.page;
+  await button(p, 'アカウントを作成').click();
+  const shown = p.getByTestId('recovery-code');
+  await shown.waitFor();
+  const code = (await shown.innerText()).trim();
+  await waitOpen(p);
+  await nameSelf(p, 'テストA');
+  await p.goto(ORIGIN + '/');
+  await unlockIfAsked(p);
+  await p.waitForTimeout(4000);
+  await p.reload();
+  await button(p, 'ロックを解除').waitFor();
+  await p.getByRole('button', { name: 'パスキーを使えない時は復旧コードで戻す', exact: true }).click();
+  await p.getByPlaceholder('復旧コード', { exact: true }).fill(code);
+  return { u, p };
+}
+
+async function cancelledRecovery(browser) {
+  const { p } = await lockedWithCode(browser);
+  await p.evaluate(() => (window.__cancelCreate = true));
+  await button(p, '復旧する').click();
+  await waitText(p, 'パスキーを作れませんでした');
+  assert(!(await p.evaluate(() => __tegamiStore.open())), 'パスキーを作れなかったのに、記録が開いたまま');
+}
+
+async function unreadableRecovery(browser) {
+  const { u, p } = await lockedWithCode(browser);
+  const before = await credentialsOf(u);
+  await p.evaluate(() => sessionStorage.setItem('breakRead', '1'));
+  await button(p, '復旧する').click();
+  await waitText(p, UNREADABLE);
+  assert((await credentialsOf(u)) === before, '読めないのにパスキーが作られた');
+}
+
+async function unreadableKeyWithoutPasskey(browser) {
+  const u = await newUser(browser);
+  const p = u.page;
+  await button(p, 'アカウントを作成').click();
+  await button(p, 'パスキーを使わずに始める').waitFor();
+  await setPlain(p);
+  await p.evaluate(() => sessionStorage.setItem('breakKey', '1'));
+  await button(p, 'パスキーを使わずに始める').click();
+  await waitText(p, UNREADABLE);
+  const left = await p.evaluate(() => [localStorage.getItem('tegami.device'), localStorage.getItem('tegami.account')]);
+  assert(left[0] === null && left[1] === null, '鍵が保存された');
+  assert((await plain(p)) === '{"plain":1}', '鍵が読めないのに、前の形の記録が動いた');
+}
+
 // ---------- 実行 ----------
 
 async function main() {
@@ -661,6 +742,10 @@ async function main() {
     await test('6', '失敗の画面から、この端末のほかのアカウントを開ける', () => otherFromFailure(browser));
     await test('7', '作る時に記録が読めなければ、パスキーを作らずに言葉を出す', () => unreadableAtCreate(browser));
     await test('7b', '「パスキーを使わずに始める」の失敗も画面に出る', () => unreadableWithoutPasskey(browser));
+    await test('8', '作るのをキャンセルしても、前の形の記録は動かない', () => cancelledCreate(browser));
+    await test('8b', '復旧でパスキーを作らなければ、記録は開いたままにならない', () => cancelledRecovery(browser));
+    await test('8c', '復旧の時に記録が読めなければ、パスキーを作らない', () => unreadableRecovery(browser));
+    await test('8d', '端末の鍵が読めない時、「パスキーを使わずに始める」は何も残さない', () => unreadableKeyWithoutPasskey(browser));
   } finally {
     await browser?.close();
     server?.closeAllConnections?.();
