@@ -126,18 +126,19 @@ export function pidIn(file, proc = PROC) {
   }
 }
 
+// Waits are timed with performance.now(): the clock can be set back. Only the age of a file is told by the clock.
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 /** Under TURN_MS, all the waiting for held files done in one turn: it is not taken for a left-over one. */
 const HELD_MS = 2000;
 
 /** Windows refuses a file for a while another program has it open or it is being deleted: tries again. */
-function patiently(op, until = Date.now() + HELD_MS) {
+function patiently(op, until = performance.now() + HELD_MS) {
   for (let ms = 20; ; ms = Math.min(ms * 2, 100)) {
     try {
       return op();
     } catch (e) {
-      if (Date.now() >= until || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) throw e;
+      if (performance.now() >= until || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) throw e;
       pause(ms);
     }
   }
@@ -160,7 +161,7 @@ const TURN_MS = 3000;
 
 /** Removes a left-over turn file. One start at a time does that, so a turn just taken is never removed. */
 function clearLeft(turn) {
-  const until = Date.now() + HELD_MS;
+  const until = performance.now() + HELD_MS;
   const old = (file) => {
     const stamp = lockStamp(file, until);
     return !!stamp && !fresh(stamp.at, TURN_MS);
@@ -196,7 +197,7 @@ function clearLeft(turn) {
 function inTurn(file, write) {
   const turn = `${file}.claim`;
   // Longer than twice a turn: a turn file from just ahead (the clock set back) gets old before this ends.
-  const until = Date.now() + 2 * TURN_MS + 1000;
+  const until = performance.now() + 2 * TURN_MS + 1000;
   for (;;) {
     try {
       writeFileSync(turn, '', { flag: 'wx' });
@@ -204,15 +205,16 @@ function inTurn(file, write) {
     } catch (e) {
       // EPERM: Windows, while the file is being deleted by the start that had the turn.
       if (e.code !== 'EEXIST' && e.code !== 'EPERM') throw e;
-      if (Date.now() > until) return false;
+      if (performance.now() > until) return false;
       clearLeft(turn);
       pause(20);
     }
   }
   const took = Date.now();
-  const stop = took + HELD_MS;
+  const stop = performance.now() + HELD_MS;
   const held = () => {
-    if (Date.now() > stop) throw Object.assign(new Error('the turn to write the lock file ran out'), { code: 'ETIMEDOUT' });
+    // The age too: on some systems performance.now() stands still while the computer sleeps.
+    if (performance.now() > stop || Date.now() - took >= TURN_MS) throw Object.assign(new Error('the turn to write the lock file ran out'), { code: 'ETIMEDOUT' });
   };
   try {
     return write(stop, held);

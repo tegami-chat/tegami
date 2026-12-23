@@ -242,6 +242,28 @@ setInterval(() => {}, 1000);
   check('a turn file from 2 seconds ahead: waited out, then taken', createGateway({}).takeLock(lock) === true);
   rmSync(`${lock}.claim`, { force: true });
 
+  // How long to go on waiting is not told by the clock, which can be set back again and again.
+  if (process.platform === 'win32') {
+    writeFileSync(lock, '999999');
+    const before = new Date(Date.now() - 30_000);
+    utimesSync(lock, before, before);
+    const holder = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `$f=[IO.File]::Open('${lock}','Open','Read','Read'); 'held'; Start-Sleep -Milliseconds 8000; $f.Close()`], { stdio: ['ignore', 'pipe', 'ignore'] });
+    await new Promise((r) => holder.stdout.once('data', r));
+    const { now } = Date;
+    const stopped = now();
+    Date.now = () => stopped;
+    let got;
+    try {
+      got = createGateway({}).takeLock(lock);
+    } catch (e) {
+      got = e.code;
+    }
+    Date.now = now;
+    check('the clock does not move: the wait for a held file still ends', typeof got === 'string');
+    holder.kill();
+    await new Promise((r) => holder.once('exit', r));
+    rmSync(`${lock}.claim`, { force: true });
+  }
   writeFileSync(lock, String(other.pid));
 
   other.kill();
