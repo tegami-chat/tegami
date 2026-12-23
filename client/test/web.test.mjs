@@ -5265,6 +5265,17 @@ async function main() {
       for (const w of [a, b]) await w.context.close();
     });
 
+    await test('友だちAI: a profile card with a broken picture still says AIに読ませない', async () => {
+      const a = await person(browser, 'あおい');
+      const f = await fakeAi(a, 'テストF', 'x', false);
+      await a.page.goto(ORIGIN + '/');
+      await f.ask(10100, { name: 'テストF', avatar: { broken: true }, noai: true });
+      const marked = () => a.page.evaluate((h) => JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').find((c) => c.pubkey === h)?.noai === true, f.hex);
+      for (const end = Date.now() + 10000; !(await marked()) && Date.now() < end; ) await a.page.waitForTimeout(200);
+      assert(await marked(), 'the choice was not taken');
+      await a.context.close();
+    });
+
     await test('Limits on sending without asking: over the limit the message waits for 送る; the list marks what an AI sent', async () => {
       const a = await person(browser, 'あおい');
       const b = await person(browser, 'テストB');

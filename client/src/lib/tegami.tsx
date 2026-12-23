@@ -1353,8 +1353,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
             if (rumor.created_at < (profileAt.current.get(rumor.pubkey) ?? 0)) return;
             const data = JSON.parse(rumor.content) as { name?: unknown; avatar?: unknown; noai?: unknown };
             if (!data || typeof data !== 'object') return;
-            const avatar = data.avatar === null ? null : validFileRef(data.avatar);
-            if (data.avatar !== null && !avatar) return;
+            // A picture that cannot be read leaves the old one (undefined); the rest of the card,
+            // 「AIに読ませない」 included, is still taken.
+            const avatar = data.avatar === null ? null : (validFileRef(data.avatar) ?? undefined);
             // A card from before the name was in it says nothing: the name stays as it was.
             const pname = profileNameOf(data);
             if (!contactsRef.current.some((c) => c.pubkey === rumor.pubkey)) {
@@ -1364,7 +1365,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
               const off = profileNoAi(data) ?? prevCard?.noai === true;
               const card: StrangerCard = {
                 ...(pname === undefined ? (prevCard?.name ? { name: prevCard.name } : {}) : pname ? { name: pname } : {}),
-                ...(avatar ? { avatar } : {}),
+                ...(avatar ? { avatar } : avatar === undefined && prevCard?.avatar ? { avatar: prevCard.avatar } : {}),
                 ...(off ? { noai: true as const } : {}),
               };
               keepStrangerCards(withStrangerCard(strangerCardsRef.current, rumor.pubkey, card));
@@ -1380,11 +1381,12 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
               let marked = false;
               const next = prev.map((c) => {
                 if (c.pubkey !== rumor.pubkey) return c;
-                const { avatar: _, noai: was, profileName: oldName, ...rest } = c;
+                const { avatar: oldAvatar, noai: was, profileName: oldName, ...rest } = c;
                 const off = noai ?? was === true;
                 if (off !== (was === true)) marked = true;
                 const shown = pname === undefined ? oldName : pname || undefined;
-                return { ...rest, ...(shown ? { profileName: shown } : {}), ...(avatar ? { avatar } : {}), ...(off ? { noai: true as const } : {}) };
+                const picture = avatar === undefined ? oldAvatar : (avatar ?? undefined);
+                return { ...rest, ...(shown ? { profileName: shown } : {}), ...(picture ? { avatar: picture } : {}), ...(off ? { noai: true as const } : {}) };
               });
               contactsRef.current = next;
               save(k('contacts'), next);
