@@ -2,11 +2,11 @@
 // make the link that connects one to its owner, ask one once, remove one. Each AI friend has its
 // own folder under agentsRoot() (lib.mjs), and its own gateway process (gateway.mjs, `watch`).
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, rmdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { aboutOf, withModel } from './about.mjs';
-import { BACKENDS, backendLabel, loadBackend, loadKeys, saveBackend, saveKey } from './backends.mjs';
-import { createGateway } from './gateway.mjs';
+import { BACKENDS, backendLabel, loadBackend, loadKeys, saveBackend, saveKey, stopLeftovers } from './backends.mjs';
+import { createGateway, pidIn } from './gateway.mjs';
 import { DEFAULT_INSTRUCTIONS, MAX_INSTRUCTIONS, SAFETY_LINES, loadInstructions, permissions, resetInstructions, saveInstructions } from './instructions.mjs';
 import { Agent, OWNER_CARD_KIND, SETTING_RANGE, agentsRoot, forget, loadSettings, saveSettings } from './lib.mjs';
 import { verifyEvent } from 'nostr-tools/pure';
@@ -143,16 +143,59 @@ export async function tryFriend(id, text = 'こんにちは') {
   return createGateway(agent).responder()(String(text));
 }
 
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/** The files naming secrets in the system's store: each is forgotten there before the file goes. */
+const SECRETS = ['vault.json', 'keys.json', 'key.json'];
+
+/**
+ * One go at emptying the folder of an AI friend. The conversation records go first and key.json,
+ * which keeps the friend in the list, goes last: whatever stops it, removing again goes on from there.
+ */
+function removeFolder(dir) {
+  const names = readdirSync(dir);
+  // Everything else is tried, also past one that cannot be deleted; the secrets wait for all of it.
+  let failed = null;
+  for (const name of names.filter((n) => !SECRETS.includes(n))) {
+    try {
+      rmSync(join(dir, name), { recursive: true, force: true });
+    } catch (e) {
+      failed ??= e;
+    }
+  }
+  if (failed) throw failed;
+  for (const name of SECRETS.filter((n) => names.includes(n))) {
+    forget(read(dir, name, null));
+    rmSync(join(dir, name), { force: true });
+  }
+  rmdirSync(dir);
+}
+
 /**
  * Removes an AI friend for good: its key, its conversation records and its API keys (also from the
- * system's secret store where that holds them). The gateway process must be stopped first.
+ * system's secret store where that holds them). The gateway process must be stopped first; what a
+ * reply left running is stopped here. Throws when something cannot be removed.
  */
 export function removeFriend(id) {
   const dir = folder(id);
   if (!existsSync(dir)) return false;
-  for (const file of ['key.json', 'keys.json', 'vault.json']) forget(read(dir, file, null));
-  rmSync(dir, { recursive: true, force: true });
-  return true;
+  // A watcher that was just told to stop gets a moment to leave.
+  const running = () => pidIn(join(dir, 'watch.pid')) || pidIn(join(dir, 'keep.pid'));
+  for (let i = 0; i < 30 && running(); i++) pause(100);
+  if (running()) throw new Error('This AI friend is still running. Stop it first, then remove it again.');
+  stopLeftovers(dir, { all: true });
+  for (let i = 0; ; i++) {
+    try {
+      removeFolder(dir);
+    } catch (e) {
+      // Windows keeps what a program still has open: a stopped one lets go a moment later.
+      if (i === 5) throw new Error(`Not everything of this AI friend could be deleted (${e.code ?? e.message}). Close what uses its folder, then remove it again: ${dir}`);
+      pause(200);
+      continue;
+    }
+    if (existsSync(dir)) throw new Error(`The folder of this AI friend is still there. Remove it again: ${dir}`);
+    return true;
+  }
 }
 
 /**
