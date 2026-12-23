@@ -16,8 +16,8 @@
 //   by its /64, and also toward larger blocks (/48, /32) with looser limits, so a rented block does not
 //   get a fresh allowance for every /64.
 // - One answer to a REQ holds at most MAX_REQ_ROWS envelopes and MAX_REQ_BYTES bytes, newest first; the
-//   app asks again with `until` to read the rest. Each key and each address has a budget of rows it can
-//   read (REQ_ROWS), so asking for the same large mailbox over and over is refused.
+//   app asks again with `until` to read the rest. Each key and each address has a budget of rows (REQ_ROWS)
+//   and of bytes (REQ_BYTES).
 // - Each envelope is marked when the recipient had not written to its sender that day (one bit, not who
 //   the sender is); at most MAX_STRANGER_BOX such envelopes wait for one person, so people the person
 //   does not know cannot take the whole mailbox. Bytes saved per sending key and per invite tree are
@@ -81,6 +81,7 @@ type TestOpts = {
   rows?: number; // rows in one answer to a REQ
   bytes?: number; // bytes in one answer to a REQ
   budget?: number; // a key's row budget (burst)
+  readBytes?: number; // a key's budget of bytes read (burst, filled again in 4 seconds)
   strangerBox?: number; // MAX_STRANGER_BOX
   senderBytes?: number; // ENVELOPE_BYTES_PER_KEY_PER_DAY
   treeBytes?: number; // ENVELOPE_BYTES_PER_TREE_PER_DAY
@@ -144,6 +145,11 @@ const MAX_REQ_BYTES = 4 * 1024 * 1024;
 // Envelopes a key (and an address) may read: a budget of rows, refilled over time. The key's burst is one
 // whole full mailbox, so reading everything once always works; after that about 100 rows a second.
 const REQ_ROWS = { key: { burst: 10_000, perSecond: 100 }, ip: { burst: 20_000, perSecond: 200 } };
+// The same for the bytes of the envelopes read. A mailbox of ordinary size is read whole.
+const REQ_BYTES = {
+  key: { burst: 32 * 1024 * 1024, perSecond: 4 * 1024 * 1024 },
+  ip: { burst: 64 * 1024 * 1024, perSecond: 4 * 1024 * 1024 },
+};
 // REQs per address and per key (burst, then per second): a client asks a few times when it opens, not constantly.
 const REQ_RATE = { ip: { burst: 120, perSecond: 2 }, key: { burst: 40, perSecond: 1 } };
 // AUTH events one connection may send before it is closed: each one costs a signature check.
@@ -414,6 +420,8 @@ export class Relay extends DurableObject<Env> {
   // Rows read per key and per address (a budget that can run into debt: see Buckets.charge).
   rowsKey = new Buckets(REQ_ROWS.key.burst, REQ_ROWS.key.perSecond);
   rowsIp = new IpBuckets(REQ_ROWS.ip.burst, REQ_ROWS.ip.perSecond);
+  readKey = new Buckets(REQ_BYTES.key.burst, REQ_BYTES.key.perSecond);
+  readIp = new IpBuckets(REQ_BYTES.ip.burst, REQ_BYTES.ip.perSecond);
   // Counters for FAN: fan* by who sends, extra* by who receives.
   fanKey = new Buckets(FAN.key.burst, FAN.key.perSecond);
   fanIp = new IpBuckets(FAN.ip.burst, FAN.ip.perSecond);
@@ -438,7 +446,7 @@ export class Relay extends DurableObject<Env> {
   // Every counter and bucket above and below, for tidy(). A new one must be added here.
   private limiters() {
     return [
-      this.ipRate, this.keyRate, this.reqIp, this.reqKey, this.rowsKey, this.rowsIp,
+      this.ipRate, this.keyRate, this.reqIp, this.reqKey, this.rowsKey, this.rowsIp, this.readKey, this.readIp,
       this.fanKey, this.fanIp, this.extraKey, this.extraIp, this.replaceKey,
       this.senderBytesDay, this.treeBytesDay, this.backupTreeDay, this.joinTreeDay,
       this.friendPair, this.friendHour, this.pairDay, this.strangerDay, this.backupNewDay, this.uploadDay,
@@ -1594,6 +1602,9 @@ export class Relay extends DurableObject<Env> {
     if (!this.rowsKey.hasSome(att.pubkey, keyRows) || !this.rowsIp.hasSome(att.ip, REQ_ROWS.ip)) {
       return closed('rate-limited: too many messages read, wait a little');
     }
+    // Bytes read: the same kind of budget. A whole answer is sent while some is left.
+    const keyBytes: Rate = att.t?.readBytes ? { burst: att.t.readBytes, perSecond: att.t.readBytes / 4 } : REQ_BYTES.key;
+    if (!this.readKey.hasSome(att.pubkey, keyBytes) || !this.readIp.hasSome(att.ip, REQ_BYTES.ip)) return closed('rate-limited: slow down');
     const strings = (v: unknown) => v === undefined || (Array.isArray(v) && v.every((x) => typeof x === 'string'));
     const plain = (v: unknown) => v === null || typeof v !== 'object';
     for (const f of filters) {
@@ -1673,6 +1684,8 @@ export class Relay extends DurableObject<Env> {
     // Pay for what was read. Cut short or not, the answer ends with EOSE; the app asks again for older ones.
     this.rowsKey.charge(att.pubkey, Math.max(1, looked), keyRows);
     this.rowsIp.charge(att.ip, Math.max(1, looked), REQ_ROWS.ip);
+    this.readKey.charge(att.pubkey, bytes, keyBytes);
+    this.readIp.charge(att.ip, bytes, REQ_BYTES.ip);
     if (att.t?.rowsRead) this.notice(ws, `test: rows read ${read}`);
     ws.send(JSON.stringify(['EOSE', subId]));
   }
