@@ -8,7 +8,7 @@ register(
   'data:text/javascript,' +
     encodeURIComponent(`
 export async function resolve(spec, ctx, next) {
-  if (spec.startsWith('.') && !/\.[a-z]+$/.test(spec)) {
+  if (spec.startsWith('.') && !/\\.[a-z]+$/.test(spec)) {
     try { return await next(spec + '.ts', ctx); } catch {}
   }
   return next(spec, ctx);
