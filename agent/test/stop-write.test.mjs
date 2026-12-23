@@ -71,6 +71,32 @@ async function on(wraps, setup = () => {}) {
   check('it is written once it can be', agent.stopRecord().app.stopped === true);
   await end();
 }
+{
+  // messages.json cannot be written once: the message is not taken as already there.
+  const agent = newAgent('m');
+  const told = [];
+  agent.listeners.add((m) => told.push(m.text));
+  const write = agent.vault.write.bind(agent.vault);
+  let broken = true;
+  agent.vault.write = (name, data) => {
+    if (name === 'messages.json' && broken) {
+      broken = false;
+      throw new Error('ENOSPC');
+    }
+    return write(name, data);
+  };
+  const wrap = fromOwner(agent, 'kept');
+  let threw = false;
+  try {
+    agent.receive(wrap);
+  } catch {
+    threw = true;
+  }
+  agent.receive(wrap);
+  agent.receive(wrap);
+  check('a message that could not be written is told when it is taken again, once', threw && told.join() === 'kept', `${threw} ${told.join()}`);
+  check('and is written once', agent.vault.read('messages.json', []).filter((m) => m.text === 'kept').length === 1);
+}
 // A new subscription looks 3 days back only where the relay was read through: before that, an older
 // "stop" may not have come yet.
 /** A stop said 10 days ago. */

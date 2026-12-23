@@ -1466,8 +1466,10 @@ export class Agent {
     // Kept from AIs by its writer: remembered as seen (no answer, no repeat), without its words.
     // AIの検査: characters a person cannot see are taken out before the AI ever reads the words.
     const m = this.keptFromAi(rumor) ? { ...base, noai: true } : { ...base, text: cleanForAi(String(rumor.content)) };
-    this.messages = this.fresh([...this.messages, m].sort((a, b) => a.at - b.at));
-    this.vault.write('messages.json', this.messages);
+    // Held only once written: one that could not be written is not "already there" when taken again.
+    const messages = this.fresh([...this.messages, m].sort((a, b) => a.at - b.at));
+    this.vault.write('messages.json', messages);
+    this.messages = messages;
     for (const l of this.listeners) l(m);
   }
 
