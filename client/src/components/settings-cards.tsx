@@ -101,6 +101,18 @@ export function CustomRow({ children }: { children: ReactElement }) {
   return children;
 }
 
+/** A bracketed end (「…と同じ（表示する）」) stays in one piece: a short line moves it down whole. */
+function keepBracket(value: string) {
+  const at = value.indexOf('（');
+  if (at < 1 || !value.endsWith('）')) return value;
+  return (
+    <>
+      {value.slice(0, at)}
+      <Text style={{ whiteSpace: 'nowrap' } as object}>{value.slice(at)}</Text>
+    </>
+  );
+}
+
 /** A row that opens another screen: its name, what it is set to now, and an arrow. */
 export const LinkRow = cardRow(function LinkRow({ label, value, onPress, testID, icon }: LinkRowProps) {
   const c = usePalette();
@@ -113,7 +125,7 @@ export const LinkRow = cardRow(function LinkRow({ label, value, onPress, testID,
         <Text style={[s.label, { flexBasis: 'auto', flexShrink: 1 }]}>{label}</Text>
         {value ? (
           <Text style={[s.rowValue, { marginLeft: 'auto' }]} numberOfLines={2} testID={testID}>
-            {value}
+            {keepBracket(value)}
           </Text>
         ) : null}
       </View>
@@ -163,7 +175,7 @@ export const ValueRow = cardRow(function ValueRow({ label, value, icon }: ValueR
       {icon ? <MaterialIcons name={icon} size={22} color={c.muted} /> : null}
       <View style={{ flex: 1, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 12, rowGap: 4 }}>
         <Text style={[s.label, { flexBasis: 'auto', flexShrink: 1 }]}>{label}</Text>
-        <Text style={[s.rowValue, { marginLeft: 'auto' }]}>{value}</Text>
+        <Text style={[s.rowValue, { marginLeft: 'auto' }]}>{typeof value === 'string' ? keepBracket(value) : value}</Text>
       </View>
     </View>
   );
