@@ -492,11 +492,18 @@ const onSignal = (sig) => {
 /** For a process that is about to end: stops the running programs; none starts and no reply settles after this. */
 export function endPrograms() {
   leaving = true;
-  for (const [pid, note] of running) {
-    killTree(pid);
-    if (note) rmSync(note, { force: true });
-  }
+  // All of them first: nothing about a note may keep a program running.
+  for (const pid of running.keys()) killTree(pid);
+  for (const note of running.values()) dropNote(note);
   running.clear();
+}
+
+/** A note another program holds stays: stopLeftovers takes it away later. */
+function dropNote(note) {
+  if (!note) return;
+  try {
+    rmSync(note, { force: true });
+  } catch {}
 }
 
 function track(pid, record) {
@@ -519,7 +526,7 @@ function track(pid, record) {
 
 function untrack(pid) {
   if (!running.has(pid)) return;
-  if (running.get(pid)) rmSync(running.get(pid), { force: true });
+  dropNote(running.get(pid));
   running.delete(pid);
   if (running.size) return;
   process.off('exit', endPrograms);
