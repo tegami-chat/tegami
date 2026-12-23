@@ -354,11 +354,16 @@ export async function readStored(key: string): Promise<string | null> {
  * older copy here would cover. Throws when it cannot be read.
  */
 export async function peekStored(key: string): Promise<string | null> {
+  return (await peekStoredLater(key))();
+}
+
+/** The record as it is stored now, read at once and decrypted only when asked for. */
+export async function peekStoredLater(key: string): Promise<() => Promise<string | null>> {
   const s = cur;
   if (!s || !s.cache.has(key)) throw new ScopeClosed();
   await s.chain;
   const record = await getRecord(key);
-  return record ? dec.decode(await decryptWith(s.key, key, record)) : null;
+  return async () => (record ? dec.decode(await decryptWith(s.key, key, record)) : null);
 }
 
 /** Decrypts bytes sealed under another account's secret key (a move copies its files). Null when unreadable. */

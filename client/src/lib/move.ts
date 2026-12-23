@@ -87,7 +87,7 @@ export class UnsentError extends Error {
 export function movedHistory(h: History, me: string, newPub: string): History {
   const to = (p: string) => (p === me ? newPub : p);
   return {
-    messages: h.messages.filter((m) => !m.pending && !m.id.startsWith('local:')).map((m) => (m.from === me || m.peer === me ? { ...m, from: to(m.from), peer: to(m.peer) } : m)),
+    messages: h.messages.filter((m) => !m.pending && !m.id.startsWith('local:')).map(({ was: _, ...m }) => m).map((m) => (m.from === me || m.peer === me ? { ...m, from: to(m.from), peer: to(m.peer) } : m)),
     cleared: Object.fromEntries(Object.entries(h.cleared).map(([room, at]) => [to(room), at])),
     deleted: [...h.deleted],
   };

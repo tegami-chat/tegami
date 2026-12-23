@@ -1058,6 +1058,47 @@ async function restoreNeverAnswers(browser) {
   await button(p, 'ロックを解除').or(p.getByRole('button', { name: '友だち追加' })).or(p.getByRole('tab').first()).first().waitFor();
 }
 
+/** 別のタブが取り消して、知らせる前に閉じた文は、自動では送らない。 */
+async function cancelledWithoutWord(browser) {
+  const u = await newUser(browser);
+  let up = false;
+  await u.context.routeWebSocket(new RegExp(`localhost:${RELAY_PORT}`), (ws) => (up ? ws.connectToServer() : ws.close()));
+  const a = u.page;
+  await a.goto(ORIGIN + '/');
+  await createPlain(a);
+  await befriend(a, 'ともだち');
+  const b = await u.context.newPage();
+  b.on('pageerror', (e) => console.log('    page error:', e.message));
+  b.setDefaultTimeout(20000);
+  await b.goto(ORIGIN + '/');
+  await waitOpen(b);
+  await openChatFromList(b, 'ともだち');
+  const unsent = (page) => page.getByLabel('未送信のメッセージ');
+  await say(a, 'とりけすぶん');
+  await unsent(b).waitFor();
+  await b.waitForTimeout(1500);
+  await b.evaluate(() => (BroadcastChannel.prototype.postMessage = () => {}));
+  await unsent(b).click();
+  await button(b, '削除する').click();
+  await b.waitForTimeout(1500); // 端末に書かれるまで
+  await b.close();
+  up = true;
+  await say(a, 'つぎのぶん');
+  await a.waitForTimeout(10000);
+  assert((await unsent(a).count()) === 1, `取り消した文が「未送信」で残っていない（画面：${await screen(a)}）`);
+  assert((await unsent(a).innerText()).includes('とりけすぶん'), '「未送信」で残ったのが別の文');
+  await a.reload();
+  await waitOpen(a).catch(() => {});
+  if (!(await a.getByPlaceholder('メッセージ').isVisible().catch(() => false))) await openChatFromList(a, 'ともだち');
+  await a.waitForTimeout(8000);
+  assert((await unsent(a).count()) === 1, `読み直した後、送っていない文が送信済みに見えるか、消えた（画面：${await screen(a)}）`);
+  // 本人が選べば送る。
+  await unsent(a).click();
+  await button(a, '再送する').click();
+  await a.waitForFunction(() => !document.querySelector('[aria-label="未送信のメッセージ"]'), null, { timeout: 20000 });
+  assert((await text(a)).includes('とりけすぶん'), '再送した文が画面に無い');
+}
+
 // ---------- 実行 ----------
 
 async function main() {
@@ -1102,6 +1143,7 @@ async function main() {
     await test('9', '「パスキーを使わずに始める」を2回押しても、1回だけ始まる', () => pressedTwice(browser));
     await test('14', 'パスキーのログインに失敗した画面で別のアカウントを受け取っても、戻した鍵の控えは変わらない', () => restoredKeysStay(browser));
     await test('15', 'ロック画面の「復旧する」を2回押しても、パスキーは1回だけ作る', () => restorePressedTwice(browser));
+    await test('17', '別のタブが知らせずに取り消した文は、自動では送らない', () => cancelledWithoutWord(browser));
   } finally {
     await browser?.close();
     server?.closeAllConnections?.();

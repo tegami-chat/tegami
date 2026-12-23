@@ -406,8 +406,11 @@ function screenTab(disk, box = [], rows = [], limits = {}) {
     cleared: { current: {} },
     keep: (list, write = true) => {
       t.outbox.current = list;
-      if (write) (t.writes++, (disk.outbox = JSON.stringify(list)), list.forEach((o) => t.stored.add(o.id)));
+      const kept = list.filter((o) => !t.wait?.held.has(o.id));
+      if (write) (t.writes++, (disk.outbox = JSON.stringify(kept)), kept.forEach((o) => t.stored.add(o.id)));
     },
+    release: (ids) => t.wait.release(ids),
+    settled: (ids) => t.wait.done(ids),
     // What this tab has seen written to the device.
     stored: new Set(box.map((o) => o.id)),
     lookWait: limits.look,
@@ -421,15 +424,13 @@ function screenTab(disk, box = [], rows = [], limits = {}) {
   t.flush = async () => {
     if (t.queue.hold()) return;
     t.flushes++;
-    t.wait.add(await O.lookBeforeSend(t));
-    if (!t.queue.hold()) t.sent.push(...t.outbox.current.map((o) => o.id).filter((id) => !t.wait.held.has(id) && !t.sent.includes(id)));
+    const unseen = await O.lookBeforeSend(t);
+    t.wait.add(unseen);
+    if (unseen.length) await O.unstoreHeld?.(t.wait.held, () => t.peek('outbox'), t.written, (list) => (disk.outbox = JSON.stringify(list)));
+    if (!t.queue.hold()) t.sent.push(...t.outbox.current.filter((o) => !o.ask && !t.wait.held.has(o.id) && !t.sent.includes(o.id)).map((o) => o.id));
   };
   t.wait = O.unseenWait(
-    (ids) => {
-      const found = O.revivedNotice(t.account, ids, t.outbox.current, t.rows);
-      if (found) void t.take(found);
-      void t.flush();
-    },
+    (waited) => void t.take(notice({ waited })).then(() => (t.wait.again(waited.map((w) => w.id)), t.flush())),
     () => t.queue.hold(),
     limits.tick ?? 100,
   );
@@ -552,7 +553,7 @@ test('sending goes on when a write is never done', async () => {
   t.written = never;
   void t.take(added('x'));
   t.flush();
-  await sleep(300);
+  await sleep(600) // the entry is judged twice over, then let go;
   assert.deepEqual(t.sent, ['x']);
 });
 
@@ -583,25 +584,176 @@ test('a message cancelled in another tab is not sent though its notice has not a
   assert.deepEqual(t.rows.map((m) => m.id), ['y']);
 });
 
-test('an entry another tab saved an older list over is written back and sent once', async () => {
-  const shared = disk([item('x')], [message('x')]);
-  const t = screenTab(shared, [item('x')], [message('x')]);
-  Object.assign(shared, disk()); // the other tab had not heard of it, and closed
+// What another tab left on the device without a word of it reaching this one, and what this one then does.
+async function missed(there, box = [item('x')], rows = [message('x')]) {
+  const shared = disk(box, rows);
+  const t = screenTab(shared, [...box], [...rows], short);
+  for (const key of Object.keys(shared)) delete shared[key];
+  Object.assign(shared, there);
   await t.flush();
-  await sleep(100);
+  await sleep(10);
   assert.deepEqual(t.sent, []);
-  await sleep(500);
+  await sleep(300);
   await t.flush();
+  await sleep(20);
+  return { t, shared, stored: () => JSON.parse(shared.outbox).map((o) => o.id), shown: () => t.rows.map((m) => [m.id, m.pending]) };
+}
+
+test('an entry another tab saved an older list over is written back and sent once', async () => {
+  const r = await missed(disk([], [message('x')]));
+  assert.deepEqual(r.t.sent, ['x']);
+  assert.deepEqual(r.stored(), ['x']);
+});
+
+test('one that another tab stored again is sent as it is', async () => {
+  const shared = disk([item('x')], [message('x')]);
+  const t = screenTab(shared, [item('x')], [message('x')], short);
+  Object.assign(shared, disk());
+  await t.flush();
+  Object.assign(shared, disk([item('x')], [message('x')]));
+  await sleep(300);
   assert.deepEqual(t.sent, ['x']);
-  assert.deepEqual(t.outbox.current.map((o) => o.id), ['x']);
-  assert.deepEqual(JSON.parse(shared.outbox).map((o) => o.id), ['x']);
-  assert.deepEqual(JSON.parse(shared.messages).map((m) => m.id), ['x']);
+});
+
+test('one deleted or cleared in another tab is not sent', async () => {
+  for (const extra of [{ deleted: '["x"]' }, { cleared: '{"friend":2}' }]) {
+    const r = await missed({ ...disk(), ...extra });
+    assert.deepEqual(r.t.sent, []);
+    assert.deepEqual(r.t.outbox.current, []);
+    assert.deepEqual(r.shown(), []);
+    assert.deepEqual(r.stored(), []);
+  }
+});
+
+test('one another tab sent is shown as sent, and not sent again', async () => {
+  const r = await missed(disk([], [{ ...message('x'), pending: undefined }]));
+  assert.deepEqual(r.t.sent, []);
+  assert.deepEqual(r.t.outbox.current, []);
+  assert.deepEqual(r.shown(), [['x', undefined]]);
+});
+
+test('one with nothing left of it on the device is sent only when the person asks', async () => {
+  const r = await missed(disk());
+  assert.deepEqual(r.t.sent, []);
+  assert.deepEqual(r.shown(), [['x', 'unsent']]);
+  // Read again from the device: still not sent, and not looking sent.
+  const again = screenTab(r.shared, JSON.parse(r.shared.outbox), JSON.parse(r.shared.messages), short);
+  await again.take(opening('x'));
+  await again.flush();
+  assert.deepEqual(again.sent, []);
+  assert.deepEqual(again.rows.map((m) => [m.id, m.pending]), [['x', 'unsent']]);
+  assert.deepEqual(again.outbox.current.map((o) => o.id), ['x']);
+});
+
+test('one with nothing left of it and no bubble either goes', async () => {
+  const r = await missed(disk(), [item('x')], []);
+  assert.deepEqual(r.t.sent, []);
+  assert.deepEqual(r.t.outbox.current, []);
+});
+
+test('leaving a group, which has no message, is sent all the same', async () => {
+  const leave = { ...item('x'), peer: 'g-1#leave' };
+  const r = await missed(disk(), [leave], []);
+  assert.deepEqual(r.t.sent, ['x']);
+  assert.deepEqual(r.stored(), ['x']);
+});
+
+test('what this tab saves during the wait does not bring the missed one back', async () => {
+  const shared = disk([item('x')], [message('x')]);
+  const t = screenTab(shared, [item('x')], [message('x')], short);
+  Object.assign(shared, disk()); // cancelled in a tab that closed
+  t.outbox.current = [...t.outbox.current, item('y', 3)];
+  t.rows = [...t.rows, message('y', 3)];
+  const look = t.peek;
+  t.peek = async (name) => {
+    const text = await look(name);
+    if (name === 'outbox') {
+      t.peek = look;
+      shared.outbox = JSON.stringify(t.outbox.current); // the save queued before lands just after the look
+    }
+    return text;
+  };
+  await t.flush();
+  assert.deepEqual(JSON.parse(shared.outbox).map((o) => o.id), ['y']);
+  shared.messages = JSON.stringify(t.rows); // the messages are saved whole
+  await sleep(300);
+  assert.deepEqual(t.sent, ['y']);
+});
+
+test('a photo that got its real id elsewhere is not sent under the old one too', async () => {
+  const taken = { ...item('r'), was: 'local:1' };
+  const r = await missed(disk([taken], [{ ...message('r'), was: 'local:1' }]), [item('local:1')], [message('local:1')]);
+  assert.deepEqual(r.t.sent, ['r']);
+  assert.deepEqual(r.shown(), [['r', 'unsent']]);
+  const gone = await missed(disk([], [{ ...message('r'), pending: undefined, was: 'local:1' }]), [item('local:1')], [message('local:1')]);
+  assert.deepEqual(gone.t.sent, []);
+  assert.deepEqual(gone.shown(), [['r', undefined]]);
+});
+
+test('a cancel told before it is written is not undone by the older records', async () => {
+  const shared = disk([item('x'), item('y')], [message('x'), message('y')]);
+  const t = screenTab(shared, [item('x'), item('y')], [message('x'), message('y')], short);
+  await t.take(notice({ gone: ['x'], cancelled: ['x'] }));
+  await t.flush();
+  assert.deepEqual(t.sent, ['y']);
+  assert.deepEqual(t.rows.map((m) => m.id), ['y']);
+});
+
+test('the bubble and entry of a renamed photo stay when this device cannot be read', async () => {
+  const t = screenTab(disk(), [item('local:1')], [message('local:1')], short);
+  t.peek = async () => {
+    throw new Error('cannot read');
+  };
+  await t.take(notice({ added: ['r'], gone: ['local:1'], cancelled: ['local:1'], items: [{ item: item('r'), message: message('r') }] }));
+  assert.deepEqual(t.outbox.current.map((o) => o.id), ['r']);
+  assert.deepEqual(t.rows.map((m) => m.id), ['r']);
+});
+
+test('one that cannot be judged waits once more, and is then sent', async () => {
+  const shared = disk([item('x')], [message('x')]);
+  const t = screenTab(shared, [item('x')], [message('x')], short);
+  Object.assign(shared, disk());
+  await t.flush();
+  t.peek = async () => {
+    throw new Error('cannot read');
+  };
+  await sleep(90);
+  assert.deepEqual(t.sent, []);
+  await sleep(300);
+  assert.deepEqual(t.sent, ['x']);
+});
+
+test('one that was written back waits again the next time it is missed', async () => {
+  const r = await missed(disk([], [message('x')]));
+  r.t.sent.length = 0;
+  Object.assign(r.shared, disk([], [{ ...message('x'), pending: undefined }])); // sent elsewhere later on
+  await r.t.flush();
+  await sleep(10);
+  assert.deepEqual(r.t.sent, []);
+  await sleep(300);
+  assert.deepEqual(r.t.outbox.current, []);
+});
+
+test('the wait ends in a tab whose timers run far apart', async () => {
+  const over = [];
+  const wait = O.unseenWait((ids) => over.push(...ids), () => false, 20);
+  const real = globalThis.setTimeout;
+  globalThis.setTimeout = (fn, ms) => real(fn, ms + 80); // as a tab in the background
+  try {
+    wait.add(['x'].map((id) => ({ id, before: 'none' })));
+    await new Promise((r) => real(r, 800));
+  } finally {
+    globalThis.setTimeout = real;
+    wait.close();
+  }
+  assert.equal(over.length, 1);
 });
 
 test('an entry waits once, and the wait starts again for a tab that was stopped', async () => {
   const over = [];
-  const wait = O.unseenWait((ids) => over.push(...ids), () => false, 50);
-  wait.add(['x']);
+  const wait = O.unseenWait((got) => over.push(...got.map((w) => w.id ?? w)), () => false, 50);
+  const one = (id) => [{ id, before: 'pending' }];
+  wait.add(one('x'));
   await sleep(10);
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500); // the tab stands still past the whole wait
   await sleep(80);
@@ -609,9 +761,11 @@ test('an entry waits once, and the wait starts again for a tab that was stopped'
   assert.equal(wait.held.has('x'), true);
   await sleep(300);
   assert.deepEqual(over, ['x']);
-  wait.add(['x']);
+  assert.equal(wait.held.has('x'), true); // until it is judged
+  wait.release(['x']);
+  wait.add(one('x'));
   assert.equal(wait.held.has('x'), false);
-  wait.add(['y']);
+  wait.add(one('y'));
   wait.close();
   await sleep(250);
   assert.deepEqual(over, ['x']);

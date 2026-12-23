@@ -31,7 +31,7 @@ const HEX = /^[0-9a-f]{64}$/;
  * their copy for my own devices reaches the new device when they go out.
  */
 export function historyParts(h: History, partBytes = HISTORY_PART_BYTES, maxParts = MAX_HISTORY_PARTS): { parts: string[]; left: number } {
-  const msgs = h.messages.filter((m) => !m.pending && !m.id.startsWith('local:')).sort((a, b) => b.at - a.at);
+  const msgs = h.messages.filter((m) => !m.pending && !m.id.startsWith('local:')).map(({ was: _, ...m }) => m).sort((a, b) => b.at - a.at);
   const parts: string[] = [];
   const head = (i: number) => (i === 0 ? { cleared: h.cleared, deleted: h.deleted } : {});
   let cur: string[] = [];

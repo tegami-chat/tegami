@@ -1490,7 +1490,7 @@ ${text}` : text));
                       style={s.cancel}
                       onPress={() => {
                         setOffered(null);
-                        retrySend();
+                        retrySend(item.id);
                       }}
                       role="button">
                       <Text style={s.cancelText}>再送する</Text>

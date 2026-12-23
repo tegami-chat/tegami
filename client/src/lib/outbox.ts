@@ -25,6 +25,10 @@ export type Outgoing = {
   done: string[];
   /** A photo or file whose upload has not succeeded. Its bytes are kept on this device under id. */
   photo?: { type: string; dim?: string; size: number; name?: string; duration?: number; replyTo?: string; noai?: true };
+  /** The "local:…" id this photo had before it was uploaded. On this device only. */
+  was?: string;
+  /** Nothing here says whether it went or was cancelled: sent only when the person asks. */
+  ask?: true;
 };
 
 
@@ -38,7 +42,7 @@ export function saveOutbox(list: Outgoing[]) {
 
 /** What may be tried now: a photo still uploading for the first time is left to that upload. */
 export function readyToSend(list: Outgoing[], uploading: ReadonlySet<string>) {
-  return list.filter((o) => !uploading.has(o.id));
+  return list.filter((o) => !o.ask && !uploading.has(o.id));
 }
 
 /**
@@ -116,6 +120,9 @@ export type OutboxChange = {
   cancelled?: string[];
   items?: { item: Outgoing; message?: { id: string; peer?: string; at: number } }[];
 };
+
+/** How the message of an entry was stored when the entry was first missed. */
+export type Unseen = { id: string; before: 'none' | 'pending' | 'sent' };
 const followers = new Set<(c: OutboxChange) => void>();
 // Kept from the start of the app: a notice may come before the account's screen has loaded its outbox.
 const takenPhotos = new Map<string, PhotoTaken>();
@@ -210,12 +217,13 @@ type Skip = (x: { id: string; peer: string; at: number }) => boolean;
 /** This tab's list after another tab's change. `out`: entries this tab took out, or was told are gone. */
 export function followedOutbox(mine: Outgoing[], stored: Outgoing[], out: ReadonlySet<string>, skip: Skip): Outgoing[] {
   const have = new Set(mine.map((o) => o.id));
+  const asked = new Set(stored.filter((o) => o.ask).map((o) => o.id));
   // Everything stored, not only what was named: a save from here must not drop an entry whose notice is still coming.
   const fresh = stored.filter((o) => !have.has(o.id) && !skip(o));
-  return [...mine, ...fresh].filter((o) => !out.has(o.id)).sort((a, b) => a.at - b.at);
+  return [...mine.map((o) => (asked.has(o.id) && !o.ask ? { ...o, ask: true as const } : o)), ...fresh].filter((o) => !out.has(o.id)).sort((a, b) => a.at - b.at);
 }
 
-type Bubble = { id: string; peer: string; at: number; pending?: string; file?: unknown };
+type Bubble = { id: string; peer: string; at: number; pending?: string; file?: unknown; was?: string };
 
 /** What is stored, with the entries a notice carries that are not stored (yet). The stored copy wins. */
 export function withNoticed<M extends Bubble>(box: Outgoing[], stored: M[], items: OutboxChange['items']) {
@@ -264,8 +272,11 @@ export function followedMessages<M extends Bubble>(mine: M[], stored: M[], gone:
 
 // ---------- taking a notice in ----------
 
-/** `opening`: the first look after loading, with the ids of the outbox entries read then. */
-export type FollowNotice = OutboxChange & { opening?: string[] };
+/**
+ * `opening`: the first look after loading, with the ids of the outbox entries read then. `waited`: entries this
+ * tab held back (unseenWait), to be judged by what is stored now.
+ */
+export type FollowNotice = OutboxChange & { opening?: string[]; waited?: Unseen[] };
 
 /** What the screen of an open account lends to followNotice. */
 export type FollowTab<M extends Bubble> = {
@@ -288,6 +299,10 @@ export type FollowTab<M extends Bubble> = {
   lockWait?: number;
   /** Waits until what was saved from this tab is written; false when it could not be. */
   written(): Promise<boolean>;
+  /** The `waited` entries are judged: what is saved from now on holds them again. */
+  release?(ids: string[]): void;
+  /** What was judged is written, so these may wait again the next time they are missed. */
+  settled?(ids: string[]): void;
 };
 
 /** The same rows, whatever the order of the rows and of their fields. */
@@ -335,7 +350,7 @@ export async function followNotice<M extends Bubble>(told: FollowNotice, tab: Fo
 }
 
 async function merge<M extends Bubble>(told: FollowNotice, tab: FollowTab<M>) {
-  const { account, items, opening } = told;
+  const { account, items, opening, waited } = told;
   let { gone, cancelled } = told;
   if (!tab.alive() || account !== tab.account) return;
   const read = async () => ({
@@ -350,7 +365,7 @@ async function merge<M extends Bubble>(told: FollowNotice, tab: FollowTab<M>) {
   let down = true;
   try {
     // What was loaded is compared with the device only when this tab's own writes are down.
-    if (opening) down = await tab.written();
+    if (opening || waited) down = await tab.written();
     ({ box, theirs } = await read());
     cleared = JSON.parse((await tab.peek('cleared')) ?? '{}') as Record<string, number>;
     deleted = JSON.parse((await tab.peek('deleted')) ?? '[]') as string[];
@@ -359,9 +374,36 @@ async function merge<M extends Bubble>(told: FollowNotice, tab: FollowTab<M>) {
     stored = await read();
     for (const o of stored.box) tab.stored.add(o.id);
   } catch {
+    if (!tab.alive()) return;
+    // What the notice carries is shown all the same: a photo that changed its id keeps its bubble and entry.
+    await showNoticed(tab, items);
     return;
   }
   if (!tab.alive()) return;
+  const ask = new Set<string>();
+  const judged: string[] = [];
+  if (waited) {
+    const sent: string[] = [];
+    const erasedHere: string[] = [];
+    for (const { id, before } of waited) {
+      judged.push(id);
+      const item = tab.outbox.current.find((o) => o.id === id);
+      // Taken out meanwhile, or stored again by another tab: it goes on as it is.
+      if (!item || box.some((o) => o.id === id)) continue;
+      const row = theirs.find((m) => m.id === id);
+      const upTo = Math.max(cleared[item.peer] ?? 0, tab.cleared.current[item.peer] ?? 0);
+      // A photo that got its real id elsewhere: the old one goes, the new one is taken from what is stored.
+      if (box.some((o) => o.was === id) || theirs.some((m) => m.was === id)) erasedHere.push(id);
+      else if (deleted.includes(id) || tab.deleted.current.has(id) || item.at <= upTo) erasedHere.push(id);
+      // Leaving a group has no message, and sending the same envelopes again does no harm.
+      else if (item.peer.endsWith('#leave')) continue;
+      else if (before === 'sent' || (row && !row.pending)) sent.push(id);
+      else if (before === 'none' || !row) ask.add(id);
+    }
+    gone = [...gone, ...sent, ...erasedHere];
+    cancelled = [...(cancelled ?? []), ...erasedHere];
+    tab.release?.(judged);
+  }
   if (opening && down) {
     // Gone from the stored outbox since this screen read it: sent when its message is stored, cancelled if not.
     const boxed = new Set(box.map((o) => o.id));
@@ -380,7 +422,20 @@ async function merge<M extends Bubble>(told: FollowNotice, tab: FollowTab<M>) {
   tab.cleared.current = { ...tab.cleared.current, ...upTo };
   for (const id of cancelled ?? []) tab.dropped.add(id);
   const skip = (x: { id: string; peer: string; at: number }) => tab.dropped.has(x.id) || tab.deleted.current.has(x.id) || x.at <= (tab.cleared.current[x.peer] ?? 0);
-  const next = followedOutbox(tab.outbox.current, box, tab.tookOut, skip);
+  let next = followedOutbox(tab.outbox.current, box, tab.tookOut, skip);
+  if (ask.size) {
+    // With no bubble there is nothing the person could send again or cancel.
+    const shown = new Set<string>();
+    await tab.show(
+      (prev) => {
+        for (const m of prev) if (ask.has(m.id)) shown.add(m.id);
+        return prev.map((m) => (ask.has(m.id) ? { ...m, pending: 'unsent' } : m));
+      },
+      () => false,
+    );
+    for (const id of ask) if (!shown.has(id)) tab.tookOut.add(id);
+    next = next.filter((o) => !ask.has(o.id) || shown.has(o.id)).map((o) => (ask.has(o.id) ? { ...o, ask: true as const } : o));
+  }
   const writeBox = !sameRows(next, stored.box);
   tab.keep(next, writeBox);
   let writeRows = false;
@@ -392,32 +447,58 @@ async function merge<M extends Bubble>(told: FollowNotice, tab: FollowTab<M>) {
     (shown) => (writeRows = !sameRows(shown, stored.theirs)),
   );
   // The lock is kept until it is stored, so the next tab reads it.
-  if (writeBox || writeRows) await tab.written();
+  const down2 = writeBox || writeRows ? await tab.written() : true;
+  if (waited && down2 && tab.alive()) tab.settled?.(judged);
 }
 
-/** What a send looks at first. `stored`: ids seen written to this device. */
-export type SendTab = { box(): Outgoing[]; stored: Set<string>; peek(name: 'outbox'): Promise<string | null>; lookWait?: number };
+async function showNoticed<M extends Bubble>(tab: FollowTab<M>, items: OutboxChange['items']) {
+  const { box, theirs } = withNoticed<M>([], [], items);
+  const kept = box.filter((o) => !tab.dropped.has(o.id) && !tab.tookOut.has(o.id));
+  const fresh = kept.filter((o) => !tab.outbox.current.some((mine) => mine.id === o.id));
+  if (fresh.length) tab.keep([...tab.outbox.current, ...fresh].sort((a, b) => a.at - b.at), false);
+  const rows = theirs.filter((m) => kept.some((o) => o.id === m.id));
+  if (rows.length) await tab.show((prev) => [...prev, ...rows.filter((r) => !prev.some((m) => m.id === r.id))].sort((a, b) => a.at - b.at), () => false);
+}
+
+/**
+ * What a send looks at first. `stored`: ids seen written to this device. `peekRows`: the messages as stored at
+ * this moment, read now and opened only when asked.
+ */
+export type SendTab = {
+  box(): Outgoing[];
+  stored: Set<string>;
+  peek(name: 'outbox' | 'messages'): Promise<string | null>;
+  peekRows?(): Promise<() => Promise<string | null>>;
+  lookWait?: number;
+};
 
 /** Another tab of this account can exist (the phone apps have neither). */
 export const otherTabsPossible = () => !!globalThis.navigator?.locks && typeof globalThis.BroadcastChannel === 'function';
 
 /**
  * A send may run before the notice that another tab cancelled or sent an entry. Entries that were written to
- * this device and are no longer in the stored outbox are returned, to wait for that notice (once each,
- * unseenWait). When the outbox cannot be read, or not soon, nothing is returned: sending does not stop for it.
+ * this device and are no longer in the stored outbox are returned, to wait for that notice (unseenWait), with
+ * how their messages were stored then: what this tab saves afterwards does not change that. When the outbox cannot be read, or not soon, nothing is returned: sending does not stop for it.
  */
-export async function lookBeforeSend(tab: SendTab): Promise<string[]> {
+export async function lookBeforeSend(tab: SendTab): Promise<Unseen[]> {
   if (!otherTabsPossible()) return [];
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const text = await Promise.race([
-      tab.peek('outbox'),
-      new Promise<never>((_, no) => (timer = setTimeout(() => no(new Error('slow')), tab.lookWait ?? 2000))),
-    ]);
+    const slow = new Promise<never>((_, no) => (timer = setTimeout(() => no(new Error('slow')), tab.lookWait ?? 2000)));
+    // Both are read at once, before anything saved from here meanwhile is written.
+    const rows = tab.peekRows ? tab.peekRows() : tab.peek('messages').then((t) => async () => t);
+    rows.catch(() => {});
+    const text = await Promise.race([tab.peek('outbox'), slow]);
     const there = new Set((JSON.parse(text ?? '[]') as Outgoing[]).map((o) => o.id));
-    const unseen = tab.box().map((o) => o.id).filter((id) => tab.stored.has(id) && !there.has(id));
-    for (const id of unseen) tab.stored.delete(id);
-    return unseen;
+    const unseen = tab.box().filter((o) => !o.ask && tab.stored.has(o.id) && !there.has(o.id));
+    if (!unseen.length) return [];
+    const list = JSON.parse((await Promise.race([rows.then((open) => open()), slow])) ?? '[]') as Bubble[];
+    const found = unseen.map(({ id }): Unseen => {
+      const row = list.find((m) => m.id === id);
+      return { id, before: !row ? 'none' : row.pending ? 'pending' : 'sent' };
+    });
+    for (const { id } of found) tab.stored.delete(id);
+    return found;
   } catch {
     return [];
   } finally {
@@ -426,51 +507,83 @@ export async function lookBeforeSend(tab: SendTab): Promise<string[]> {
 }
 
 /**
+ * A save queued just before a look may put the held entries back. They are taken out of the stored list, and
+ * only they: what another tab put there stays.
+ */
+export async function unstoreHeld(held: ReadonlySet<string>, peek: () => Promise<string | null>, written: () => Promise<boolean>, write: (list: Outgoing[]) => void) {
+  try {
+    if (!(await written())) return;
+    const list = JSON.parse((await peek()) ?? '[]') as Outgoing[];
+    if (list.some((o) => held.has(o.id))) write(list.filter((o) => !held.has(o.id)));
+  } catch {
+    // Not readable now: they are judged by what is stored when the wait ends.
+  }
+}
+
+/**
  * Entries that are gone from the stored outbox, held back from sending for a while. Not being stored does not
  * say why: another tab may have cancelled or sent them, or may have saved an older list over them. A notice
- * says the first (followNotice takes the entry out); `over` is called when the wait ends, and what is still
- * here then is a live message. An entry waits once. The wait is counted in timer ticks, not by the clock, so a
- * tab that was stopped waits after it wakes; a tick that came very late does not count. `busy`: notices are
- * still being taken in.
+ * says the first (followNotice takes the entry out); `over` is called when the wait ends, and the entries stay
+ * held until they have been judged (`release`). One that was judged and written (`done`) may wait again.
+ * The wait is counted in timer ticks, not by the clock, so a tab that was stopped waits after it wakes: a tick
+ * that came very late does not count, unless the one before was late too (a tab in the background whose timers
+ * run far apart). `busy`: notices are still being taken in.
  */
-export function unseenWait(over: (ids: string[]) => void, busy: () => boolean, tick = 1000, ticks = 3) {
+export function unseenWait(over: (unseen: Unseen[]) => void, busy: () => boolean, tick = 1000, ticks = 3) {
   const held = new Set<string>();
   const waited = new Set<string>();
+  const retried = new Set<string>();
+  const asked = new Map<string, Unseen>();
   const timers = new Set<ReturnType<typeof setTimeout>>();
+  const arm = (ids: string[]) => {
+    let left = ticks;
+    let wasLate = false;
+    const step = () => {
+      const from = Date.now();
+      const timer = setTimeout(() => {
+        timers.delete(timer);
+        const late = Date.now() - from > 2 * tick;
+        if (!late || wasLate) left -= 1;
+        wasLate = late;
+        if (left > 0 || busy()) return step();
+        over(ids.map((id) => asked.get(id)!));
+      }, tick);
+      timers.add(timer);
+    };
+    step();
+  };
+  const release = (ids: string[]) => {
+    for (const id of ids) held.delete(id);
+  };
   return {
     held: held as ReadonlySet<string>,
-    add(unseen: string[]) {
-      const ids = unseen.filter((id) => !waited.has(id));
-      if (!ids.length) return;
-      for (const id of ids) (held.add(id), waited.add(id));
-      let left = ticks;
-      const step = () => {
-        const from = Date.now();
-        const timer = setTimeout(() => {
-          timers.delete(timer);
-          if (Date.now() - from <= 2 * tick) left -= 1;
-          if (left > 0 || busy()) return step();
-          for (const id of ids) held.delete(id);
-          over(ids);
-        }, tick);
-        timers.add(timer);
-      };
-      step();
+    add(unseen: Unseen[]) {
+      const fresh = unseen.filter((u) => !waited.has(u.id));
+      if (!fresh.length) return;
+      for (const u of fresh) (held.add(u.id), waited.add(u.id), asked.set(u.id, u));
+      arm(fresh.map((u) => u.id));
+    },
+    release,
+    done(ids: string[]) {
+      release(ids);
+      for (const id of ids) (waited.delete(id), retried.delete(id));
+    },
+    /**
+     * For entries that were not judged (this device could not be read, or the job did not end): one more wait.
+     * After that they are let go, and sent. Those already let go are left alone.
+     */
+    again(judged: string[]) {
+      const ids = judged.filter((id) => held.has(id));
+      const more = ids.filter((id) => !retried.has(id));
+      release(ids.filter((id) => retried.has(id)));
+      for (const id of more) retried.add(id);
+      if (more.length) arm(more);
     },
     close() {
       for (const timer of timers) clearTimeout(timer);
       timers.clear();
     },
   };
-}
-
-/**
- * The notice a tab gives itself for entries whose wait ended with no word of them: taking it in writes them
- * back to this device with their messages. null: none is left.
- */
-export function revivedNotice(account: string, ids: string[], box: Outgoing[], rows: { id: string; peer?: string; at: number }[]): OutboxChange | null {
-  const items = box.filter((o) => ids.includes(o.id)).map((item) => ({ item, message: rows.find((m) => m.id === item.id) }));
-  return items.length ? { account, added: items.map((i) => i.item.id), gone: [], cancelled: [], items } : null;
 }
 
 const LOCK_WAIT_MS = 5000;
