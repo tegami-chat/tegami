@@ -192,6 +192,8 @@ const pastTime = (t, now = Math.floor(Date.now() / 1000)) => (Number.isFinite(t)
 /** Group invitations still waiting for someone's yes: kept at most, in all and from one inviter. */
 const PENDING_GROUPS = 50;
 const PENDING_GROUPS_PER_INVITER = 10;
+/** Grants remembered per AI: more than an owner gives one in the time the relay keeps them. */
+const PEER_GRANTS_KEPT = 200;
 
 // The owner's app says "stop" (client: the AI permissions' すべてオフにする): content
 // {"v":1,"stop":true,"at":unix}, in a quiet envelope with no expiry, from the owner's key.
@@ -1316,8 +1318,11 @@ export class Agent {
           // A grant counts once: the relay delivering it again, after it was taken back, is not a new one
           // (its date alone does not tell, where the device's clock is ahead).
           const seen = this.state.peerGrantSeen?.[data.peer] ?? [];
-          if (!seen.includes(rumor.id) && !this.#takenBackSince(data.peer, rumor.created_at)) {
-            this.state.peerGrantSeen = { ...this.state.peerGrantSeen, [data.peer]: [...seen, rumor.id].slice(-20) };
+          // One stopped by a taking back counts as seen too: with a clock set otherwise, or once a date
+          // ahead has passed, the dates alone would let it through.
+          const fresh = !seen.includes(rumor.id);
+          if (fresh) this.state.peerGrantSeen = { ...this.state.peerGrantSeen, [data.peer]: [...seen, rumor.id].slice(-PEER_GRANTS_KEPT) };
+          if (fresh && !this.#takenBackSince(data.peer, rumor.created_at)) {
             const known = this.state.peerAis[data.peer] ?? {};
             const at = pastTime(rumor.created_at);
             // From the backlog, an older grant does not replace a newer one.

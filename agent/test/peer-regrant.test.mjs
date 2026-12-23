@@ -243,6 +243,59 @@ try {
     }
   }
 
+  // A grant that was stopped by a taking back stays stopped, however the clocks look later.
+  for (const peer of [other, '*']) {
+    const what = peer === '*' ? 'all' : 'one';
+    const t = now();
+    const stays = (name, words, begin, times) => {
+      const bad = [];
+      for (const at of times) {
+        const ai = when(at, () => {
+          const a = begin();
+          for (const w of words) a.receive(w);
+          return a;
+        });
+        if (!not(ai)) bad.push(`allowed at ${at - t} s`);
+      }
+      check(`${what}: ${name}`, bad);
+    };
+    {
+      // The granting clock is 120 s ahead; both said while this AI was off.
+      const s = setup();
+      stays('stopped while dated ahead, not taken after that time has passed', [s.revoke(t + 140, peer), s.grant(t + 120)], () => s.start(true), [t + 30, t + 630]);
+    }
+    {
+      // This PC's clock is set back 5 minutes for one start.
+      const s = setup();
+      stays('stopped, not taken after one start with this clock set back', [s.revoke(t - 80, peer), s.grant(t - 100)], () => s.start(true), [t, t - 300, t + 5]);
+    }
+    {
+      // More grants to the same AI than a short list holds.
+      const s = setup();
+      const words = [s.revoke(t + 140, peer), s.grant(t + 120)];
+      const first = when(t + 30, () => s.start(true));
+      for (const w of words) when(t + 30, () => first.receive(w));
+      for (let i = 0; i < 25; i++)
+        when(t + 31 + i, () => {
+          first.receive(s.grant(t + 31 + i));
+          first.receive(s.revoke(t + 31 + i, peer));
+        });
+      stays('stopped, still so after 25 more grants', words, () => s.start(true), [t + 630]);
+    }
+    {
+      // state.json of the version before: the stopped grant is not in the list.
+      const s = setup();
+      const words = [s.revoke(t + 140, peer), s.grant(t + 120)];
+      when(t + 30, () => {
+        const a = s.start(true);
+        for (const w of words) a.receive(w);
+        delete a.state.peerGrantSeen?.[other];
+        a.saveState();
+      });
+      stays('a state.json without it: held once handed over again', words, () => s.start(true), [t + 31, t + 630]);
+    }
+  }
+
   // The clock of the device that granted is off by `off` seconds (the revoking one is right).
   for (const off of [300, 3600, 86400, -300, -3600, -86400]) {
     const t = now();
