@@ -20,7 +20,8 @@ import { createServer as createNetServer } from 'node:net';
 import { extname, join, resolve } from 'node:path';
 import * as nip19 from 'nostr-tools/nip19';
 import * as nip59 from 'nostr-tools/nip59';
-import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
+import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure';
+import { makeAuthEvent } from 'nostr-tools/nip42';
 import { chromium } from 'playwright-core';
 
 const ROOT = resolve(import.meta.dirname, '..');
@@ -281,6 +282,62 @@ async function shot(page, name) {
 }
 
 // ---------- 場合 ----------
+
+/** 友だちの鍵で1通を作り、手元のリレーに置く。 */
+async function sendAsFriend(friend, to, words) {
+  const wrap = nip59.wrapEvent({ kind: 14, content: words, tags: [['p', to]] }, friend.secret, to);
+  // 手元のリレーだけの窓口で、友だちの鍵を登録する。
+  await fetch(`${RELAY}/_trust`, { method: 'POST', body: JSON.stringify({ pubkey: friend.hex }) });
+  const url = `ws://localhost:${RELAY_PORT}`;
+  const ws = new WebSocket(url);
+  let login = null;
+  try {
+    await new Promise((done, fail) => {
+      const late = setTimeout(() => fail(new Error('リレーが返事をしない')), 10000);
+      ws.onerror = () => fail(new Error('リレーにつながらない'));
+      ws.onmessage = (e) => {
+        const [type, id, ok, why] = JSON.parse(String(e.data));
+        // 置く前に、友だちの鍵でログインする。
+        if (type === 'AUTH') return ws.send(JSON.stringify(['AUTH', (login = finalizeEvent(makeAuthEvent(url, id), friend.secret))]));
+        if (type === 'OK' && id === login?.id) return ws.send(JSON.stringify(['EVENT', wrap]));
+        if (type !== 'OK' || id !== wrap.id) return;
+        clearTimeout(late);
+        ok ? done() : fail(new Error(`リレーが断った：${why}`));
+      };
+    });
+  } finally {
+    ws.close();
+  }
+}
+
+/** 片方のタブだけが受け取った文は、そのタブの送信をもう片方が取り込んでも消えない。 */
+async function onlyOneTabHasIt(browser) {
+  const u = await newUser(browser);
+  const p = u.page;
+  await createPlain(p);
+  const me = await nameSelf(p, 'テストA');
+  const friend = await befriend(p, 'ともだちC');
+  await say(p, '前の手紙');
+  const other = await secondTab(u);
+  await openChatFromList(other, friend.name);
+  // 1つ目のタブだけ、リレーにつながらなくする。
+  await p.routeWebSocket(new RegExp(`localhost:${RELAY_PORT}`), (ws) => ws.close());
+  await p.goto(ORIGIN + '/');
+  await waitOpen(p);
+  await openChatFromList(p, friend.name);
+  await sendAsFriend(friend, me, 'タブ2だけの手紙');
+  await waitText(other, 'タブ2だけの手紙');
+  await other.waitForTimeout(1000);
+  await say(other, 'タブ2からの送信');
+  await waitText(p, 'タブ2からの送信');
+  await p.waitForTimeout(1500);
+  await other.close();
+  await p.goto(ORIGIN + '/');
+  await waitOpen(p);
+  await openChatFromList(p, friend.name);
+  await waitText(p, 'タブ2からの送信');
+  await waitText(p, 'タブ2だけの手紙', 5000);
+}
 
 const results = [];
 async function test(id, name, fn) {
@@ -767,6 +824,7 @@ async function main() {
     await test('8b', '復旧でパスキーを作らなければ、記録は開いたままにならない', () => cancelledRecovery(browser));
     await test('8c', '復旧の時に記録が読めなければ、パスキーを作らない', () => unreadableRecovery(browser));
     await test('8d', '端末の鍵が読めない時、「パスキーを使わずに始める」は何も残さない', () => unreadableKeyWithoutPasskey(browser));
+    await test('10', '片方のタブだけにある受信済みの文は、そのタブの送信の後も残る', () => onlyOneTabHasIt(browser));
     await test('9', '「パスキーを使わずに始める」を2回押しても、1回だけ始まる', () => pressedTwice(browser));
   } finally {
     await browser?.close();
