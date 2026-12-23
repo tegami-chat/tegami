@@ -83,7 +83,7 @@ import {
   expireHolds,
   freshHold,
   loadHolds,
-  receiveHold,
+  receiveHold, withoutSent,
   saveHolds,
   type AiHold,
   type HoldResult,
@@ -4112,10 +4112,11 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       // A reply my AI may not send itself: it waits for me for a day (lib/ai-hold.ts).
       if (!freshHold(rumor.created_at) || handledAsk(rumor.id)) return;
       markHandled(rumor.id);
-      const r = receiveHold(aiHoldsRef.current, ai, rumor, { stopped: load<boolean>(k('ai.stopped'), false) });
-      // Already sent from another of my devices (its copy came first): it does not wait here.
-      const sent = r.holds.find((h) => h.id === r.id && messagesRef.current.some((m) => m.from === me && m.peer === h.to && m.text === h.text && m.at === h.askAt));
-      if (sent) return;
+      const r = withoutSent(
+        receiveHold(aiHoldsRef.current, ai, rumor, { stopped: load<boolean>(k('ai.stopped'), false) }),
+        // Already sent from another of my devices (its copy came first).
+        (h) => messagesRef.current.some((m) => m.from === me && m.peer === h.to && m.text === h.text && m.at === h.askAt),
+      );
       if (r.holds !== aiHoldsRef.current) putHolds(r.holds);
       if (r.id && r.result) tellHold(ai.pubkey, r.id, r.result);
       return;

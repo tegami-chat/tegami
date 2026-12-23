@@ -213,4 +213,11 @@ test('each reason has a heading, and the explanation names the AI and the person
   for (const t of [...Object.values(H.HOLD_TITLES), H.HOLD_TITLE_DRAFT, H.holdExplain('a', 'b')]) assert.ok(!t.includes('・'));
 });
 
+test('a reply sent from another device leaves the list with the one it replaced', () => {
+  const first = H.receiveHold([], myAi, ask(ID1), live).holds;
+  const second = H.receiveHold(first, myAi, ask(ID2), live);
+  assert.deepEqual(H.withoutSent(second, () => true).holds, []);
+  assert.equal(H.withoutSent(second, () => false), second);
+});
+
 console.log(`\n${n} passed`);

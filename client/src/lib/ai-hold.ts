@@ -90,6 +90,15 @@ export function receiveHold(
   return { holds: [...list.filter((h) => !(h.ai === ai.pubkey && h.to === a.to)), next], id: a.id };
 }
 
+/**
+ * A reply already sent from another of my devices does not wait here: only that one leaves the list.
+ * The older reply it replaced leaves too.
+ */
+export function withoutSent(r: ReturnType<typeof receiveHold>, sent: (h: AiHold) => boolean): ReturnType<typeof receiveHold> {
+  const done = r.holds.find((h) => h.id === r.id && sent(h));
+  return done ? { holds: r.holds.filter((h) => h !== done) } : r;
+}
+
 /** What is sent when I press 送る: in my name, to `to`, with the mark that my AI wrote it. */
 export function holdSendPlan(h: AiHold, ai: { pubkey: string; model?: string; name?: string }) {
   const by = { pubkey: ai.pubkey, ...(ai.model ? { model: ai.model } : {}), ...(ai.name ? { name: ai.name } : {}) };
