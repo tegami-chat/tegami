@@ -21,12 +21,10 @@
 // - Each envelope is marked when the recipient had not written to its sender that day (one bit, not who
 //   the sender is; a friend not written to that day is marked too). Once MAX_STRANGER_BOX such envelopes
 //   wait for one person, each branch of the invite tree (Members.branch) may add only
-//   STRANGER_BRANCH_PER_DAY a day (counted in memory only), so people the person does not know cannot take
-//   the whole mailbox, nor keep everyone else out of it. That daily number is a guide, not a limit (it
-//   starts again from zero when the relay rests); the limit is MAX_STRANGER_TOTAL,
-//   counted in the database, so the rest of the mailbox stays for people the recipient writes to. Envelopes from keys
-//   registered without an invite have their own cap (MAX_OPEN_MAILBOX) and are not counted here. Bytes saved
-//   per sending key and per invite tree are counted per day (memory only).
+//   STRANGER_BRANCH_PER_DAY a day (memory only). MAX_STRANGER_TOTAL, counted in the database, bounds them all
+//   together; the rest of the mailbox is for people the recipient writes to. Envelopes from keys registered
+//   without an invite have their own cap (MAX_OPEN_MAILBOX) and are not counted here. Bytes saved per sending
+//   key and per invite tree are counted per day (memory only).
 //
 // Files (Blossom, BUD-01/02): PUT /upload stores an already-encrypted file, GET /<sha256>
 // returns it. Uploads need a signed kind 24242 event; files are deleted after 30 days.
@@ -177,9 +175,8 @@ const PAIR_PER_DAY = 500;
 const STRANGER_MAX_TTL_SECONDS = 15 * 60;
 const MAX_STRANGER_MAILBOX = 3;
 // Envelopes waiting for one person from keys the person had not written to that day (the relay marks them with
-// one bit): the rest of the mailbox stays for people they have. Keys cost nothing, so without this a handful
-// of invited keys can fill a mailbox and lock out a person's friends. Everyone the person has not written to
-// that day counts, friends included.
+// one bit): the rest of the mailbox is for people they have. Everyone the person has not written to that day
+// counts, friends included.
 const MAX_STRANGER_BOX = 1000;
 // Past MAX_STRANGER_BOX, how many more of them one branch of the invite tree may add for one person in a day.
 const STRANGER_BRANCH_PER_DAY = 100;
@@ -221,8 +218,7 @@ const FRIEND_PUSH_PER_HOUR: Rate = { burst: 300, perSecond: 300 / 3600 };
 // Bytes one key may upload in a day (memory only), on top of the burst limit above: stops slow, steady filling of storage.
 const FILE_BYTES_PER_KEY_PER_DAY = 200e6;
 // Envelopes from senders the recipient had not written to that day, waiting for one person, from all branches
-// together (friends not written to that day included): half of MAX_MAILBOX. Counted in the database, unlike the
-// daily number for each branch.
+// together (friends not written to that day included): half of MAX_MAILBOX. Counted in the database.
 const MAX_STRANGER_TOTAL = 5_000;
 // Envelopes from keys registered without an invite, waiting for one person. Their app
 // shows them only from friends, so a stranger cannot fill someone's mailbox with them.

@@ -85,7 +85,7 @@ let through = 0;
 for (const k of chain.slice(11)) through += await accepted(await client(k.sk), deep.pub);
 check('the keys far down one invite chain count as one branch', through === 2);
 
-// Independent keys, each its own branch, with a branch number that never binds (as after the counts start again).
+// Independent keys, each its own branch, with a high daily number for each.
 const roomy = { strangerTotal: 5, strangerBranch: 1000 };
 const full = await recipient();
 const others = [await root(), await root(), await root()];
