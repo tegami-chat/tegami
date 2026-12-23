@@ -77,7 +77,7 @@ async function listen(c, pub, subIds) {
 }
 const got = (c, subId, ids) => c.msgs.filter((m) => m[0] === 'EVENT' && m[1] === subId && ids.has(m[2].id)).length;
 
-// A recipient with many connections and subscriptions does not use up what a sender may deliver.
+// Delivery to a recipient with open connections.
 const many = await member();
 const subIds = Array.from({ length: 20 }, (_, i) => `s${i}`);
 const heavy = [];
@@ -160,6 +160,36 @@ await pause(500);
 check('the number holds right after that', h[4].closed === 4009 && h.slice(1, 4).every((c) => c.closed === null));
 const other = await connect((await member()).sk, { conns: 3 });
 check('other keys are not touched', other.closed === null && h.slice(1, 4).every((c) => c.closed === null));
+
+// Reconnecting.
+const ivy = await member();
+let answered = 0;
+let opened = 0;
+let again = true;
+function keep() {
+  const ws = new WebSocket(RELAY, { headers: { 'X-Test-Ip': '10.250.0.1', 'X-Test-Opts': JSON.stringify({ conns: 3 }) } });
+  let id;
+  ws.on('message', (raw) => {
+    const m = JSON.parse(raw.toString());
+    if (m[0] === 'AUTH') {
+      const auth = finalizeEvent(nip42.makeAuthEvent(RELAY, m[1]), ivy.sk);
+      id = auth.id;
+      ws.send(JSON.stringify(['AUTH', auth]));
+    } else if (m[0] === 'OK' && m[1] === id) ws.send(JSON.stringify(['REQ', 'i', { kinds: [1059], '#p': [ivy.pub] }]));
+    else if (m[0] === 'EOSE') answered++;
+  });
+  ws.on('open', () => opened++);
+  ws.on('error', () => {});
+  ws.on('close', () => again && keep());
+  sockets.push(ws);
+}
+for (let i = 0; i < 5; i++) {
+  keep();
+  await pause(300);
+}
+await pause(4000);
+again = false;
+check('reconnecting works', answered >= 3 && answered <= 4);
 
 for (const s of sockets) s.close();
 console.log(failures ? `${failures} failed` : 'all passed');
