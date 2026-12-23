@@ -1173,6 +1173,58 @@ async function cancelledWithoutWord(browser) {
   assert((await text(a)).includes('とりけすぶん'), '再送した文が画面に無い');
 }
 
+/** 保存し損ねた文を待っている間にタブを閉じても、送信済みに見えず、勝手に送られず、本人が選べば1通だけ届く。 */
+async function closedWhileWaiting(browser) {
+  const u = await newUser(browser);
+  let up = false;
+  const wraps = new Map(); // 送られた封筒（同じ封筒は1つ）
+  await u.context.routeWebSocket(new RegExp(`localhost:${RELAY_PORT}`), (ws) => {
+    if (!up) return ws.close();
+    const server = ws.connectToServer();
+    ws.onMessage((m) => {
+      const [type, event] = JSON.parse(String(m));
+      if (type === 'EVENT' && event.kind === 1059) wraps.set(event.id, event);
+      server.send(m);
+    });
+  });
+  const a = u.page;
+  await a.goto(ORIGIN + '/');
+  await createPlain(a);
+  const friend = await befriend(a, 'ともだち');
+  const unsent = (page) => page.getByLabel('未送信のメッセージ');
+  await say(a, 'まっていたぶん');
+  await unsent(a).waitFor();
+  await a.waitForTimeout(1500); // 端末に書かれるまで
+  // ほかのタブが古い一覧を書いたのと同じように、送信待ちから消す。
+  await a.evaluate(async () => {
+    __tegamiStore.setItem('tegami.outbox', '[]');
+    await __tegamiStore.flush();
+  });
+  // 送る前の確認を1回動かし、消えた文を待ちに入れる。その間に別の文を保存して閉じる。
+  await a.evaluate(() => window.dispatchEvent(new Event('online')));
+  await a.waitForTimeout(500);
+  await say(a, 'あとのぶん');
+  await a.waitForTimeout(700);
+  const b = await u.context.newPage();
+  await a.close();
+  b.on('pageerror', (e) => console.log('    page error:', e.message));
+  b.setDefaultTimeout(20000);
+  up = true;
+  await b.goto(ORIGIN + '/');
+  await waitOpen(b);
+  await openChatFromList(b, 'ともだち');
+  await b.waitForTimeout(8000);
+  const words = () => [...wraps.values()].filter((e) => e.tags.some((t) => t[0] === 'p' && t[1] === friend.hex)).map((e) => nip59.unwrapEvent(e, friend.secret).content).sort();
+  assert((await unsent(b).count()) === 1, `待っていた文が「未送信」になっていない（画面：${await screen(b)}）`);
+  assert((await unsent(b).innerText()).includes('まっていたぶん'), '「未送信」で残ったのが別の文');
+  assert(words().join() === 'あとのぶん', `勝手に送ったか、ほかの文が届いていない（${words()}）`);
+  await unsent(b).click();
+  await button(b, '再送する').click();
+  await b.waitForFunction(() => !document.querySelector('[aria-label="未送信のメッセージ"]'), null, { timeout: 20000 });
+  await b.waitForTimeout(3000);
+  assert(words().join() === ['あとのぶん', 'まっていたぶん'].sort().join(), `1通ずつ届いていない（${words()}）`);
+}
+
 // ---------- 実行 ----------
 
 async function main() {
@@ -1221,6 +1273,7 @@ async function main() {
     await test('14', 'パスキーのログインに失敗した画面で別のアカウントを受け取っても、戻した鍵の控えは変わらない', () => restoredKeysStay(browser));
     await test('15', 'ロック画面の「復旧する」を2回押しても、パスキーは1回だけ作る', () => restorePressedTwice(browser));
     await test('17', '別のタブが知らせずに取り消した文は、自動では送らない', () => cancelledWithoutWord(browser));
+    await test('21', '保存し損ねた文を待っている間に閉じても「未送信」で残り、選べば1通だけ届く', () => closedWhileWaiting(browser));
   } finally {
     await browser?.close();
     server?.closeAllConnections?.();

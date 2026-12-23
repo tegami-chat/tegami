@@ -404,9 +404,15 @@ function screenTab(disk, box = [], rows = [], limits = {}) {
     dropped: new Set(),
     deleted: { current: new Set() },
     cleared: { current: {} },
-    keep: (list, write = true) => {
+    sure: new Set(),
+    ask: (ids) => t.keep(t.outbox.current.map((o) => (ids.includes(o.id) ? { ...o, ask: true } : o)), false),
+    read: (list) => (t.there = list),
+    keep: (list, write = true, others = []) => {
       t.outbox.current = list;
-      const kept = list.filter((o) => !t.wait?.held.has(o.id));
+      // As saveBox() does, in its form before storedBox too.
+      const kept = O.storedBox ? O.storedBox(list, t.wait?.held ?? new Set(), t.rows) : list.filter((o) => !t.wait?.held.has(o.id));
+      kept.push(...others.filter((o) => !list.some((mine) => mine.id === o.id) && !t.tookOut.has(o.id) && !t.dropped.has(o.id)));
+      kept.sort((a, b) => a.at - b.at);
       if (write) (t.writes++, (disk.outbox = JSON.stringify(kept)), kept.forEach((o) => t.stored.add(o.id)));
     },
     release: (ids) => t.wait.release(ids),
@@ -426,11 +432,24 @@ function screenTab(disk, box = [], rows = [], limits = {}) {
     t.flushes++;
     const unseen = await O.lookBeforeSend(t);
     t.wait.add(unseen);
+    if (unseen.length && O.storedBox) t.keep(t.outbox.current, true, t.there);
+    // The form before storedBox, so these tests say the same of it.
     if (unseen.length) await O.unstoreHeld?.(t.wait.held, () => t.peek('outbox'), t.written, (list) => (disk.outbox = JSON.stringify(list)));
     if (!t.queue.hold()) t.sent.push(...t.outbox.current.filter((o) => !o.ask && !t.wait.held.has(o.id) && !t.sent.includes(o.id)).map((o) => o.id));
   };
+  // As retrySend() does.
+  t.retry = (id) => {
+    t.sure.add(id);
+    t.keep(t.outbox.current.map((o) => (o.id === id ? (({ ask: _, ...rest }) => rest)(o) : o)));
+  };
   t.wait = O.unseenWait(
-    (waited) => void t.take(notice({ waited })).then(() => (t.wait.again(waited.map((w) => w.id)), t.flush())),
+    (waited) =>
+      void t.take(notice({ waited })).then(() => {
+        const ids = new Set(waited.map((w) => w.id));
+        t.word = O.judgedNotice?.('main', ids, t.outbox.current, t.wait.held, t.rows) ?? null;
+        t.wait.again([...ids]);
+        return t.flush();
+      }),
     () => t.queue.hold(),
     limits.tick ?? 100,
   );
@@ -674,7 +693,8 @@ test('what this tab saves during the wait does not bring the missed one back', a
     return text;
   };
   await t.flush();
-  assert.deepEqual(JSON.parse(shared.outbox).map((o) => o.id), ['y']);
+  // It stays on the device, marked so that nothing sends it by itself.
+  assert.deepEqual(JSON.parse(shared.outbox).map((o) => [o.id, o.ask]), [['x', true], ['y', undefined]]);
   shared.messages = JSON.stringify(t.rows); // the messages are saved whole
   await sleep(300);
   assert.deepEqual(t.sent, ['y']);
@@ -844,6 +864,126 @@ test('the same rows in another order compare as the same, and a changed one does
   assert.equal(O.sameRows(a, [item('x'), { ...item('y'), at: 1 }]), false);
   assert.equal(O.sameRows(a, [item('x')]), false);
   assert.equal(O.sameRows([item('x'), item('x')], [item('x'), item('x')]), false); // doubled ids are written again
+});
+
+// ---------- what can be asked about, what waits, and what a retry undoes ----------
+
+test('a change to a group that is missed is not held for asking, and goes', async () => {
+  const line = { ...message('x'), notice: true };
+  const r = await missed(disk(), [{ ...item('x'), peer: 'g-1' }], [{ ...line, peer: 'g-1' }]);
+  assert.deepEqual(r.t.outbox.current.map((o) => [o.id, o.ask]), [['x', undefined]]);
+  assert.deepEqual(r.t.sent, ['x']);
+});
+
+test('sending goes on when one that is waited for cannot be written', async () => {
+  const shared = disk([item('x'), item('y')], [message('x'), message('y')]);
+  const t = screenTab(shared, [item('x'), item('y')], [message('x'), message('y')], short);
+  Object.assign(shared, disk([item('y')], [message('y')]));
+  t.written = never;
+  void t.flush();
+  await sleep(50);
+  assert.deepEqual(t.sent, ['y']);
+});
+
+test('a try that never ends does not hold back the round after its time', async () => {
+  const tried = [];
+  const late = { ids: new Set(), over: () => tried.push('over'), ms: 30 };
+  let finish;
+  const attempt = (o) => (tried.push(o.id), o.id === 'x' ? new Promise((res) => (finish = res)) : Promise.resolve('sent'));
+  let done = false;
+  void O.sendRound(() => [item('x'), item('y')], () => late.ids, attempt, () => {}, late).then(() => (done = true));
+  await sleep(150);
+  assert.equal(done, true);
+  assert.deepEqual(tried, ['x', 'y']);
+  assert.deepEqual([...late.ids], ['x']);
+  finish?.('sent');
+  await sleep(20);
+  assert.deepEqual([...late.ids], []);
+  assert.deepEqual(tried, ['x', 'y', 'over']);
+});
+
+test('one waited for stays stored, as to be asked about, while other things are saved', async () => {
+  const shared = disk([item('x')], [message('x')]);
+  const t = screenTab(shared, [item('x')], [message('x')], short);
+  Object.assign(shared, disk([], [message('x')]));
+  await t.flush();
+  t.rows = [...t.rows, message('y', 3)];
+  t.keep([...t.outbox.current, item('y', 3)]);
+  // The tab is closed here: this is what the next one reads.
+  assert.deepEqual(JSON.parse(shared.outbox).map((o) => [o.id, o.ask]), [['x', true], ['y', undefined]]);
+  assert.equal(t.outbox.current[0].ask, undefined);
+  t.wait.close();
+});
+
+test('the mark written while waiting does not stop this tab from sending it', async () => {
+  const shared = disk([item('x')], [message('x')]);
+  const t = screenTab(shared, [item('x')], [message('x')], short);
+  Object.assign(shared, disk([], [message('x')]));
+  await t.flush();
+  // A notice about something else is taken in during the wait, and reads the mark.
+  await t.take(added('z'));
+  assert.equal(t.outbox.current.find((o) => o.id === 'x').ask, undefined);
+  await sleep(300);
+  assert.equal(t.sent.includes('x'), true);
+  assert.equal(JSON.parse(shared.outbox).find((o) => o.id === 'x')?.ask, undefined);
+});
+
+test('a tab with an older copy does not send what is stored as to be asked about, until told it is live', async () => {
+  const shared = disk([{ ...item('x'), ask: true }], [message('x')]);
+  const t = screenTab(shared, [item('x')], [message('x')], short);
+  await t.flush();
+  assert.deepEqual(t.sent, []);
+  assert.equal(t.outbox.current[0].ask, true);
+  assert.equal(t.rows[0].pending, 'unsent');
+  // The tab that waited for it judged it live.
+  shared.outbox = JSON.stringify([item('x')]);
+  await t.take(added('x'));
+  await t.flush();
+  assert.deepEqual(t.sent, ['x']);
+  t.wait.close();
+});
+
+test('one retried here is sent although an older copy stored it as asked again', async () => {
+  const shared = disk([{ ...item('x'), ask: true }], [message('x')]);
+  const t = screenTab(shared, [{ ...item('x'), ask: true }], [message('x')], short);
+  t.retry('x');
+  shared.outbox = JSON.stringify([{ ...item('x'), ask: true }]); // another tab saves its older list
+  await t.take(added('z'));
+  await t.flush();
+  assert.equal(t.sent.includes('x'), true);
+  assert.equal(t.outbox.current.find((o) => o.id === 'x').ask, undefined);
+  t.wait.close();
+});
+
+test('a retry in another tab takes the mark off here too', async () => {
+  const shared = disk([item('x')], [message('x')]);
+  const t = screenTab(shared, [{ ...item('x'), ask: true }], [message('x')], short);
+  shared.outbox = JSON.stringify([{ ...item('x'), ask: true }]); // as a third tab saved it since
+  await t.take(added('x'));
+  await t.flush();
+  assert.deepEqual(t.sent, ['x']);
+  assert.equal(JSON.parse(shared.outbox)[0].ask, undefined);
+  t.wait.close();
+});
+
+test('an older copy in a third tab is marked by word of the judgement, before it saves or sends', async () => {
+  const shared = disk([item('x')], [message('x')]);
+  const a = screenTab(shared, [item('x')], [message('x')], short);
+  const c = screenTab(shared, [item('x')], [message('x')], short);
+  Object.assign(shared, disk());
+  await a.flush();
+  await sleep(600);
+  assert.deepEqual(a.outbox.current.map((o) => [o.id, o.ask]), [['x', true]]);
+  assert.deepEqual(a.word?.added, ['x']);
+  await c.take(a.word);
+  // It writes a message of its own.
+  c.rows = [...c.rows, message('y', 3)];
+  c.keep([...c.outbox.current, item('y', 3)]);
+  await c.flush();
+  assert.deepEqual(c.sent, ['y']);
+  assert.deepEqual(JSON.parse(shared.outbox).map((o) => [o.id, o.ask]), [['x', true], ['y', undefined]]);
+  a.wait.close();
+  c.wait.close();
 });
 
 await chain;

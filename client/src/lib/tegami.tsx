@@ -90,7 +90,7 @@ import { clearNewMark } from './sw-store';
 import { createDeviceVault, deviceVaultAvailable, openDeviceVault, type DeviceVault } from './device-vault';
 import { setCrashReports } from './crash';
 import { MAX_FILE_BYTES, deleteStampFile, encryptAndUpload, fileFromRumor, fileTags, forgetFile, isKeptStamp, isStampRumor, keepSent, keepSentHeld, keptFile, findKept, openFile, sealLegacyFiles, shrinkAvatar, shrinkImage, shrinkStamp, uploadStamp, validFileName, validFileRef, type FileRef, copyKept } from './files';
-import { announceOutbox, followNotice, lookBeforeSend, noticeQueue, otherTabsPossible, collectNotices, readCopy, type FollowNotice, type OutboxChange, announcePhoto, backoff, holdLock, leaveSend, loadOutbox, onPhotoTaken, photoLock, publishOne, readyToSend, receiveLateSends, saveOutbox, sendRound, unstoreHeld, takenPhoto, unseenWait, type Outgoing, type PhotoTaken, type Tried, type Unseen } from './outbox';
+import { announceOutbox, followNotice, lookBeforeSend, noticeQueue, otherTabsPossible, collectNotices, readCopy, type FollowNotice, type OutboxChange, announcePhoto, backoff, holdLock, leaveSend, judgedNotice, loadOutbox, onPhotoTaken, photoLock, publishOne, readyToSend, receiveLateSends, saveOutbox, sendRound, storedBox, takenPhoto, unseenWait, type Outgoing, type PhotoTaken, type Tried, type Unseen } from './outbox';
 import { isScopeClosed, keyFor, load, openScope, rawOf, save as saveDeviceWide, watchKeySlot, type Scope } from './storage';
 import { DeviceKeyUnreadable } from './store-names';
 import { moveToDeviceVault, rewriteVault, saveKeyRecord } from './key-record';
@@ -2341,6 +2341,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const storedIds = useRef(new Set<string>());
   // What the other tabs say, from before this screen read the device (lib/outbox.ts, collectNotices).
   const heard = useRef<ReturnType<typeof collectNotices> | null>(null);
+  // Entries this tab is to send whatever is stored (lib/outbox.ts, followedOutbox).
+  const sureIds = useRef(new Set<string>());
   // The outbox entries this screen read when it loaded.
   const loadedBox = useRef<string[]>([]);
   // Entries taken out here or in another tab: another tab's stored list does not bring them back.
@@ -2356,12 +2358,14 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const news = useRef<{ added: Set<string>; gone: Set<string>; sent: Set<string> } | null>(null);
   /**
    * `quiet`: the change came from another tab, which needs no telling. `sent`: an entry leaving because it went.
-   * `stored`: the list is on this device as it is, so it is not written again.
+   * `stored`: the list is on this device as it is, so it is not written again. `others`: stored entries this
+   * tab does not have yet, written along with it.
    */
   const saveBox = useCallback(
-    (list: Outgoing[], quiet?: boolean, sent?: string, stored?: boolean) => {
+    (list: Outgoing[], quiet?: boolean, sent?: string, stored?: boolean, others: Outgoing[] = []) => {
       if (!scope.alive()) return; // saveOutbox writes into the open account
       const before = new Set(outbox.current.map((o) => o.id));
+      const asked = new Set(outbox.current.filter((o) => o.ask).map((o) => o.id));
       const after = new Set(list.map((o) => o.id));
       const gone = [...before].filter((id) => !after.has(id));
       for (const id of gone) {
@@ -2370,13 +2374,13 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       }
       outbox.current = list;
       if (!stored) {
-        // One that is waiting to be judged is not written back from here meanwhile.
-        const kept = list.filter((o) => !unseenRef.current!.held.has(o.id));
+        const kept = [...storedBox(list, unseenRef.current!.held, messagesRef.current), ...others].sort((a, b) => a.at - b.at);
         saveOutbox(kept);
         const ids = kept.map((o) => o.id);
         if (otherTabsPossible()) void written(k('outbox')).then((ok) => ok && ids.forEach((id) => storedIds.current.add(id)));
       }
-      const added = list.filter((o) => !before.has(o.id)).map((o) => o.id);
+      // One asked for again is told of as added too: the other tabs stop asking about it.
+      const added = list.filter((o) => !before.has(o.id) || (asked.has(o.id) && !o.ask)).map((o) => o.id);
       if (quiet || (!added.length && !gone.length)) return;
       if (!news.current) {
         news.current = { added: new Set(), gone: new Set(), sent: new Set() };
@@ -2407,6 +2411,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const failures = useRef(0);
   const flushing = useRef(false);
   const flushAgain = useRef(false);
+  // Entries whose try has not ended in a long time (lib/outbox.ts, sendRound).
+  const slow = useRef(new Set<string>());
   const outboxTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   /**
@@ -2473,6 +2479,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         outbox,
         tookOut: tookOut.current,
         stored: storedIds.current,
+        sure: sureIds.current,
         dropped: dropped.current,
         deleted: deletedRef,
         cleared: clearedRef,
@@ -2526,10 +2533,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     void notices.current!
       .add(told, () => followOutbox(told))
       .then(() => {
-        // No word of the live ones in all that time: the other tabs take them in too.
         const ids = new Set(told.waited!.map((w) => w.id));
-        const items = outbox.current.filter((o) => ids.has(o.id) && !o.ask && !unseenRef.current!.held.has(o.id)).map((item) => ({ item, message: messagesRef.current.find((m) => m.id === item.id) }));
-        if (scope.alive() && items.length) announceOutbox({ account: scope.id, added: items.map((i) => i.item.id), gone: [], cancelled: [], items });
+        const word = judgedNotice(scope.id, ids, outbox.current, unseenRef.current!.held, messagesRef.current);
+        if (scope.alive() && word) announceOutbox(word);
         unseenRef.current!.again([...ids]);
         void flushRef.current();
       });
@@ -2659,21 +2665,38 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     flushing.current = true;
     clearTimeout(outboxTimer.current);
     let ok = true;
-    const held = () => new Set([...uploading.current, ...stuck.current, ...unseenRef.current!.held]);
+    const held = () => new Set([...uploading.current, ...stuck.current, ...slow.current, ...unseenRef.current!.held]);
     const never = (id: string) => {
       stuck.current.add(id);
       setPending([id], 'unsent');
     };
     try {
       // An entry gone from the stored outbox waits for word of why; the others go now.
-      const unseen = await lookBeforeSend({ box: () => outbox.current, stored: storedIds.current, peek: (name) => peekStored(k(name)), peekRows: () => peekStoredLater(k('messages')) });
+      let there: Outgoing[] = [];
+      const unseen = await lookBeforeSend({
+        box: () => outbox.current,
+        stored: storedIds.current,
+        sure: sureIds.current,
+        peek: (name) => peekStored(k(name)),
+        peekRows: () => peekStoredLater(k('messages')),
+        read: (list) => (there = list),
+        ask: (ids) => {
+          if (!scope.alive()) return;
+          saveBox(outbox.current.map((o) => (ids.includes(o.id) ? { ...o, ask: true as const } : o)), true, undefined, true);
+          setPending(ids, 'unsent');
+        },
+      });
       if (!scope.alive()) return;
       unseenRef.current!.add(unseen);
-      if (unseen.length) await unstoreHeld(unseenRef.current!.held, () => peekStored(k('outbox')), () => written(k('outbox')), (list) => scope.alive() && saveOutbox(list));
-      if (!scope.alive()) return;
+      // Written at once, so that they are still there, as not sent, if this tab is closed while they wait.
+      if (unseen.length) {
+        const mine = new Set(outbox.current.map((o) => o.id));
+        const others = there.filter((o) => !mine.has(o.id) && !tookOut.current.has(o.id) && !dropped.current.has(o.id));
+        saveBox(outbox.current, true, undefined, false, others);
+      }
       do {
         flushAgain.current = false;
-        ok = await sendRound(() => (notices.current!.hold() ? [] : outbox.current), held, attempt, never);
+        ok = await sendRound(() => (notices.current!.hold() ? [] : outbox.current), held, attempt, never, { ids: slow.current, over: () => void flushRef.current() });
       } while (ok && flushAgain.current && outbox.current.length);
     } finally {
       flushing.current = false;
@@ -2692,7 +2715,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     failures.current += 1;
     setPending(waiting.map((o) => o.id), 'unsent');
     outboxTimer.current = setTimeout(() => void flushRef.current(), backoff(failures.current));
-  }, [attempt, setPending]);
+  }, [attempt, saveBox, setPending]);
   flushRef.current = flush;
   useEffect(() => () => clearTimeout(outboxTimer.current), []);
   // Opening the app with messages waiting: try once the connection is up (the subscription's
@@ -3331,6 +3354,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
 
   const retrySend = useCallback((id?: string) => {
     // One held because nothing said what became of it goes only when it is the one asked for.
+    if (id) sureIds.current.add(id);
     if (outbox.current.some((o) => o.id === id && o.ask)) {
       saveBox(outbox.current.map((o) => (o.id === id ? (({ ask: _, ...rest }) => rest)(o) : o)));
       setPending([id!], 'sending');

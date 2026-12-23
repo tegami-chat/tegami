@@ -52,8 +52,16 @@ export function readyToSend(list: Outgoing[], uploading: ReadonlySet<string>) {
  */
 export type Tried = 'sent' | 'later' | 'never' | 'aside' | 'elsewhere';
 
+const ATTEMPT_MS = 60_000;
+
+/**
+ * For an attempt that does not end (a file or a record this device never answers for): the round goes on
+ * without it. Its id is in `ids` (held) until it ends, and `over` runs then.
+ */
+export type Late = { ids: Set<string>; over(): void; ms?: number };
+
 /** One round over what is waiting, oldest first. False when something is left to be tried again later. */
-export async function sendRound(list: () => Outgoing[], held: () => ReadonlySet<string>, attempt: (item: Outgoing) => Promise<Tried>, never: (id: string) => void) {
+export async function sendRound(list: () => Outgoing[], held: () => ReadonlySet<string>, attempt: (item: Outgoing) => Promise<Tried>, never: (id: string) => void, late?: Late) {
   const seen = new Set<string>();
   let aside = false;
   // Looked up each time: what is written while the round runs is sent in it too.
@@ -61,7 +69,16 @@ export async function sendRound(list: () => Outgoing[], held: () => ReadonlySet<
     const fresh = readyToSend(list(), held()).find((o) => !seen.has(o.id));
     if (!fresh) return !aside;
     seen.add(fresh.id);
-    const tried = await attempt(fresh);
+    const run = attempt(fresh);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tried = late ? await Promise.race([run, new Promise<'slow'>((res) => (timer = setTimeout(res, late.ms ?? ATTEMPT_MS, 'slow')))]).finally(() => clearTimeout(timer)) : await run;
+    if (tried === 'slow') {
+      late!.ids.add(fresh.id);
+      void run
+        .then((t) => t === 'never' && never(fresh.id))
+        .catch(() => {})
+        .then(() => (late!.ids.delete(fresh.id), late!.over()));
+    }
     if (tried === 'later') return false;
     if (tried === 'never') never(fresh.id);
     if (tried === 'aside') aside = true;
@@ -214,16 +231,55 @@ export function collectNotices() {
 
 type Skip = (x: { id: string; peer: string; at: number }) => boolean;
 
-/** This tab's list after another tab's change. `out`: entries this tab took out, or was told are gone. */
-export function followedOutbox(mine: Outgoing[], stored: Outgoing[], out: ReadonlySet<string>, skip: Skip): Outgoing[] {
+const unasked = ({ ask: _, ...rest }: Outgoing): Outgoing => rest;
+
+/**
+ * This tab's list after another tab's change. `out`: entries this tab took out, or was told are gone.
+ * `sure`: entries this tab is to send whatever is stored: retried or waited for here, or told of as live.
+ */
+export function followedOutbox(mine: Outgoing[], stored: Outgoing[], out: ReadonlySet<string>, skip: Skip, sure: ReadonlySet<string> = new Set()): Outgoing[] {
   const have = new Set(mine.map((o) => o.id));
   const asked = new Set(stored.filter((o) => o.ask).map((o) => o.id));
   // Everything stored, not only what was named: a save from here must not drop an entry whose notice is still coming.
   const fresh = stored.filter((o) => !have.has(o.id) && !skip(o));
-  return [...mine.map((o) => (asked.has(o.id) && !o.ask ? { ...o, ask: true as const } : o)), ...fresh].filter((o) => !out.has(o.id)).sort((a, b) => a.at - b.at);
+  return [...mine, ...fresh]
+    .map((o) => (sure.has(o.id) ? (o.ask ? unasked(o) : o) : asked.has(o.id) && !o.ask ? { ...o, ask: true as const } : o))
+    .filter((o) => !out.has(o.id))
+    .sort((a, b) => a.at - b.at);
 }
 
-type Bubble = { id: string; peer: string; at: number; pending?: string; file?: unknown; was?: string };
+type Bubble = { id: string; peer: string; at: number; pending?: string; file?: unknown; was?: string; notice?: unknown; call?: unknown };
+
+/**
+ * Only a message with a bubble has "send again" and "delete" under it. An entry without one (a change to a
+ * group, leaving it) is never held for the person to ask: it would stay for good.
+ */
+const askable = (row: Bubble | undefined) => !!row && !row.notice && !row.call;
+
+/**
+ * The list as written to this device. One waiting to be judged is stored as to be asked about, so that a tab
+ * closed meanwhile neither sends it by itself nor shows it as sent. One that cannot be asked about is stored
+ * as it is, and one with no message (cancelled) is left out.
+ */
+export function storedBox(list: Outgoing[], held: ReadonlySet<string>, rows: Bubble[]): Outgoing[] {
+  return list.flatMap((o) => {
+    if (!held.has(o.id) || o.peer.endsWith('#leave')) return [o];
+    const row = rows.find((m) => m.id === o.id);
+    if (!row) return [];
+    return [askable(row) ? { ...o, ask: true as const } : o];
+  });
+}
+
+/**
+ * What the other tabs are told once a wait has been judged: the live entries, so they take off the mark stored
+ * meanwhile, and the ids now to be asked about, so they read that before they next save or send.
+ */
+export function judgedNotice<M extends Bubble>(account: string, ids: ReadonlySet<string>, list: Outgoing[], held: ReadonlySet<string>, rows: M[]): OutboxChange | null {
+  const judged = list.filter((o) => ids.has(o.id) && !held.has(o.id));
+  if (!judged.length) return null;
+  const items = judged.filter((o) => !o.ask).map((item) => ({ item, message: rows.find((m) => m.id === item.id) }));
+  return { account, added: judged.map((o) => o.id), gone: [], cancelled: [], items: items as OutboxChange['items'] };
+}
 
 /** What is stored, with the entries a notice carries that are not stored (yet). The stored copy wins. */
 export function withNoticed<M extends Bubble>(box: Outgoing[], stored: M[], items: OutboxChange['items']) {
@@ -295,6 +351,8 @@ export type FollowTab<M extends Bubble> = {
   show(update: (prev: M[]) => M[], write: (shown: M[]) => boolean): Promise<void>;
   /** Ids seen written to this device (see lookBeforeSend). */
   stored: Set<string>;
+  /** See followedOutbox. */
+  sure: Set<string>;
   /** How long to wait for the other tabs' turn before going on without it. */
   lockWait?: number;
   /** Waits until what was saved from this tab is written; false when it could not be. */
@@ -340,6 +398,13 @@ export async function followNotice<M extends Bubble>(told: FollowNotice, tab: Fo
     // The bubbles go too: the merge below may not get to read this device. It stores them.
     const bubbles = new Set(told.cancelled);
     if (bubbles.size) void tab.show((prev) => prev.filter((m) => !bubbles.has(m.id)), () => false);
+  }
+  // Named without `ask` in a notice: the tab that told it is sending it (retried there, or judged live).
+  const live = new Set((Array.isArray(told.items) ? told.items : []).filter(({ item }) => item && !item.ask).map(({ item }) => item.id));
+  const freed = tab.outbox.current.filter((o) => o.ask && live.has(o.id));
+  if (freed.length) {
+    for (const o of freed) tab.sure.add(o.id);
+    tab.keep(tab.outbox.current.map((o) => (o.ask && live.has(o.id) ? unasked(o) : o)), false);
   }
   const release = await holdLock(`tegami-follow:${told.account}`, false, tab.lockWait ?? LOCK_WAIT_MS);
   try {
@@ -388,15 +453,16 @@ async function merge<M extends Bubble>(told: FollowNotice, tab: FollowTab<M>) {
     for (const { id, before } of waited) {
       judged.push(id);
       const item = tab.outbox.current.find((o) => o.id === id);
-      // Taken out meanwhile, or stored again by another tab: it goes on as it is.
-      if (!item || box.some((o) => o.id === id)) continue;
+      // Taken out meanwhile: it goes on as it is.
+      if (!item) continue;
       const row = theirs.find((m) => m.id === id);
       const upTo = Math.max(cleared[item.peer] ?? 0, tab.cleared.current[item.peer] ?? 0);
       // A photo that got its real id elsewhere: the old one goes, the new one is taken from what is stored.
       if (box.some((o) => o.was === id) || theirs.some((m) => m.was === id)) erasedHere.push(id);
       else if (deleted.includes(id) || tab.deleted.current.has(id) || item.at <= upTo) erasedHere.push(id);
-      // Leaving a group has no message, and sending the same envelopes again does no harm.
-      else if (item.peer.endsWith('#leave')) continue;
+      // Stored again by another tab: it goes on. One stored as to be asked about (storedBox, from here or
+      // another tab) says nothing yet. Leaving a group has no message, and sending it again does no harm.
+      else if (box.some((o) => o.id === id && !o.ask) || item.peer.endsWith('#leave')) continue;
       else if (before === 'sent' || (row && !row.pending)) sent.push(id);
       else if (before === 'none' || !row) ask.add(id);
     }
@@ -422,27 +488,38 @@ async function merge<M extends Bubble>(told: FollowNotice, tab: FollowTab<M>) {
   tab.cleared.current = { ...tab.cleared.current, ...upTo };
   for (const id of cancelled ?? []) tab.dropped.add(id);
   const skip = (x: { id: string; peer: string; at: number }) => tab.dropped.has(x.id) || tab.deleted.current.has(x.id) || x.at <= (tab.cleared.current[x.peer] ?? 0);
-  let next = followedOutbox(tab.outbox.current, box, tab.tookOut, skip);
+  // The same (followNotice) for one only the stored copy asks about.
+  for (const { item } of Array.isArray(items) ? items : []) {
+    if (item && !item.ask && box.some((o) => o.id === item.id && o.ask)) tab.sure.add(item.id);
+  }
+  for (const id of ask) tab.sure.delete(id);
+  let next = followedOutbox(tab.outbox.current, box, tab.tookOut, skip, tab.sure);
   if (ask.size) {
-    // With no bubble there is nothing the person could send again or cancel.
-    const shown = new Set<string>();
+    const shown = new Map<string, M>();
     await tab.show(
       (prev) => {
-        for (const m of prev) if (ask.has(m.id)) shown.add(m.id);
-        return prev.map((m) => (ask.has(m.id) ? { ...m, pending: 'unsent' } : m));
+        for (const m of prev) if (ask.has(m.id)) shown.set(m.id, m);
+        return prev;
       },
       () => false,
     );
-    for (const id of ask) if (!shown.has(id)) tab.tookOut.add(id);
-    next = next.filter((o) => !ask.has(o.id) || shown.has(o.id)).map((o) => (ask.has(o.id) ? { ...o, ask: true as const } : o));
+    for (const id of [...ask]) {
+      const row = shown.get(id) ?? theirs.find((m) => m.id === id && m.notice);
+      // With no row at all it was cancelled. A group's line has no buttons to ask with: it goes as it is.
+      if (!row) tab.tookOut.add(id);
+      else if (!askable(row)) ask.delete(id);
+    }
+    next = next.filter((o) => !tab.tookOut.has(o.id)).map((o) => (ask.has(o.id) ? { ...o, ask: true as const } : o));
   }
+  const asked = new Set(next.filter((o) => o.ask).map((o) => o.id));
   const writeBox = !sameRows(next, stored.box);
   tab.keep(next, writeBox);
   let writeRows = false;
   await tab.show(
     (prev) => {
       const here = prev.filter((m) => !erased.has(m.id) && !(m.at <= (upTo[m.peer] ?? 0)));
-      return followedMessages(here, theirs, gone, skip, cancelled);
+      // What is not sent by itself shows so, with the buttons under it.
+      return followedMessages(here, theirs, gone, skip, cancelled).map((m) => (ask.has(m.id) || (asked.has(m.id) && m.pending) ? { ...m, pending: 'unsent' } : m));
     },
     (shown) => (writeRows = !sameRows(shown, stored.theirs)),
   );
@@ -467,8 +544,14 @@ async function showNoticed<M extends Bubble>(tab: FollowTab<M>, items: OutboxCha
 export type SendTab = {
   box(): Outgoing[];
   stored: Set<string>;
+  /** See followedOutbox. What is returned here is added to it. */
+  sure: Set<string>;
   peek(name: 'outbox' | 'messages'): Promise<string | null>;
   peekRows?(): Promise<() => Promise<string | null>>;
+  /** The stored outbox as just read. */
+  read?(there: Outgoing[]): void;
+  /** These are stored as to be asked about (by another tab): not to be sent from here. */
+  ask(ids: string[]): void;
   lookWait?: number;
 };
 
@@ -489,7 +572,12 @@ export async function lookBeforeSend(tab: SendTab): Promise<Unseen[]> {
     const rows = tab.peekRows ? tab.peekRows() : tab.peek('messages').then((t) => async () => t);
     rows.catch(() => {});
     const text = await Promise.race([tab.peek('outbox'), slow]);
-    const there = new Set((JSON.parse(text ?? '[]') as Outgoing[]).map((o) => o.id));
+    const theirs = JSON.parse(text ?? '[]') as Outgoing[];
+    tab.read?.(theirs);
+    const asked = new Set(theirs.filter((o) => o.ask).map((o) => o.id));
+    const toAsk = tab.box().filter((o) => !o.ask && asked.has(o.id) && !tab.sure.has(o.id));
+    if (toAsk.length) tab.ask(toAsk.map((o) => o.id));
+    const there = new Set(theirs.map((o) => o.id));
     const unseen = tab.box().filter((o) => !o.ask && tab.stored.has(o.id) && !there.has(o.id));
     if (!unseen.length) return [];
     const list = JSON.parse((await Promise.race([rows.then((open) => open()), slow])) ?? '[]') as Bubble[];
@@ -497,26 +585,12 @@ export async function lookBeforeSend(tab: SendTab): Promise<Unseen[]> {
       const row = list.find((m) => m.id === id);
       return { id, before: !row ? 'none' : row.pending ? 'pending' : 'sent' };
     });
-    for (const { id } of found) tab.stored.delete(id);
+    for (const { id } of found) (tab.stored.delete(id), tab.sure.add(id));
     return found;
   } catch {
     return [];
   } finally {
     clearTimeout(timer);
-  }
-}
-
-/**
- * A save queued just before a look may put the held entries back. They are taken out of the stored list, and
- * only they: what another tab put there stays.
- */
-export async function unstoreHeld(held: ReadonlySet<string>, peek: () => Promise<string | null>, written: () => Promise<boolean>, write: (list: Outgoing[]) => void) {
-  try {
-    if (!(await written())) return;
-    const list = JSON.parse((await peek()) ?? '[]') as Outgoing[];
-    if (list.some((o) => held.has(o.id))) write(list.filter((o) => !held.has(o.id)));
-  } catch {
-    // Not readable now: they are judged by what is stored when the wait ends.
   }
 }
 
