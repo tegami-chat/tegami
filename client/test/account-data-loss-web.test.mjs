@@ -901,6 +901,56 @@ async function cutBeforeSend(browser) {
   );
 }
 
+/** 片方のタブが圏外のまま文を書いて閉じ、もう片方で送る。 */
+async function writtenInClosedTab(browser) {
+  const u = await newUser(browser);
+  const p = u.page;
+  // このタブだけ、切った後はリレーとのやり取りを両方向とも捨てる。
+  let cut = false;
+  await p.routeWebSocket(new RegExp(`localhost:${RELAY_PORT}`), (ws) => {
+    const server = ws.connectToServer();
+    ws.onMessage((m) => void (cut || server.send(m)));
+    server.onMessage((m) => void (cut || ws.send(m)));
+  });
+  await createPlain(p);
+  await nameSelf(p, 'テストA');
+  const friend = await befriend(p, 'ともだちC');
+  await say(p, '元の手紙');
+  await settle(p, 'tegami.');
+  const q = await u.context.newPage();
+  q.on('pageerror', (e) => console.log('    page error:', e.message));
+  q.setDefaultTimeout(20000);
+  await q.goto(ORIGIN + '/');
+  await unlockIfAsked(q);
+  await openChatFromList(q, 'ともだちC');
+
+  cut = true;
+  const offline = '圏外で書いた手紙';
+  const second = '2つ目のタブの手紙';
+  await say(p, offline);
+  await kept(p, 'tegami.');
+  await p.waitForTimeout(1000);
+  await p.close();
+  await say(q, second);
+
+  const words = async () => (await inbox(friend.secret)).filter((r) => r.kind === 14).map((r) => [r.content, r.id]);
+  const arrived = async (s) => new Set((await words()).filter(([c]) => c === s).map(([, id]) => id)).size;
+  for (let i = 0; i < 200 && !((await arrived(offline)) && (await arrived(second))); i++) await sleep(100);
+  assert((await arrived(second)) === 1, '準備：2つ目のタブの文が届かない');
+  await q.waitForTimeout(3000);
+  await q.goto(ORIGIN + '/');
+  await unlockIfAsked(q);
+  await q.waitForTimeout(1500);
+  const after = await kept(q, 'tegami.');
+  const problems = [];
+  if ((await arrived(offline)) !== 1) problems.push(`圏外で書いた文が相手に ${await arrived(offline)} 通（1通のはず）`);
+  for (const s of [offline, second]) if (after.texts.filter((t) => t === s).length !== 1) problems.push(`開き直すと「${s}」が ${after.texts.filter((t) => t === s).length} 件（1件のはず）`);
+  if (after.pending || after.outbox.length) problems.push(`送信中のまま（pending=${after.pending}、outbox ${after.outbox.length} 件）`);
+  assert(!problems.length, problems.join('\n'));
+  await openChatFromList(q, 'ともだちC');
+  await waitText(q, offline);
+}
+
 // ---------- 実行 ----------
 
 async function main() {
@@ -924,6 +974,7 @@ async function main() {
     await test('1c', '2つのタブで開いていても、上げている途中の写真は相手に1通だけ届く', () => twoTabs(browser, false));
     await test('1d', '上げている途中でそのタブを閉じると、もう一方のタブが1通だけ送る', () => twoTabs(browser, true));
     await test('1e', '上げたタブが送る前に通信を断たれ、もう一方で文を送ってから閉じても、写真は1通届く', () => cutBeforeSend(browser));
+    await test('1f', '片方のタブが圏外で書いて閉じた文を、もう一方が送り、開き直しても残る', () => writtenInClosedTab(browser));
     await test('2', 'パスキーでのログインをキャンセルしても、元のアカウントの鍵は変わらない', () => cancelPasskeyLogin(browser));
     await test('2b', 'パスキーを使わない新規作成をキャンセルしても、元のアカウントの鍵は変わらない', () => cancelPlainCreate(browser));
     await test('3a', '引っ越し（通常）：手紙と写真が写り、古いアカウントが消える', () => moveNormal(browser));

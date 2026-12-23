@@ -43,20 +43,35 @@ export function readyToSend(list: Outgoing[], uploading: ReadonlySet<string>) {
 
 /**
  * How one try at one entry ended. later: not now (the connection, the server), so sending stops and waits.
- * never: this entry cannot be sent as it is, so the next one is tried. elsewhere: another tab is on it.
+ * never: this entry cannot be sent as it is, so the next one is tried. aside: this entry cannot be sent now
+ * (its photo cannot be read), so the next one is tried and this one again later. elsewhere: another tab is on it.
  */
-export type Tried = 'sent' | 'later' | 'never' | 'elsewhere';
+export type Tried = 'sent' | 'later' | 'never' | 'aside' | 'elsewhere';
 
-/** One round over what is waiting, oldest first. False when it stopped, to be tried again later. */
+/** One round over what is waiting, oldest first. False when something is left to be tried again later. */
 export async function sendRound(list: () => Outgoing[], held: () => ReadonlySet<string>, attempt: (item: Outgoing) => Promise<Tried>, never: (id: string) => void) {
-  for (const item of [...list()]) {
-    const fresh = readyToSend(list(), held()).find((o) => o.id === item.id);
-    if (!fresh) continue;
+  const seen = new Set<string>();
+  let aside = false;
+  // Looked up each time: what is written while the round runs is sent in it too.
+  for (;;) {
+    const fresh = readyToSend(list(), held()).find((o) => !seen.has(o.id));
+    if (!fresh) return !aside;
+    seen.add(fresh.id);
     const tried = await attempt(fresh);
     if (tried === 'later') return false;
     if (tried === 'never') never(fresh.id);
+    if (tried === 'aside') aside = true;
   }
-  return true;
+}
+
+/** The kept copy of a waiting photo. 'never': there is none. 'aside': it cannot be read now. */
+export async function readCopy(find: () => Promise<Blob | null>): Promise<Uint8Array<ArrayBuffer> | 'never' | 'aside'> {
+  try {
+    const kept = await find();
+    return kept ? new Uint8Array(await kept.arrayBuffer()) : 'never';
+  } catch {
+    return 'aside';
+  }
 }
 
 // ---------- one tab uploads a photo ----------
@@ -84,6 +99,9 @@ export function holdLock(name: string, ifAvailable = false): Promise<(() => Prom
 }
 
 export type PhotoTaken = { account: string; localId: string; rumorId: string };
+/** Entries a tab put in the outbox, and entries it took out (sent or given up). Ids only. */
+export type OutboxChange = { account: string; added: string[]; gone: string[] };
+const followers = new Set<(c: OutboxChange) => void>();
 // Kept from the start of the app: a notice may come before the account's screen has loaded its outbox.
 const takenPhotos = new Map<string, PhotoTaken>();
 const takers = new Set<(t: PhotoTaken) => void>();
@@ -93,6 +111,11 @@ const photos: BroadcastChannel | null = (() => {
     const c = new BroadcastChannel('tegami-outbox');
     (c as unknown as { unref?: () => void }).unref?.();
     c.onmessage = (e: MessageEvent) => {
+      const d = e.data as OutboxChange | null;
+      if (d && typeof d.account === 'string' && Array.isArray(d.added) && Array.isArray(d.gone)) {
+        for (const follow of [...followers]) follow(d);
+        return;
+      }
       const t = e.data as PhotoTaken | null;
       if (!t || typeof t.account !== 'string' || typeof t.localId !== 'string' || typeof t.rumorId !== 'string') return;
       takenPhotos.set(t.localId, t);
@@ -120,6 +143,60 @@ export function onPhotoTaken(take: (t: PhotoTaken) => void) {
   return () => {
     takers.delete(take);
   };
+}
+
+// ---------- other tabs share the outbox ----------
+// Each tab holds the list in memory and saves all of it, so a tab has to take in what another one wrote, or its
+// next save drops it. Told only once it is written; what a tab takes in this way it does not tell again.
+
+export function announceOutbox(c: OutboxChange) {
+  if (!c.added.length && !c.gone.length) return;
+  try {
+    photos?.postMessage(c);
+  } catch {
+    // The channel is closed: the other tabs read it when they next open.
+  }
+}
+
+export function onOutboxChange(follow: (c: OutboxChange) => void) {
+  followers.add(follow);
+  return () => {
+    followers.delete(follow);
+  };
+}
+
+type Skip = (x: { id: string; peer: string; at: number }) => boolean;
+
+/** This tab's list after another tab's change. `out`: entries this tab took out, or was told are gone. */
+export function followedOutbox(mine: Outgoing[], stored: Outgoing[], out: ReadonlySet<string>, skip: Skip): Outgoing[] {
+  const have = new Set(mine.map((o) => o.id));
+  // Everything stored, not only what was named: a save from here must not drop an entry whose notice is still coming.
+  const fresh = stored.filter((o) => !have.has(o.id) && !skip(o));
+  return [...mine, ...fresh].filter((o) => !out.has(o.id)).sort((a, b) => a.at - b.at);
+}
+
+type Bubble = { id: string; peer: string; at: number; pending?: string };
+
+/**
+ * This tab's messages after another tab's change. `waiting`: the list from followedOutbox. An entry that is gone
+ * was sent when its message is stored (the mark comes off), and given up when it is not (the bubble goes).
+ */
+export function followedMessages<M extends Bubble>(mine: M[], stored: M[], waiting: Outgoing[], gone: string[], skip: Skip): M[] {
+  const theirs = new Map(stored.map((m) => [m.id, m]));
+  const out = new Set(gone);
+  const sent = (m: M): M => {
+    const { pending: _, ...rest } = m;
+    return rest as M;
+  };
+  const next = mine.filter((m) => !out.has(m.id) || theirs.has(m.id)).map((m) => (out.has(m.id) && m.pending ? sent(m) : m));
+  const have = new Set(next.map((m) => m.id));
+  for (const id of [...waiting.map((o) => o.id), ...gone]) {
+    const m = theirs.get(id);
+    if (!m || have.has(id) || skip(m)) continue;
+    have.add(id);
+    next.push(out.has(id) ? sent(m) : m);
+  }
+  return next.sort((a, b) => a.at - b.at);
 }
 
 // ---------- a send that outlived its account ----------
@@ -154,6 +231,7 @@ export async function leaveSend(held: Held, item: Outgoing, message: Shown, keep
       }],
     ]);
     if (result !== 'open') return;
+    announceOutbox({ account: held.account, added: [item.id], gone: [] });
     // Opened again meanwhile: its screen takes it, now or as soon as it has loaded.
     if (atRestOpen(held.account) && receivers.get(held.account)?.(item, message)) return;
     late.set(held.account, [...(late.get(held.account) ?? []), { held, item, message }]);

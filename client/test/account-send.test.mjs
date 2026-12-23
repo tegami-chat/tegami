@@ -195,6 +195,69 @@ test('an entry that cannot be sent is passed over, and one that cannot be sent n
   assert.deepEqual(tried, ['two', 'three', 'four']); // the stuck one is not tried again by itself
 });
 
+test('a photo that cannot be read now does not hold back what was written after it', async () => {
+  const list = [item('local:1'), item('two')];
+  const tried = [];
+  const results = { 'local:1': 'aside', two: 'sent' };
+  const ok = await O.sendRound(
+    () => list,
+    () => new Set(),
+    async (o) => {
+      tried.push(o.id);
+      if (o.id === 'two') list.push(item('three'));
+      return results[o.id] ?? 'sent';
+    },
+    () => assert.fail('nothing is given up'),
+  );
+  assert.equal(ok, false); // the photo is tried again later
+  assert.deepEqual(tried, ['local:1', 'two', 'three']);
+  assert.deepEqual(list.map((o) => o.id), ['local:1', 'two', 'three']);
+});
+
+test('a kept copy that cannot be read is put aside, and one that is not there is given up', async () => {
+  assert.equal(await O.readCopy(async () => null), 'never');
+  assert.equal(await O.readCopy(async () => Promise.reject(new Error('read'))), 'aside');
+  assert.deepEqual([...(await O.readCopy(async () => new Blob([new Uint8Array([4])])))], [4]);
+});
+
+const keep = () => false;
+
+test('a tab takes in what another tab stored, and not what it took out itself', () => {
+  const mine = [item('b', 3)];
+  const stored = [item('a', 1), item('sent here', 2)];
+  const next = O.followedOutbox(mine, stored, new Set(['sent here']), keep);
+  assert.deepEqual(next.map((o) => o.id), ['a', 'b']);
+  assert.deepEqual(O.followedMessages([message('b', 3)], [message('a', 1), message('sent here', 2)], next, [], keep).map((m) => m.id), ['a', 'b']);
+  // In a chat deleted here since it was written: it stays deleted.
+  assert.deepEqual(O.followedOutbox(mine, stored, new Set(), (o) => o.at <= 2).map((o) => o.id), ['b']);
+});
+
+test('what another tab sent loses its mark, and what it gave up leaves the screen', () => {
+  const next = O.followedOutbox([item('sent'), item('given up'), item('mine')], [], new Set(['sent', 'given up']), keep);
+  assert.deepEqual(next.map((o) => o.id), ['mine']);
+  const stored = [{ ...message('sent'), pending: undefined }, message('mine')];
+  const shown = O.followedMessages([message('sent'), message('given up'), message('mine')], stored, next, ['sent', 'given up'], keep);
+  assert.deepEqual(shown.map((m) => [m.id, m.pending]), [['sent', undefined], ['mine', 'unsent']]);
+  // Written and sent before this tab heard of it.
+  assert.deepEqual(O.followedMessages([], stored, [], ['sent'], keep).map((m) => m.id), ['sent']);
+});
+
+test('a change to the outbox is told apart from a photo notice, and both are read', async () => {
+  const changes = [];
+  const photos = [];
+  const stops = [O.onOutboxChange((c) => changes.push(c)), O.onPhotoTaken((t) => photos.push(t))];
+  const other = new BroadcastChannel('tegami-outbox');
+  const change = { account: 'aa', added: ['x'], gone: [] };
+  const photo = { account: 'aa', localId: 'local:7', rumorId: 'r7' };
+  other.postMessage(change);
+  other.postMessage(photo);
+  for (let i = 0; i < 100 && !photos.length; i++) await new Promise((res) => setTimeout(res, 10));
+  other.close();
+  for (const stop of stops) stop();
+  assert.deepEqual(changes, [change]);
+  assert.deepEqual(photos, [photo]);
+});
+
 test('a write that failed is reported, so the only copy of a photo is not dropped', async () => {
   await started('aa000009');
   save(k('outbox'), [item('one')]);

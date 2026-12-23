@@ -90,7 +90,7 @@ import { clearNewMark } from './sw-store';
 import { createDeviceVault, deviceVaultAvailable, openDeviceVault, type DeviceVault } from './device-vault';
 import { setCrashReports } from './crash';
 import { MAX_FILE_BYTES, deleteStampFile, encryptAndUpload, fileFromRumor, fileTags, forgetFile, isKeptStamp, isStampRumor, keepSent, keepSentHeld, keptFile, findKept, openFile, sealLegacyFiles, shrinkAvatar, shrinkImage, shrinkStamp, uploadStamp, validFileName, validFileRef, type FileRef, copyKept } from './files';
-import { announcePhoto, backoff, holdLock, leaveSend, loadOutbox, onPhotoTaken, photoLock, publishOne, readyToSend, receiveLateSends, saveOutbox, sendRound, takenPhoto, type Outgoing, type PhotoTaken, type Tried } from './outbox';
+import { announceOutbox, followedMessages, followedOutbox, onOutboxChange, readCopy, type OutboxChange, announcePhoto, backoff, holdLock, leaveSend, loadOutbox, onPhotoTaken, photoLock, publishOne, readyToSend, receiveLateSends, saveOutbox, sendRound, takenPhoto, type Outgoing, type PhotoTaken, type Tried } from './outbox';
 import { isScopeClosed, keyFor, load, openScope, save as saveDeviceWide, watchKeySlot, type Scope } from './storage';
 import { DeviceKeyUnreadable } from './store-names';
 import { flushAtRest, heldText, holdAtRest, openAtRest, type Held, peekStored, readStored, written } from './at-rest';
@@ -2168,21 +2168,6 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   );
 
   // ---------- outbox ----------
-  const saveBox = useCallback((list: Outgoing[]) => {
-    if (!scope.alive()) return; // saveOutbox writes into the open account
-    outbox.current = list;
-    saveOutbox(list);
-  }, []);
-  // Photos on their first upload, here or in another tab (in memory only): they are in the outbox, but not
-  // for flush yet.
-  const uploading = useRef(new Set<string>());
-  // Entries that cannot be sent as they are: not tried again in this run unless the person asks.
-  const stuck = useRef(new Set<string>());
-  const failures = useRef(0);
-  const flushing = useRef(false);
-  const flushAgain = useRef(false);
-  const outboxTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-
   /** Whether the outbox and the messages, as changed just now, are written on this device. */
   const onDisk = useCallback(async () => {
     if (!scope.alive()) return false;
@@ -2194,6 +2179,47 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     });
     return ran && written(...keys);
   }, []);
+
+  // Entries taken out here or in another tab: another tab's stored list does not bring them back.
+  const tookOut = useRef(new Set<string>());
+  // What the other tabs have not been told yet.
+  const news = useRef<{ added: Set<string>; gone: Set<string> } | null>(null);
+  /** `quiet`: the change came from another tab, which needs no telling. */
+  const saveBox = useCallback(
+    (list: Outgoing[], quiet?: boolean) => {
+      if (!scope.alive()) return; // saveOutbox writes into the open account
+      const before = new Set(outbox.current.map((o) => o.id));
+      const after = new Set(list.map((o) => o.id));
+      const gone = [...before].filter((id) => !after.has(id));
+      for (const id of gone) tookOut.current.add(id);
+      outbox.current = list;
+      saveOutbox(list);
+      const added = list.filter((o) => !before.has(o.id)).map((o) => o.id);
+      if (quiet || (!added.length && !gone.length)) return;
+      if (!news.current) {
+        news.current = { added: new Set(), gone: new Set() };
+        // Once the caller has made its changes to the messages too.
+        setTimeout(async () => {
+          const told = news.current!;
+          news.current = null;
+          const saved = await onDisk();
+          if (saved || !scope.alive()) announceOutbox({ account: scope.id, added: [...told.added], gone: [...told.gone] });
+        }, 0);
+      }
+      for (const id of added) news.current.added.add(id);
+      for (const id of gone) news.current.gone.add(id);
+    },
+    [onDisk],
+  );
+  // Photos on their first upload, here or in another tab (in memory only): they are in the outbox, but not
+  // for flush yet.
+  const uploading = useRef(new Set<string>());
+  // Entries that cannot be sent as they are: not tried again in this run unless the person asks.
+  const stuck = useRef(new Set<string>());
+  const failures = useRef(0);
+  const flushing = useRef(false);
+  const flushAgain = useRef(false);
+  const outboxTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   /**
    * Another tab uploaded this photo. The entry and bubble here follow what that tab stored, so that a save from
@@ -2219,7 +2245,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       if (!waits()) return already();
       if (!item && (!theirs || theirs.pending)) return 'none';
       const rest = outbox.current.filter((o) => o.id !== localId);
-      if (item) saveBox([...rest, item].sort((a, b) => a.at - b.at));
+      tookOut.current.add(localId);
+      if (item) saveBox([...rest, item].sort((a, b) => a.at - b.at), true);
       else outbox.current = rest;
       setMessages((prev) => {
         const mine = prev.find((m) => m.id === localId);
@@ -2243,6 +2270,42 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     [takePhoto],
   );
 
+  /** Takes in what another tab of this account put in the outbox or took out of it (lib/outbox.ts). */
+  const followOutbox = useCallback(
+    async ({ account, added, gone }: OutboxChange) => {
+      if (!scope.alive() || account !== scope.id) return;
+      let box: Outgoing[];
+      let theirs: Message[];
+      try {
+        box = JSON.parse((await peekStored(k('outbox'))) ?? '[]') as Outgoing[];
+        theirs = JSON.parse((await peekStored(k('messages'))) ?? '[]') as Message[];
+      } catch {
+        return;
+      }
+      if (!scope.alive()) return;
+      for (const id of gone) tookOut.current.add(id);
+      const skip = (x: { id: string; peer: string; at: number }) => deletedRef.current.has(x.id) || x.at <= (clearedRef.current[x.peer] ?? 0);
+      const next = followedOutbox(outbox.current, box, tookOut.current, skip);
+      saveBox(next, true);
+      setMessages((prev) => {
+        const shown = followedMessages(prev, theirs, next, gone, skip);
+        messagesRef.current = shown;
+        save(k('messages'), shown);
+        return shown;
+      });
+      if (added.length) void flushRef.current();
+    },
+    [saveBox],
+  );
+  // One notice at a time: each reads what is stored and writes over it.
+  const following = useRef(Promise.resolve());
+  useEffect(() => {
+    if (!secret || !me) return;
+    return onOutboxChange((told) => {
+      following.current = following.current.then(() => followOutbox(told)).catch(() => {});
+    });
+  }, [secret, me, followOutbox]);
+
   /** Leaves an entry to the tab that holds its lock, and looks again once it lets go. */
   const waitForTab = useCallback(
     (id: string, lock: string) => {
@@ -2264,21 +2327,15 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
 
   /** The upload failed earlier: uploads again, then builds the message once. */
   const uploadWaiting = useCallback(
-    async (item: Outgoing): Promise<Outgoing | 'later' | 'never'> => {
+    async (item: Outgoing): Promise<Outgoing | 'later' | 'never' | 'aside'> => {
       if (!secret) return 'later';
       let cur = item;
       if (!cur.photo) return cur;
       // A group that was left takes nothing: found out before uploading again for nothing.
       const group = groupsRef.current.find((g) => g.id === cur.peer);
       if (gidOf(cur.peer) && (!group?.gid || group.left)) return 'never';
-      let bytes: Uint8Array<ArrayBuffer>;
-      try {
-        const kept = await findKept(cur.id);
-        if (!kept) return 'never';
-        bytes = new Uint8Array(await kept.arrayBuffer());
-      } catch {
-        return 'later';
-      }
+      const bytes = await readCopy(() => findKept(item.id));
+      if (typeof bytes === 'string') return bytes;
       let file: FileRef;
       try {
         file = await encryptAndUpload(bytes, cur.photo.type, secret, cur.photo.dim, {
@@ -2336,7 +2393,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
           const told = takenPhoto(cur.id);
           const taken = told ? await takePhoto(told) : 'none';
           if (taken === 'sent') return 'sent';
-          if (taken === 'unread') return 'later';
+          if (taken === 'unread') return 'aside';
           const made = taken === 'none' ? await uploadWaiting(cur) : taken;
           if (typeof made === 'string') return made;
           cur = made;
