@@ -4,6 +4,8 @@
 //   3. アカウントを追加している途中のタブは、もう片方の一覧の変化で壊れない
 //   4. 端末の記録が読めない時は、何も書かず、もう一度試せる
 //   5. 端末の鍵が読めない時は、新しく始める画面へ進まない
+//   6. 失敗の画面から、この端末のほかのアカウントを開ける
+//   SHOTS に置き場を指定すると、失敗の画面と失敗の言葉の写真を幅390と1280で残す。
 //
 // 使い方：node test/account-tabs-web.test.mjs [--skip-build] [--only=1,3b]
 //   番地は RELAY_PORT（既定 7497）と WEB_PORT（既定 7498）で変える。書き出しに番地が焼き込まれるので、
@@ -111,7 +113,9 @@ const FAULTS = () => {
       window.__failedKeyReads = (window.__failedKeyReads || 0) + 1;
       throw new DOMException('broken', 'UnknownError');
     }
-    if (sessionStorage.getItem('breakRead') && !window.__readable && this.transaction.db.name === 'tegami-store') {
+    // '1' は全部の記録、ほかの値はその名前で始まる記録だけ。
+    const broken = sessionStorage.getItem('breakRead');
+    if (broken && !window.__readable && this.transaction.db.name === 'tegami-store' && (broken === '1' || String(key).startsWith(broken))) {
       window.__failedReads = (window.__failedReads || 0) + 1;
       throw new DOMException('broken', 'UnknownError');
     }
@@ -246,6 +250,20 @@ async function switchTo(page, name) {
 async function openChatFromList(page, name) {
   await page.getByText(name, { exact: true }).last().click();
   await page.getByPlaceholder('メッセージ').waitFor();
+}
+
+/** SHOTS がある時、いまの画面を2つの幅で撮る。 */
+async function shot(page, name) {
+  const dir = process.env.SHOTS;
+  if (!dir) return;
+  const before = page.viewportSize();
+  for (const [width, height] of [[390, 760], [1280, 800]]) {
+    await page.setViewportSize({ width, height });
+    await page.waitForTimeout(500);
+    await page.screenshot({ path: join(dir, `${name}-${width}.png`) });
+  }
+  await page.setViewportSize(before);
+  await page.waitForTimeout(500);
 }
 
 // ---------- 場合 ----------
@@ -554,6 +572,30 @@ async function unreadableKey(browser) {
   await waitText(p, 'Aの元の手紙');
 }
 
+// ----- 6. 失敗の画面から、ほかのアカウントへ -----
+
+async function otherFromFailure(browser) {
+  const u = await newUser(browser);
+  const p = u.page;
+  const { a, b } = await twoAccounts(u);
+  await p.waitForTimeout(1000);
+  const before = (await leftOf(p, a)).records.length;
+  // 最初のアカウントの記録だけが読めない。
+  await p.evaluate(() => sessionStorage.setItem('breakRead', 'tegami.'));
+  await p.reload();
+  await waitText(p, '問題が起きて、画面を表示できませんでした');
+  const shown = await text(p);
+  assert(shown.includes('テストB'), `ほかのアカウントの行が無い（画面：${await screen(p)}）`);
+  assert(!shown.includes('ログアウト') && !shown.includes('アカウントを追加'), '記録を消す操作か追加がある');
+  await shot(p, 'f2-failure');
+  await p.getByRole('button', { name: 'テストB', exact: true }).click();
+  await waitOpen(p);
+  assert((await index(p)).current === b, 'B に切り替わっていない');
+  await openChatFromList(p, 'ともだちD');
+  await waitText(p, 'Bの元の手紙');
+  assert((await leftOf(p, a)).records.length === before, 'A の記録が変わった');
+}
+
 // ---------- 実行 ----------
 
 async function main() {
@@ -580,6 +622,7 @@ async function main() {
     await test('4', '記録が読めない時は失敗の画面を出し、何も書かず、「もう一度」で開く', () => unreadableAtStart(browser));
     await test('4b', 'ロックの解除でも、読めない時は何も書かず、もう一度押せる', () => unreadableAtUnlock(browser));
     await test('5', '端末の鍵が読めない時は失敗の画面を出し、直ると元の履歴で開く', () => unreadableKey(browser));
+    await test('6', '失敗の画面から、この端末のほかのアカウントを開ける', () => otherFromFailure(browser));
   } finally {
     await browser?.close();
     server?.closeAllConnections?.();
