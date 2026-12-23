@@ -3915,9 +3915,17 @@ async function main() {
         assert(!/&c=/.test(await text(b.page)), 'an open key shows an invite code');
         // B writes to A, who has not added B: A never sees it, not even under 知らない人から.
         await befriend(b, a.link.replace(/&c=[a-z2-9]+/, ''));
+        // Written an hour before A adds B: a few minutes before would show (a friend's slow clock is allowed for).
+        await b.page.evaluate(() => {
+          window.__now = Date.now;
+          Date.now = () => window.__now() - 3600_000;
+        });
         await b.page.getByPlaceholder('メッセージ').fill('知らない人からの手紙');
         await button(b.page, '送る').click();
         await b.page.waitForFunction(() => !document.body.innerText.includes('未送信'), null, { timeout: 10000 });
+        await b.page.evaluate(() => {
+          Date.now = window.__now;
+        });
         const envelopes = await envelopesFor(a.hex);
         assert(envelopes.some((e) => e.tegami_open === 1), 'the relay did not mark the envelope');
         await a.page.goto(ORIGIN + '/');
@@ -4361,7 +4369,7 @@ async function main() {
         await button(p, '読ませる').click();
         await p.waitForFunction(() => document.querySelector('textarea[placeholder="メッセージ"]')?.value.startsWith('echo:'), null, { timeout: 15000 });
         const drafted = await composer().inputValue();
-        assert(drafted === 'echo: テストB: あした映画いく？\nあおい: いいね', `the draft: ${JSON.stringify(drafted)}`);
+        assert(drafted === 'echo: 相手（テストB）: あした映画いく？\n持ち主（あおい）: いいね\n\n最後のメッセージは持ち主が送ったもので、相手の返事はまだ来ていません。持ち主が続けて送る文を書いてください。', `the draft: ${JSON.stringify(drafted)}`);
         assert((await toAi()) === before + 1, 'not exactly one ask went to the AI');
         // The composer grows to show every line of the draft, up to a limit, and shrinks back.
         const inputBox = () => p.evaluate(() => {
@@ -4369,7 +4377,7 @@ async function main() {
           return { h: el.offsetHeight, w: el.offsetWidth, hidden: el.scrollHeight > el.clientHeight };
         });
         const two = await inputBox();
-        assert(two.h >= 64 && !two.hidden, `a two-line draft: ${JSON.stringify(two)}`);
+        assert(two.h >= 64 && (!two.hidden || two.h >= 130), `the draft is neither shown whole nor at the limit: ${JSON.stringify(two)}`);
         await shot(p, 'ai-draft-filled', 'AI の下書きが入力欄に入った。送るボタンを押すまで送られない');
 
         // The draft is not sent: it reaches neither the friend nor this chat.
@@ -4574,7 +4582,7 @@ async function main() {
         await button(p, '読ませる').click();
         await p.waitForFunction(() => document.querySelector('textarea[placeholder="メッセージ"]')?.value.startsWith('echo:'), null, { timeout: 15000 });
         const drafted = await p.getByPlaceholder('メッセージ').inputValue();
-        assert(drafted === 'echo: テストB: ふつうの文\nテストB: またふつう', `the draft: ${JSON.stringify(drafted)}`);
+        assert(drafted === 'echo: 相手（テストB）: ふつうの文\n相手（テストB）: またふつう', `the draft: ${JSON.stringify(drafted)}`);
         assert((await toAi()) === before + 1, 'not exactly one ask went to the AI');
         await p.getByPlaceholder('メッセージ').fill('');
 
@@ -5076,6 +5084,22 @@ async function main() {
       await b.page.waitForTimeout(3000);
       assert((await storedTexts(b.page)).filter((t) => t === '印を外した端末がある').length === 1, 'two devices with different AI mark settings sent テストB two messages');
       assert(await a2.page.evaluate(() => JSON.parse(__tegamiStore.getItem('tegami.ai.mark') || 'null')?.all === false), 'the AI mark setting did not reach the other device');
+      // The other device was stopped while the setting changed and comes back while the ask is still fresh:
+      // it must not send its own version before it has read what was waiting for it.
+      for (const words of ['止まっていた端末へ1', '止まっていた端末へ2']) {
+        await a2.page.close();
+        await a.page.goto(ORIGIN + '/ai');
+        await a.page.getByRole('switch', { name: 'AIが書いたと表示する' }).click();
+        await a.page.waitForTimeout(1500);
+        await a.page.goto(ORIGIN + '/');
+        await ai.ask(25062, { to: b.hex, text: words });
+        await waitText(b.page, words);
+        a2.page = await a2.context.newPage();
+        await a2.page.goto(ORIGIN + '/');
+        await waitOpen(a2.page);
+        await b.page.waitForTimeout(4000);
+        assert((await storedTexts(b.page)).filter((x) => x === words).length === 1, 'a device that was stopped sent テストB a second message');
+      }
       // Sending after checking: pressing 送る on one device takes the waiting message off the other.
       for (const u of [a, a2]) await setPerms(u.page, { all: { autosend: false }, friends: { [b.hex]: { autosend: false } } });
       await ai.ask(25062, { to: b.hex, text: '片方で送る' });

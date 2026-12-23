@@ -17,6 +17,7 @@ import { AI_DRAFT_ASK_KIND, AI_DRAFT_KIND, draftAsk, parseDraft, wrapExpiring } 
 import { pairWrap } from './ai-pair';
 import { AI_ALIVE_ASK_KIND, AI_ALIVE_KIND, ALIVE_ASK_TTL, asked as aliveAsked, askFailed as aliveAskFailed, mayAsk as aliveMayAsk, takeAlive, takeMessageFrom, takeStop } from './ai-alive';
 import { rumorIdMatches } from './rumor-id';
+import { writtenBeforeAdded } from './added-since';
 import { aboutOfInvite, sameAbout, type AiAbout } from './ai-about';
 import { OWNER_CARD_KIND, OWNER_CARD_RENEW, aiSelfOf, ownerCardTemplate, ownerOfMessage, type AiSelf, type OwnerMark } from './ai-owner';
 import { aiReadable, allowedForAi, chatReadChoice, keptFromAi, myNoAi, nothingToRead, profileNoAi, saveMyNoAi, withNoAi, withReadOk, type NothingToRead, type ReadChoice } from './ai-optout';
@@ -229,8 +230,6 @@ export type Contact = { pubkey: string; name: string; profileName?: string; mode
 // since: when I added them (unix seconds). Messages a sender registered without an invite wrote
 // before that are not shown, as the site says (「友だちに追加したあとに届くメッセージから」). The relay
 // hands the old envelopes out again at every start, so being a friend now is not enough.
-/** A sender's clock may be this far behind mine, in seconds. */
-const SINCE_SLACK = 2;
 
 /** My own AI (the mark I set), not someone who only says they are an AI. */
 export const isMyAi = (c: Contact) => c.mine === true;
@@ -1057,6 +1056,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   aiHoldsRef.current = aiHolds;
   // Set below, once the functions it needs exist: handles an AI ask or a group answer.
   const aiRumorRef = useRef<(rumor: ReturnType<typeof nip59.createRumor>) => void>(() => {});
+  const holdAsksRef = useRef(false);
+  const heldAsksRef = useRef<ReturnType<typeof nip59.createRumor>[]>([]);
   /**
    * The AIs a group message also goes to: every member said yes (as far as this device knows).
    * One of my own AI friends also needs my switches to let it read at all.
@@ -1389,6 +1390,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       // again for older ones (lib/catch-up.ts) until nothing new arrives, so a full mailbox is read whole.
       const seen = new Set<string>();
       let oldest = Infinity;
+      // Until what waited on the relay is read, my AI's asks to send wait: another of my devices may
+      // have handled them already, or changed the settings they are sent with.
+      holdAsksRef.current = true;
       const s = p.subscribe(RELAYS, filter, {
         onauth,
         onevent: (ev) => {
@@ -1404,7 +1408,13 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
           // Answered now, but `messages` has the envelopes only once they are opened.
           const answered = Date.now();
           afterThese(() => setSyncedAt(answered));
-          if (!seen.size) return;
+          const release = () =>
+            afterThese(() => {
+              if (disposed || sub !== s) return;
+              holdAsksRef.current = false;
+              for (const rumor of heldAsksRef.current.splice(0)) aiRumorRef.current(rumor);
+            });
+          if (!seen.size) return release();
           void catchUp({
             seen,
             oldest,
@@ -1428,7 +1438,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
                   onclose: (reasons) => !answered && resolve({ events, closed: reasons.map((r) => r.reason).join(' ') || 'closed' }),
                 });
               }),
-          });
+          }).finally(release);
         },
         onclose: () => {
           if (disposed || sub !== s) return;
@@ -3610,6 +3620,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     async (rumor: ReturnType<typeof nip59.createRumor>, ai: Contact) => {
       const ask = parseSendAsk(rumor.content);
       if (!ask) return void tellAi(ai.pubkey, AI_SEND_RESULT_KIND, { re: rumor.id, status: 'invalid' });
+      // Another of my devices sent it already (its copy came with what was waiting): nothing to do here.
+      if (messagesRef.current.some((m) => m.from === me && m.peer === ask.to && m.at === rumor.created_at && m.text === ask.text)) return;
       const r = { ai: ai.pubkey, model: ai.model, friend: ask.to, content: { kind: 'text' as const, text: ask.text }, readOthers: ask.readOthers };
       // Without asking: the gate may let it go, or show the confirm window (photos, links, money, "ask each time").
       let auto = decideAi(getAiPermissions(), { ...r, action: 'autosend' }, isPersonFriend);
@@ -3639,7 +3651,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       ]);
       void tellAi(ai.pubkey, AI_SEND_RESULT_KIND, { re: rumor.id, status: 'waiting', ...(auto.by === 'limit' ? { reason: 'limit' } : {}) });
     },
-    [isPersonFriend, sendFromAi, tellAi, putProposals, aiInARow],
+    [isPersonFriend, sendFromAi, tellAi, putProposals, aiInARow, me],
   );
 
   /** My AI asks for my friend list (people only). */
@@ -3861,6 +3873,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     if (!ai || !freshAsk(rumor.created_at) || handledAsk(rumor.id)) return;
+    // Not marked as handled while it waits: closing the app before then must not lose it.
+    if (rumor.kind === AI_SEND_ASK_KIND && holdAsksRef.current) return void heldAsksRef.current.push(rumor);
     if (rumor.kind !== AI_SEND_ASK_KIND && rumor.kind !== AI_CONTACTS_ASK_KIND && rumor.kind !== AI_PEER_ASK_KIND) return;
     markHandled(rumor.id);
     if (rumor.kind === AI_SEND_ASK_KIND) void handleSendAsk(rumor, ai);
@@ -4995,7 +5009,7 @@ function acceptEnvelope(rumor: Rumor, open: boolean, to: Reader) {
   // Keys made in bulk cannot reach strangers this way (relay/src/members.ts).
   if (open && rumor.pubkey !== to.me) {
     const friend = to.contacts.find((c) => c.pubkey === rumor.pubkey);
-    const beforeAdded = (rumor.kind === 14 || rumor.kind === 15) && !!friend?.since && rumor.created_at < friend.since - SINCE_SLACK;
+    const beforeAdded = (rumor.kind === 14 || rumor.kind === 15) && writtenBeforeAdded(rumor.created_at, friend?.since);
     const known = !!friend && !beforeAdded;
     const room = roomOf([rumor.pubkey, ...rumor.tags.filter((t) => t[0] === 'p').map((t) => t[1])].filter((x) => x !== to.me));
     const gidHere = groupTagOf(rumor.tags);
