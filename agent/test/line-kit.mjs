@@ -20,7 +20,7 @@ export const portOf = (url) => Number(url.split(':')[2]);
  * closed (every subscription is refused with this reason; publishing still works).
  */
 export async function fakeRelay(port, opt = {}) {
-  const R = { opt, events: [], got: [], opened: 0, reqs: 0, live: new Set() };
+  const R = { opt, events: [], filters: [], got: [], opened: 0, reqs: 0, live: new Set() };
   const subs = new Map();
   let wss;
   R.start = () =>
@@ -45,6 +45,7 @@ export async function fakeRelay(port, opt = {}) {
           if (type === 'CLOSE') subs.get(ws)?.delete(a);
           if (type === 'REQ') {
             R.reqs++;
+            R.filters.push(filter);
             if (!loggedIn) return tell(['CLOSED', a, 'auth-required: log in']);
             if (R.opt.closed) return tell(['CLOSED', a, R.opt.closed]);
             subs.get(ws).set(a, filter);

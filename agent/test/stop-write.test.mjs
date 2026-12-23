@@ -1,5 +1,7 @@
 // A stop that cannot be written still stops, and a message that fails midway is not passed over.
 //   node test/stop-write.test.mjs  (port 7652, or RELAY_PORT)
+const { rmSync } = await import('node:fs');
+const { join } = await import('node:path');
 const PORT = Number(process.env.RELAY_PORT ?? 7652);
 process.env.TEGAMI_RELAYS = `ws://127.0.0.1:${PORT}`;
 const { check, fakeRelay, finish, fromOwner, newAgent, outcome, owner, sleep, stopFromOwner } = await import('./line-kit.mjs');
@@ -68,5 +70,61 @@ async function on(wraps, setup = () => {}) {
   await sleep(2500);
   check('it is written once it can be', agent.stopRecord().app.stopped === true);
   await end();
+}
+// A new subscription looks 3 days back only where the relay was read through: before that, an older
+// "stop" may not have come yet.
+/** A stop said 10 days ago. */
+const oldStop = (a) => {
+  const real = Date.now;
+  Date.now = () => real() - 10 * 86400_000;
+  try {
+    return stopFromOwner(a);
+  } finally {
+    Date.now = real;
+  }
+};
+/** The agents here share one directory: what an earlier block stopped is forgotten. */
+const forget = (a) => rmSync(join(a.dir, 'stop.json'), { force: true });
+{
+  const R = await fakeRelay(PORT, { noEose: true });
+  const agent = newAgent('b');
+  forget(agent);
+  const receive = agent.receive.bind(agent);
+  const first = fromOwner(agent, 'hello');
+  let once = true;
+  agent.receive = (wrap) => {
+    if (wrap.id === first.id && once) {
+      once = false;
+      // The old stop comes after it: only the next subscription gets it.
+      R.events.push(oldStop(agent));
+      R.opt.noEose = false;
+      throw new Error('disk full');
+    }
+    return receive(wrap);
+  };
+  R.events.push(first);
+  await agent.connect();
+  await sleep(1000);
+  check('taken again after a failure in the first read: the old stop behind it is still read', agent.stopped);
+  agent.close();
+  await R.stop();
+}
+{
+  const R = await fakeRelay(PORT, { noEose: true });
+  const agent = newAgent('c');
+  forget(agent);
+  const connected = agent.connect();
+  await sleep(500);
+  R.events.push(oldStop(agent));
+  R.opt.noEose = false;
+  R.cut();
+  await connected;
+  await sleep(1000);
+  check('a line that drops in the first read: the old stop is still read', agent.stopped);
+  R.cut();
+  await sleep(3000);
+  check('once read through, a new subscription looks 3 days back', R.filters.at(-1).since > 0, JSON.stringify(R.filters.at(-1)));
+  agent.close();
+  await R.stop();
 }
 finish();
