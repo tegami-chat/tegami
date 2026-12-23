@@ -81,7 +81,7 @@ export function listFriends() {
     // One friend whose setting cannot be read is still listed, with no AI shown.
     let backend = { type: '' };
     try {
-      backend = loadBackend(dir);
+      backend = loadBackend(dir, { tries: 1 });
     } catch {}
     const key = read(dir, 'key.json', {});
     out.push({

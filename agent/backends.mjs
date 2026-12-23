@@ -108,8 +108,11 @@ function writePrivate(dir, file, value) {
 const brokenBackend = () => Object.assign(new Error('The AI setting (backend.json) cannot be read, or is not one this version knows. Choose the AI again: tegami-agent backend <type>'), { code: 'BACKEND' });
 const known = (type) => Object.hasOwn(BACKENDS, type);
 
-/** The backend set for this AI friend (Claude Code when none is set). Throws (BACKEND) when the file cannot be used. */
-export function loadBackend(dir) {
+/**
+ * The backend set for this AI friend (Claude Code when none is set). Throws (BACKEND) when the file cannot be used.
+ * tries: 1 for a list on a screen, which must not wait.
+ */
+export function loadBackend(dir, { tries = 4 } = {}) {
   for (let i = 0; ; i++) {
     try {
       const config = JSON.parse(readFileSync(join(dir, 'backend.json'), 'utf8'));
@@ -118,7 +121,7 @@ export function loadBackend(dir) {
       if (e.code === 'ENOENT') return { type: 'claude-code' };
     }
     // A reading that failed for a moment (another program holds the file) goes through shortly after.
-    if (i === 3) throw brokenBackend();
+    if (i >= tries - 1) throw brokenBackend();
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
   }
 }

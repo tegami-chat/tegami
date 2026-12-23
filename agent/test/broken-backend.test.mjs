@@ -90,6 +90,15 @@ try {
   } catch {}
   check('the list still has both, and the broken one is not shown as Claude Code', list.length === 2 && list.find((f) => f.id === a.id).backend === '' && list.find((f) => f.id === b.id).backend === 'codex');
 
+  // The screen asks for the list often and waits for it: a broken file is read once there.
+  const more = ['c', 'd', 'e', 'f'].map((n) => friends.createFriend({ name: n, backend: { type: 'codex' } }));
+  for (const f of more) writeFileSync(join(h.env.TEGAMI_AGENTS_ROOT, f.id, 'backend.json'), '{');
+  friends.listFriends();
+  const t = Date.now();
+  friends.listFriends();
+  const took = Date.now() - t;
+  check(`five broken friends do not hold the list up (${took} ms)`, took < 400);
+
   // Written beside, then put in place: no program ever reads half of it.
   const dir = join(h.env.TEGAMI_AGENTS_ROOT, b.id);
   backends.saveBackend(dir, { type: 'openai', model: 'm' });
