@@ -1678,13 +1678,14 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       // The data first, the key last: a switch in between leaves no account that opens empty.
       keySlot.check();
       await openAtRest(scope.id, sk);
+      // Sealed before anything is written: when the device key cannot be read, nothing is left behind. Saved last.
+      const device = deviceVaultAvailable() ? await createDeviceVault(sk as Uint8Array<ArrayBuffer>) : null;
       scope.check();
       if (moved) await adopt(moved, sk, takeRestoredKeys(scope.id));
       else forgetRecovery();
       scope.check();
       beginAccount();
       await flushAtRest();
-      const device = deviceVaultAvailable() ? await createDeviceVault(sk as Uint8Array<ArrayBuffer>) : null;
       keySlot.check();
       if (device) save(k('device'), device);
       else save(k('account'), { secretHex: bytesToHex(sk) });
