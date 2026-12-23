@@ -630,7 +630,9 @@ export function startedAt(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return null;
   try {
     let at;
-    if (process.platform === 'win32') at = Number(powershell(epochMs(`(Get-Process -Id ${pid}).StartTime`)).trim() || NaN);
+    if (process.platform === 'win32')
+      // Get-Process may not read a system program's start time without rights; CIM does.
+      at = Number(powershell(`$t = (Get-Process -Id ${pid}).StartTime; if (-not $t) { $t = (Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CreationDate }; ${epochMs('$t')}`).trim() || NaN);
     else if (process.platform === 'linux') {
       // Field 22 of stat, after the name in brackets: ticks (100 a second) since the computer started.
       const ticks = Number(readFileSync(`/proc/${pid}/stat`, 'utf8').split(')').pop().trim().split(' ')[19]);

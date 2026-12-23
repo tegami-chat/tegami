@@ -1,12 +1,13 @@
 // The lock file of a watcher holds a process number, and that number is given out again: a program
 // that started after the lock was written is not the watcher. Run: node test/lock.test.mjs
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { startedAt } from '../backends.mjs';
 import * as gateway from '../gateway.mjs';
 
 const { pidIn } = gateway;
@@ -104,6 +105,26 @@ setInterval(() => {}, 1000);
   check('a note from another writing of the lock is not used', pidIn(lock, proc) === other.pid);
   rmSync(join(DIR, 'watch.start'), { force: true });
   check('no note (an older version): as before', pidIn(lock, proc) === other.pid);
+
+  // A system program may not let Get-Process read when it started; the number must not count as the
+  // watcher for ever.
+  if (process.platform === 'win32') {
+    const [pid, started] = execFileSync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', "$p = Get-CimInstance Win32_Process -Filter \"Name='csrss.exe'\" | Select-Object -First 1; \"$($p.ProcessId) $([DateTimeOffset]::new($p.CreationDate.ToUniversalTime(),[TimeSpan]::Zero).ToUnixTimeMilliseconds())\""],
+      { encoding: 'utf8' },
+    ).trim().split(' ').map(Number);
+    const at = startedAt(pid);
+    check('a system program: when it started is read', at !== null && Math.abs(at - started) < 2000);
+    writeFileSync(lock, String(pid));
+    const before = new Date(started - 60_000);
+    utimesSync(lock, before, before);
+    os.uptime = () => 1e9;
+    syncBuiltinESMExports();
+    check('a system program that started after the lock was written: not running', pidIn(lock) === null);
+    os.uptime = uptime;
+    syncBuiltinESMExports();
+  }
 
   other.kill();
   await new Promise((r) => other.once('exit', r));
