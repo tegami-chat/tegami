@@ -23,6 +23,28 @@ globalThis.localStorage = {
   removeItem: (k) => store.delete(k),
 };
 
+const held = new Map();
+Object.defineProperty(globalThis.navigator, 'locks', {
+  configurable: true,
+  value: {
+    async request(name, options, callback) {
+      if (typeof options === 'function') [callback, options] = [options, {}];
+      while (held.has(name)) {
+        if (options.ifAvailable) return callback(null);
+        await held.get(name);
+      }
+      let free;
+      held.set(name, new Promise((r) => (free = r)));
+      try {
+        return await callback({ name });
+      } finally {
+        held.delete(name);
+        free();
+      }
+    },
+  },
+});
+
 const A = await import('../src/lib/at-rest.ts');
 const S = await import('../src/lib/storage.ts');
 const O = await import('../src/lib/outbox.ts');
@@ -436,6 +458,28 @@ test('sending goes on when the first look at the records fails', async () => {
   t.flush();
   await first;
   assert.deepEqual(t.sent, ['x']);
+});
+
+test('nothing is written when a notice changes nothing stored', async () => {
+  const t = screenTab(disk([item('a')], [message('a')]), [item('a')], [message('a')]);
+  await t.take(added('a'));
+  assert.equal(t.writes, 0);
+});
+
+test('two tabs following at once keep the rows of both', async () => {
+  const shared = disk([], []);
+  const one = screenTab(shared, [], [{ ...message('one'), pending: undefined }]);
+  const two = screenTab(shared, [], [{ ...message('two', 3), pending: undefined }]);
+  for (const t of [one, two]) {
+    // Writing takes a moment, as the encrypted records do.
+    const show = t.show;
+    t.show = async (update, write) => {
+      await new Promise((r) => setTimeout(r, 20));
+      await show(update, write);
+    };
+  }
+  await Promise.all([one.take(notice({ added: ['two'] })), two.take(notice({ added: ['one'] }))]);
+  assert.deepEqual(JSON.parse(shared.messages).map((m) => m.id), ['one', 'two']);
 });
 
 await chain;

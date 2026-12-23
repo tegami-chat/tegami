@@ -249,26 +249,56 @@ export type FollowTab<M extends Bubble> = {
   dropped: Set<string>;
   deleted: { current: Set<string> };
   cleared: { current: Record<string, number> };
-  /** Takes this as the outbox, without telling the other tabs. */
-  keep(list: Outgoing[]): void;
-  /** Shows and stores the messages `update` makes of those on the screen. */
-  show(update: (prev: M[]) => M[]): Promise<void>;
+  /** Takes this as the outbox, without telling the other tabs. `write`: false when it is stored so already. */
+  keep(list: Outgoing[], write: boolean): void;
+  /** Shows the messages `update` makes of those on the screen, and stores them when `write` says so. */
+  show(update: (prev: M[]) => M[], write: (shown: M[]) => boolean): Promise<void>;
+  /** Waits until what was saved from this tab is written. */
+  written(): Promise<unknown>;
 };
 
-/** Takes in what another tab of this account put in the outbox or took out of it. */
+/** The same rows, whatever the order of the rows and of their fields. */
+function sameRows(a: { id: string }[], b: { id: string }[]) {
+  const sorted = (_: string, v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort()) : v);
+  const text = (list: { id: string }[]) => JSON.stringify([...list].sort((x, y) => x.id.localeCompare(y.id)), sorted);
+  return text(a) === text(b);
+}
+
+/**
+ * Takes in what another tab of this account put in the outbox or took out of it. One tab of an account at a
+ * time reads, merges and writes, and nothing is written when that changes nothing. Without Web Locks (the
+ * phone apps) there is no other tab.
+ */
 export async function followNotice<M extends Bubble>(told: FollowNotice, tab: FollowTab<M>) {
+  if (!tab.alive() || told.account !== tab.account) return;
+  const release = await holdLock(`tegami-follow:${told.account}`);
+  try {
+    await merge(told, tab);
+  } finally {
+    await release!();
+  }
+}
+
+async function merge<M extends Bubble>(told: FollowNotice, tab: FollowTab<M>) {
   const { account, items, opening } = told;
   let { gone, cancelled } = told;
   if (!tab.alive() || account !== tab.account) return;
+  const read = async () => ({
+    box: JSON.parse((await tab.peek('outbox')) ?? '[]') as Outgoing[],
+    theirs: JSON.parse((await tab.peek('messages')) ?? '[]') as M[],
+  });
   let box: Outgoing[];
   let theirs: M[];
   let cleared: Record<string, number>;
   let deleted: string[];
+  let stored: { box: Outgoing[]; theirs: M[] };
   try {
-    box = JSON.parse((await tab.peek('outbox')) ?? '[]') as Outgoing[];
-    theirs = JSON.parse((await tab.peek('messages')) ?? '[]') as M[];
+    ({ box, theirs } = await read());
     cleared = JSON.parse((await tab.peek('cleared')) ?? '{}') as Record<string, number>;
     deleted = JSON.parse((await tab.peek('deleted')) ?? '[]') as string[];
+    // Looked at again once this tab's own waiting writes are down: that is what the merge has to differ from.
+    await tab.written();
+    stored = await read();
   } catch {
     return;
   }
@@ -291,11 +321,19 @@ export async function followNotice<M extends Bubble>(told: FollowNotice, tab: Fo
   tab.cleared.current = { ...tab.cleared.current, ...upTo };
   for (const id of cancelled ?? []) tab.dropped.add(id);
   const skip = (x: { id: string; peer: string; at: number }) => tab.dropped.has(x.id) || tab.deleted.current.has(x.id) || x.at <= (tab.cleared.current[x.peer] ?? 0);
-  tab.keep(followedOutbox(tab.outbox.current, box, tab.tookOut, skip));
-  await tab.show((prev) => {
-    const here = prev.filter((m) => !erased.has(m.id) && !(m.at <= (upTo[m.peer] ?? 0)));
-    return followedMessages(here, theirs, gone, skip, cancelled);
-  });
+  const next = followedOutbox(tab.outbox.current, box, tab.tookOut, skip);
+  const writeBox = !sameRows(next, stored.box);
+  tab.keep(next, writeBox);
+  let writeRows = false;
+  await tab.show(
+    (prev) => {
+      const here = prev.filter((m) => !erased.has(m.id) && !(m.at <= (upTo[m.peer] ?? 0)));
+      return followedMessages(here, theirs, gone, skip, cancelled);
+    },
+    (shown) => (writeRows = !sameRows(shown, stored.theirs)),
+  );
+  // The lock is kept until it is stored, so the next tab reads it.
+  if (writeBox || writeRows) await tab.written();
 }
 
 /**

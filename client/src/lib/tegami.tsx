@@ -2244,9 +2244,12 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const dropped = useRef(new Set<string>());
   // What the other tabs have not been told yet.
   const news = useRef<{ added: Set<string>; gone: Set<string>; sent: Set<string> } | null>(null);
-  /** `quiet`: the change came from another tab, which needs no telling. `sent`: an entry leaving because it went. */
+  /**
+   * `quiet`: the change came from another tab, which needs no telling. `sent`: an entry leaving because it went.
+   * `stored`: the list is on this device as it is, so it is not written again.
+   */
   const saveBox = useCallback(
-    (list: Outgoing[], quiet?: boolean, sent?: string) => {
+    (list: Outgoing[], quiet?: boolean, sent?: string, stored?: boolean) => {
       if (!scope.alive()) return; // saveOutbox writes into the open account
       const before = new Set(outbox.current.map((o) => o.id));
       const after = new Set(list.map((o) => o.id));
@@ -2256,7 +2259,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         if (!quiet && id !== sent) dropped.current.add(id);
       }
       outbox.current = list;
-      saveOutbox(list);
+      if (!stored) saveOutbox(list);
       const added = list.filter((o) => !before.has(o.id)).map((o) => o.id);
       if (quiet || (!added.length && !gone.length)) return;
       if (!news.current) {
@@ -2354,13 +2357,14 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         dropped: dropped.current,
         deleted: deletedRef,
         cleared: clearedRef,
-        keep: (list) => saveBox(list, true),
-        show: (update) =>
+        keep: (list, write) => saveBox(list, true, undefined, !write),
+        written: () => written(k('outbox'), k('messages')),
+        show: (update, write) =>
           new Promise<void>((done) => {
             setMessages((prev) => {
               const shown = update(prev);
               messagesRef.current = shown;
-              save(k('messages'), shown);
+              if (write(shown)) save(k('messages'), shown);
               done();
               return shown;
             });
