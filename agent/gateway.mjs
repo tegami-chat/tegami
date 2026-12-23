@@ -128,13 +128,17 @@ export function pidIn(file, proc = PROC) {
 
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
-/** Windows refuses a file for a moment while another program has it open or it is being deleted: tries again. */
+/** Under TURN_MS, so a turn that waits for a file is not taken for a left-over one. */
+const HELD_MS = 2000;
+
+/** Windows refuses a file for a while another program has it open or it is being deleted: tries again. */
 function patiently(op) {
-  for (let ms = 20; ; ms *= 2) {
+  const until = Date.now() + HELD_MS;
+  for (let ms = 20; ; ms = Math.min(ms * 2, 100)) {
     try {
       return op();
     } catch (e) {
-      if (ms > 320 || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) throw e;
+      if (Date.now() >= until || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) throw e;
       pause(ms);
     }
   }

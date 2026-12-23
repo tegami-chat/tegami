@@ -1,7 +1,7 @@
 // The lock file of a watcher holds a process number, and that number is given out again: a program
 // that started after the lock was written is not the watcher. Run: node test/lock.test.mjs
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, statSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import { tmpdir } from 'node:os';
@@ -20,10 +20,12 @@ const check = (name, ok) => {
 
 const DIR = mkdtempSync(join(tmpdir(), 'tegami-lock-'));
 const lock = join(DIR, 'watch.pid');
-const other = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
+const other = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 600000)'], { stdio: 'ignore' });
+const spawned = Date.now();
+// A time in the past counts from the program's start: a busy computer takes long to reach each check.
 const written = (secondsAgo) => {
   writeFileSync(lock, String(other.pid));
-  const at = new Date(Date.now() - secondsAgo * 1000);
+  const at = new Date(secondsAgo ? spawned - secondsAgo * 1000 : Date.now());
   utimesSync(lock, at, at);
 };
 try {
@@ -90,7 +92,7 @@ setInterval(() => {}, 1000);
   fake('boot-a', 500);
   written(3600);
   gateway.noteStart?.(lock, other.pid, proc);
-  const at = new Date(Date.now() - 3600_000);
+  const { mtime: at } = statSync(lock);
   if (gateway.noteStart) utimesSync(join(DIR, 'watch.start'), at, at);
   check('the same boot and start tick: the writer, whatever the clock says', pidIn(lock, proc) === other.pid);
   jumped(false);
@@ -157,7 +159,8 @@ setInterval(() => {}, 1000);
       }
     };
     for (const [what, file] of [['claim', `${lock}.claim`], ['lock', lock]]) {
-      for (const [how, ms] of [['for a moment', 250], ['for long', 8000]]) {
+      // A busy computer keeps a file for a second: PowerShell itself adds 0.1 to 0.4 s to the time asked for.
+      for (const [how, ms] of [['for a second', 800], ['for long', 8000]]) {
         rmSync(lock, { force: true });
         writeFileSync(file, '999999');
         const before = new Date(Date.now() - 30_000);
