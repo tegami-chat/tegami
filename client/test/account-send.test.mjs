@@ -353,9 +353,18 @@ test('a write that failed is reported, so the only copy of a photo is not droppe
 test('a name saved again while it is being written still counts as written', async () => {
   await started('aa000011');
   save(k('outbox'), [item('one')]);
-  const asked = A.written(k('outbox'));
-  save(k('outbox'), [item('one'), item('two')]); // before that write ends
-  assert.equal(await asked, true);
+  const set = globalThis.localStorage.setItem;
+  let again = true;
+  globalThis.localStorage.setItem = (key, value) => {
+    set(key, value);
+    if (again && key.includes('outbox')) ((again = false), save(k('outbox'), [item('one'), item('two')])); // as that write ends
+  };
+  try {
+    assert.equal(await A.written(k('outbox')), true);
+    assert.equal(again, false);
+  } finally {
+    globalThis.localStorage.setItem = set;
+  }
   assert.equal(await A.written(k('outbox')), true);
 });
 
