@@ -443,6 +443,11 @@ function haltIfStopped(agent, what) {
   if (agent.stopped) throw new Error(`Stopped by your owner. ${what} until they resume you.`);
 }
 
+/** What this AI says or asks waits until the relay has been read: a "stop" may be there. */
+function holdIfUnread(agent) {
+  if (agent.caughtUp) throw Object.assign(new Error('Not sent: the relay has not been read yet (your owner may have pressed stop). Try again shortly.'), { code: 'NOT_READ' });
+}
+
 export class Agent {
   constructor(name = 'claude') {
     this.dir = home(name);
@@ -1366,6 +1371,7 @@ export class Agent {
     if (why) throw new Error(why);
     await this.connect();
     haltIfStopped(this, 'Nothing is sent');
+    holdIfUnread(this);
     if (this.peerGrant(peer) && !this.contacts.some((c) => c.pubkey === peer) && !this.countPeer(peer)) throw new Error("Today's limit with this AI is used up.");
     // A notice to the owner about a limit is the one message past the limit.
     if (!notice && !this.countSend(peer)) {
@@ -1426,7 +1432,8 @@ export class Agent {
       await this.connect();
       const content = JSON.stringify({ name, avatar: ref });
       const rumors = to.map((p) => nip59.createRumor({ kind: PROFILE_KIND, content, tags: [['p', p]], created_at: now }, this.secret));
-      if (this.stopped) return 0;
+      // Not yet read: the next round sends it.
+      if (this.stopped || this.caughtUp) return 0;
       await this.publish(rumors.map((r, i) => wrapQuiet(r, this.secret, to[i])));
       for (const p of to) sent[p] = now;
     }
@@ -1498,6 +1505,7 @@ export class Agent {
     if (this.stopped) throw new Error('Stopped by your owner.');
     await this.connect();
     haltIfStopped(this, 'Nothing is sent');
+    holdIfUnread(this);
     const content = JSON.stringify({ re, text: String(text).slice(0, DRAFT_TEXT_MAX) });
     const rumor = nip59.createRumor({ kind: DRAFT_KIND, content, tags: [['p', to], ['e', re]], created_at: Math.floor(Date.now() / 1000) }, this.secret);
     await this.publish([wrapExpiring(rumor, this.secret, to)]);
@@ -1507,6 +1515,8 @@ export class Agent {
   /**
    * Tells the owner's app whether this AI is running ({"online"} only, no words). Not send(): it
    * must also go out right after the owner stopped this AI (offline). Nothing without an owner.
+   * It does not wait for the relay to be read either: it carries no words, and it is how the owner
+   * learns that a stop was heard.
    */
   async announceAlive(online) {
     const owner = this.owner;
@@ -1528,6 +1538,7 @@ export class Agent {
     haltIfStopped(this, 'Nothing is asked');
     await this.connect();
     haltIfStopped(this, 'Nothing is asked');
+    holdIfUnread(this);
     const rumor = nip59.createRumor({ kind, content: JSON.stringify({ v: 1, ...data, n: Math.random() }), tags: [['p', owner.pubkey]], created_at: Math.floor(Date.now() / 1000) }, this.secret);
     const answer = new Promise((resolve) => {
       const t = setTimeout(() => {
@@ -1590,6 +1601,7 @@ export class Agent {
     if (findSecret(body)) throw Object.assign(new Error('Not asked: the text looks like it carries a secret.'), { code: 'SECRET' });
     if (!group) await this.connect();
     haltIfStopped(this, 'Nothing is asked');
+    if (!group) holdIfUnread(this);
     if (!this.countSend(peer)) throw Object.assign(new Error(`Today's limit of ${this.settings.dailyReplies} messages to this chat is used up.`), { code: 'DAILY_LIMIT' });
     if (group) throw Object.assign(new Error('The owner can send to one person only, not to a group.'), { code: 'GROUP' });
     const id = randomBytes(16).toString('hex');
@@ -1656,7 +1668,8 @@ export class Agent {
     const last = this.peerAsked.get(peer.pubkey) ?? 0;
     if (Date.now() - last < 3_600_000 || !this.owner) return;
     this.peerAsked.set(peer.pubkey, Date.now());
-    this.askPeer(peer).catch(() => {});
+    // Not asked at all while the relay was unread: the next message asks again.
+    this.askPeer(peer).catch((e) => e.code === 'NOT_READ' && this.peerAsked.delete(peer.pubkey));
   }
 
   /** An invitation into a group, or a member's answer (client/src/lib/ai-actions.ts). */
