@@ -19,10 +19,11 @@
 //   app asks again with `until` to read the rest. Each key and each address has a budget of rows (REQ_ROWS)
 //   and of bytes (REQ_BYTES).
 // - Each envelope is marked when the recipient had not written to its sender that day (one bit, not who
-//   the sender is). Once MAX_STRANGER_BOX such envelopes wait for one person, each branch of the invite tree
-//   (Members.branch) may add only STRANGER_BRANCH_PER_DAY a day (counted in memory only), so people the person
-//   does not know cannot take the whole mailbox, nor keep everyone else out of it. That daily number is a
-//   guide, not a limit (it starts again from zero when the relay rests); the limit is MAX_STRANGER_TOTAL,
+//   the sender is; a friend not written to that day is marked too). Once MAX_STRANGER_BOX such envelopes
+//   wait for one person, each branch of the invite tree (Members.branch) may add only
+//   STRANGER_BRANCH_PER_DAY a day (counted in memory only), so people the person does not know cannot take
+//   the whole mailbox, nor keep everyone else out of it. That daily number is a guide, not a limit (it
+//   starts again from zero when the relay rests); the limit is MAX_STRANGER_TOTAL,
 //   counted in the database, so the rest of the mailbox stays for people the recipient writes to. Envelopes from keys
 //   registered without an invite have their own cap (MAX_OPEN_MAILBOX) and are not counted here. Bytes saved
 //   per sending key and per invite tree are counted per day (memory only).
@@ -177,7 +178,8 @@ const STRANGER_MAX_TTL_SECONDS = 15 * 60;
 const MAX_STRANGER_MAILBOX = 3;
 // Envelopes waiting for one person from keys the person had not written to that day (the relay marks them with
 // one bit): the rest of the mailbox stays for people they have. Keys cost nothing, so without this a handful
-// of invited keys can fill a mailbox and lock out a person's friends.
+// of invited keys can fill a mailbox and lock out a person's friends. Everyone the person has not written to
+// that day counts, friends included.
 const MAX_STRANGER_BOX = 1000;
 // Past MAX_STRANGER_BOX, how many more of them one branch of the invite tree may add for one person in a day.
 const STRANGER_BRANCH_PER_DAY = 100;
@@ -219,7 +221,8 @@ const FRIEND_PUSH_PER_HOUR: Rate = { burst: 300, perSecond: 300 / 3600 };
 // Bytes one key may upload in a day (memory only), on top of the burst limit above: stops slow, steady filling of storage.
 const FILE_BYTES_PER_KEY_PER_DAY = 200e6;
 // Envelopes from senders the recipient had not written to that day, waiting for one person, from all branches
-// together: half of MAX_MAILBOX. Counted in the database, unlike the daily number for each branch.
+// together (friends not written to that day included): half of MAX_MAILBOX. Counted in the database, unlike the
+// daily number for each branch.
 const MAX_STRANGER_TOTAL = 5_000;
 // Envelopes from keys registered without an invite, waiting for one person. Their app
 // shows them only from friends, so a stranger cannot fill someone's mailbox with them.
@@ -285,7 +288,7 @@ const INFO = {
   // relay cannot read them or find one without the recovery code.
   keeps: {
     envelopes:
-      'Gift-wrapped messages (kind 1059), deleted 30 days after they arrive. Each has one mark: whether the recipient had written to its sender that day (not who the sender is). Once more than 1,000 envelopes from senders the recipient has not written to that day are waiting, about 100 a day are accepted from each group of senders, grouped by following who invited whom (a guide, not a fixed limit: the number for each group is kept in memory only and starts again from zero when the relay rests), and none while 5,000 are waiting. Envelopes from accounts registered without an invite are accepted up to 200 waiting per recipient. At most 10,000 envelopes wait for one recipient.',
+      'Gift-wrapped messages (kind 1059), deleted 30 days after they arrive. Each has one mark: whether the recipient had written to its sender that day (not who the sender is). Once more than 1,000 envelopes from senders the recipient has not written to that day are waiting, about 100 a day are accepted from each group of senders, grouped by following who invited whom (a guide, not a fixed limit: the number for each group is kept in memory only and starts again from zero when the relay rests), and none while 5,000 are waiting. This counts everyone the recipient has not written to that day, friends included. Envelopes from accounts registered without an invite are accepted up to 200 waiting per recipient. At most 10,000 envelopes wait for one recipient.',
     files: 'Encrypted photos and files, deleted after 30 days. Nothing about the uploader.',
     members:
       'Registered keys: the key, whether it registered with an invite or without one, when, and whether it is stopped. Who invited whom is forgotten after 90 days; a mark that the key joined with an invite stays. Each inviting key has one invite code.',
@@ -561,7 +564,7 @@ export class Relay extends DurableObject<Env> {
       // Already there.
     }
     // Counting the waiting envelopes from strangers must not scan the whole mailbox for each new one.
-    this.sql.exec('CREATE INDEX IF NOT EXISTS events_stranger ON events (p) WHERE stranger = 1');
+    this.sql.exec('DROP INDEX IF EXISTS events_stranger'); // not used by any query now
     this.sql.exec('CREATE INDEX IF NOT EXISTS events_stranger_box ON events (p) WHERE stranger = 1 AND open = 0');
     this.members = new Members(this.sql);
     this.ai = new AiKeys(this.sql);
