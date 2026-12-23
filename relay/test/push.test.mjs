@@ -6,7 +6,7 @@ import * as nip42 from 'nostr-tools/nip42';
 import * as nip59 from 'nostr-tools/nip59';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import WebSocket from 'ws';
-import { register as registerKey, trust } from './join.mjs';
+import { admin, register as registerKey, trust } from './join.mjs';
 
 const HTTP = process.env.HTTP ?? 'http://localhost:8787';
 const RELAY = HTTP.replace(/^http/, 'ws');
@@ -64,7 +64,8 @@ async function sha256hex(text) {
 }
 async function register(sk, ep, method = 'POST', { sign = true, keys } = {}) {
   const body = JSON.stringify(keys ? { endpoint: ep, keys } : { endpoint: ep });
-  const headers = { 'Content-Type': 'application/json' };
+  // A made-up address per call, so the per-address limit on /push does not count this test's calls together.
+  const headers = { 'Content-Type': 'application/json', 'X-Test-Ip': [1, 2, 3, 4].map(() => 1 + Math.floor(Math.random() * 220)).join('.') };
   if (sign) {
     const ev = finalizeEvent(
       { kind: 27235, created_at: Math.floor(Date.now() / 1000), content: '', tags: [['u', `${HTTP}/push`], ['method', method], ['payload', await sha256hex(body)]] },
@@ -120,6 +121,18 @@ check('the relay publishes its push key', typeof key.key === 'string' && Buffer.
 check('registering without a signature is refused', (await register(bob, endpoint('/bob'), 'POST', { sign: false })) === 401);
 check('an address that is not a push service is refused', (await register(bob, 'https://example.com/push')) === 400);
 check('bob registers a device', (await register(bob, endpoint('/bob'))) === 204);
+
+// Only a registered key that is not stopped may turn notifications on; anyone may turn them off.
+{
+  const nobody = generateSecretKey();
+  check('a key that never registered cannot turn notifications on', (await register(nobody, endpoint('/nobody'))) === 403);
+  check('…but may ask to turn them off', (await register(nobody, endpoint('/nobody'), 'DELETE')) === 204);
+  const stopped = generateSecretKey();
+  await trust(stopped);
+  await admin('ban', getPublicKey(stopped));
+  check('a stopped key cannot turn notifications on', (await register(stopped, endpoint('/stopped'))) === 403);
+  check('…but may turn them off', (await register(stopped, endpoint('/stopped'), 'DELETE')) === 204);
+}
 
 const a = await connect(alice);
 const b = await connect(bob);

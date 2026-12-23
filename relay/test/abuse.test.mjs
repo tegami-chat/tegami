@@ -3,11 +3,12 @@
 // Tests may pose as another address (X-Test-Ip) and ask for a small daily limit (X-Test-Limit); the relay
 // honours both only in dev.
 import { createHash, randomBytes } from 'node:crypto';
+import http from 'node:http';
 import * as nip42 from 'nostr-tools/nip42';
 import * as nip59 from 'nostr-tools/nip59';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import WebSocket from 'ws';
-import { HTTP, admin, register, trust } from './join.mjs';
+import { ADMIN, HTTP, admin, register, signedPost, trust } from './join.mjs';
 
 const RELAY = process.env.RELAY ?? 'ws://localhost:8787';
 let failures = 0;
@@ -455,6 +456,73 @@ const eventsOf = (c, id) => c.inbox.filter((m) => m[0] === 'EVENT' && m[1] === i
   for (let i = 0; i < 10; i++) if ((await put(A)) !== 429) okA++;
   check(`when the table is full, the record of a used-up address is kept (${okA} of 10 got through)`, okA <= 4);
   await put('10.88.3.1', { 'X-Test-Table-Max': '0' }); // back to the real size
+}
+
+// ---------- bodies are limited while they arrive, not after they are read whole ----------
+{
+  const anyIp = () => `10.${[...randomBytes(3)].join('.')}`;
+  // A chunked body (no Content-Length) of up to 20 MB, written a piece at a time until the relay answers.
+  const streamed = (path, method = 'POST', size = 20e6) =>
+    new Promise((resolve) => {
+      const u = new URL(HTTP + path);
+      const chunk = Buffer.alloc(64 * 1024, 'a');
+      let sent = 0;
+      let done = false;
+      const finish = (status) => {
+        if (done) return;
+        done = true;
+        resolve({ status, sent });
+        req.destroy();
+      };
+      const req = http.request({ host: u.hostname, port: u.port, path: u.pathname, method, headers: { 'X-Test-Ip': anyIp(), 'Transfer-Encoding': 'chunked' } }, (res) => {
+        res.resume();
+        finish(res.statusCode);
+      });
+      req.on('error', () => finish(0));
+      const write = () => {
+        if (done) return;
+        if (sent >= size) return req.end();
+        sent += chunk.length;
+        if (req.write(chunk)) setTimeout(write, 1);
+        else req.once('drain', write);
+      };
+      write();
+    });
+  const id = randomBytes(32).toString('hex');
+  const routes = [['/register'], ['/admin'], ['/report'], ['/account', 'DELETE'], ['/crash'], ['/push'], [`/backup/${id}`, 'PUT'], [`/wrap/${id}`, 'PUT']];
+  // /turn answers 503 without reading anything when TURN is not set up.
+  if ((await fetch(`${HTTP}/turn`, { method: 'POST', body: '{}' })).status !== 503) routes.push(['/turn']);
+  // The relay answers 413 without reading the rest. The local dev proxy sometimes loses such an early answer
+  // (500 or a closed connection), so what is checked is that the upload was cut off and never succeeded.
+  const statuses = [];
+  for (const [path, method] of routes) {
+    const r = await streamed(path, method);
+    statuses.push(r.status);
+    check(`an oversize chunked body to ${path.slice(0, 12)} is refused before it has all arrived (${r.status}, ${Math.round(r.sent / 1e5) / 10} MB sent)`, [413, 500, 0].includes(r.status) && r.sent < 8e6);
+  }
+  check('...with 413', statuses.includes(413));
+
+  // The limits count characters, so a body of many bytes but few enough characters still passes.
+  const reporter = generateSecretKey();
+  await trust(reporter);
+  const body = { pubkey: getPublicKey(generateSecretKey()), reason: 'spam', messages: [{ text: 'あ'.repeat(2000), at: nowSec(), pad: 'あ'.repeat(120_000) }] };
+  const text = JSON.stringify(body);
+  const big = await signedPost('/report', reporter, body, { headers: { 'X-Test-Ip': anyIp() } });
+  check(`a Japanese report near the character limit passes (${text.length} characters, ${Buffer.byteLength(text)} bytes, ${big.status})`, big.status === 204);
+}
+
+// ---------- /admin: only refused requests are limited ----------
+{
+  const stranger = generateSecretKey();
+  const from = { 'X-Test-Ip': `10.${[...randomBytes(3)].join('.')}` };
+  const statuses = [];
+  for (let i = 0; i < 24; i++) statuses.push((await signedPost('/admin', stranger, { action: 'members' }, { headers: from })).status);
+  check(`refused /admin requests from one address are limited (${statuses.filter((s) => s === 403).length} refused, then ${statuses.filter((s) => s === 429).length} limited)`, statuses.slice(0, 20).every((s) => s === 403) && statuses.at(-1) === 429);
+  const op = { 'X-Test-Ip': `10.${[...randomBytes(3)].join('.')}` };
+  const ok = [];
+  for (let i = 0; i < 40; i++) ok.push((await signedPost('/admin', ADMIN, { action: 'members' }, { headers: op })).status);
+  check('the operator is never limited by successful requests', ok.every((s) => s === 200));
+  check('an oversize /admin body is refused (413)', (await signedPost('/admin', ADMIN, { action: 'members', pad: 'x'.repeat(5000) }, { headers: op })).status === 413);
 }
 
 console.log(failures ? `${failures} failed` : 'all passed');

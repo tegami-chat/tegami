@@ -51,5 +51,29 @@ n = sent.length;
 await send(b);
 check('refused as expired after 20 minutes: made again, sent once more', sent.length === n + 2 && sent[n].jwt !== sent[n + 1].jwt);
 
+// The signing key replaced under the same key id: the stored JWT was made with the old one.
+answer = () => new Response(null, { status: 200 });
+const other = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+const otherPem = `-----BEGIN PRIVATE KEY-----\n${Buffer.from(await crypto.subtle.exportKey('pkcs8', other.privateKey)).toString('base64')}\n-----END PRIVATE KEY-----`;
+kept.clear();
+const old = await send(Apns.from(env, storage, false));
+const replaced = await send(Apns.from({ ...env, APNS_KEY: otherPem }, storage, false));
+check('a replaced key under the same key id makes a new JWT', replaced !== old);
+check('...which is then reused', (await send(Apns.from({ ...env, APNS_KEY: otherPem }, storage, false))) === replaced);
+const stored = kept.get('apns_jwt');
+kept.set('apns_jwt', { jwt: stored.jwt, iat: stored.iat, kid: stored.kid, team: stored.team });
+check('a JWT stored without a key fingerprint is used until its normal end', (await send(Apns.from(env, storage, false))) === replaced);
+
+answer = () => Response.json({ reason: 'InvalidProviderToken' }, { status: 403 });
+kept.clear();
+const c = Apns.from(env, storage, false);
+n = sent.length;
+await send(c);
+check('refused as invalid within 20 minutes: not made again', sent.length === n + 1);
+clock += 21 * 60_000;
+n = sent.length;
+await send(c);
+check('refused as invalid after 20 minutes: made again, sent once more', sent.length === n + 2 && sent[n].jwt !== sent[n + 1].jwt);
+
 console.log(failures ? `${failures} failed` : 'all passed');
 process.exit(failures ? 1 : 0);

@@ -16,7 +16,8 @@ export type ApnsEnv = {
   APNS_HOST?: string; // tests only: honored only when devPush is on
 };
 
-type StoredJwt = { jwt: string; iat: number; kid: string; team: string };
+// fp: which key material signed it, in case the key is replaced under the same id. A JWT stored before has none.
+type StoredJwt = { jwt: string; iat: number; kid: string; team: string; fp?: string };
 
 const b64u = (bytes: ArrayBuffer | Uint8Array) => {
   let s = '';
@@ -29,6 +30,7 @@ export type ApnsResult = { status: number; reason?: string };
 
 export class Apns {
   private key: Promise<CryptoKey>;
+  private fingerprint: Promise<string>;
   private host: string;
   private topic: string;
   // One JWT being made at a time, so concurrent sends do not each make (and store) their own.
@@ -43,6 +45,7 @@ export class Apns {
     const der = Uint8Array.from(atob(env.APNS_KEY.replace(/-----[A-Z ]+-----/g, '').replace(/\s+/g, '')), (c) => c.charCodeAt(0));
     this.key = crypto.subtle.importKey('pkcs8', der, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
     this.key.catch(() => {}); // a bad key shows when sending; not as an unhandled rejection here
+    this.fingerprint = crypto.subtle.digest('SHA-256', der).then((h) => [...new Uint8Array(h).slice(0, 8)].map((b) => b.toString(16).padStart(2, '0')).join(''));
     this.topic = env.APNS_TOPIC || 'chat.tegami.app';
     this.host = devPush && env.APNS_HOST ? env.APNS_HOST : PRODUCTION_HOST;
   }
@@ -65,12 +68,13 @@ export class Apns {
       const now = Math.floor(Date.now() / 1000);
       // Durable Object memory is lost when it sleeps, so the JWT is kept in storage too.
       const have = this.cached ?? (await this.storage.get<StoredJwt>('apns_jwt')) ?? null;
-      const usable = have && have.kid === kid && have.team === team && now - have.iat < JWT_REUSE_SECONDS;
+      const fp = await this.fingerprint;
+      const usable = have && have.kid === kid && have.team === team && (have.fp === undefined || have.fp === fp) && now - have.iat < JWT_REUSE_SECONDS;
       // A forced renewal still waits out Apple's 20 minute minimum.
       if (usable && !(force && now - have.iat > JWT_MIN_AGE_SECONDS)) return (this.cached = have);
       const unsigned = `${enc({ alg: 'ES256', kid })}.${enc({ iss: team, iat: now })}`;
       const sig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, await this.key, new TextEncoder().encode(unsigned));
-      const made: StoredJwt = { jwt: `${unsigned}.${b64u(sig)}`, iat: now, kid, team };
+      const made: StoredJwt = { jwt: `${unsigned}.${b64u(sig)}`, iat: now, kid, team, fp };
       await this.storage.put('apns_jwt', made);
       return (this.cached = made);
     })();
@@ -117,7 +121,8 @@ export class Apns {
     };
     const t = await this.token(false);
     const first = await once(t);
-    if (first.status === 403 && first.reason === 'ExpiredProviderToken' && now - t.iat > JWT_MIN_AGE_SECONDS) {
+    const staleJwt = first.reason === 'ExpiredProviderToken' || first.reason === 'InvalidProviderToken';
+    if (first.status === 403 && staleJwt && now - t.iat > JWT_MIN_AGE_SECONDS) {
       return once(await this.token(true));
     }
     return first;

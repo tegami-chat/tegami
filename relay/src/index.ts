@@ -65,6 +65,9 @@
 import { DurableObject } from 'cloudflare:workers';
 import { verifyEvent, type NostrEvent } from 'nostr-tools/pure';
 
+import { readText } from './body';
+import { isEvent } from './event';
+import { Buckets, DayCounter, IpBuckets, IpDayCounter, setLimiterMax, trimOldest, type Rate } from './limits';
 import { AI_PER_MINUTE, AiKeys, HELD_OWNER_BANNED, HELD_OWNER_DELETED, checkAiCard } from './ai';
 import { Members, turnstileOk, type Member } from './members';
 import { Apns, type ApnsEnv } from './apns';
@@ -181,8 +184,6 @@ const STRANGER_PUSH_PER_HOUR = 20;
 // friends together. The message is still delivered; only the ring is skipped. Memory only.
 const FRIEND_PUSH_PER_PAIR: Rate = { burst: 10, perSecond: 10 / 60 };
 const FRIEND_PUSH_PER_HOUR: Rate = { burst: 300, perSecond: 300 / 3600 };
-// Most keys tracked in memory by a limiter before the oldest are dropped (a bounded Map, never a full reset).
-const LIMITER_MAX_KEYS = 50_000;
 // Bytes one key may upload in a day (memory only), on top of the burst limit above: stops slow, steady filling of storage.
 const FILE_BYTES_PER_KEY_PER_DAY = 200e6;
 // Envelopes from keys registered without an invite, waiting for one person. Their app
@@ -211,150 +212,6 @@ const CORS = {
   'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-SHA-256, If-Match, X-Tegami-Member',
   'Access-Control-Max-Age': '86400',
 };
-
-// Most keys tracked in memory by a limiter. Tests (DEV_LOCAL) may lower it with X-Test-Table-Max.
-let limiterMax = LIMITER_MAX_KEYS;
-
-/**
- * Makes room once a Map holds more than limiterMax entries (down to 90%). Entries that limit nothing right now
- * (`idle`: a bucket that is full again, a count from an earlier day) go first; only when there are not enough of
- * them, the oldest records that are not refusing anything (`limiting`: a used-up bucket) go next, and the records that
- * are refusing something right now go last. Someone who makes a record for every address they can reach cannot
- * push out the records of addresses that are used up.
- */
-function trimOldest<V>(m: Map<string, V>, idle?: (v: V) => boolean, limiting?: (v: V) => boolean) {
-  if (m.size <= limiterMax) return;
-  let drop = m.size - (limiterMax - Math.ceil(limiterMax / 10));
-  const pass = (pick: (v: V) => boolean) => {
-    for (const [k, v] of m) {
-      if (drop <= 0) return;
-      if (pick(v)) {
-        m.delete(k);
-        drop--;
-      }
-    }
-  };
-  if (idle) pass(idle);
-  if (limiting) pass((v) => !limiting(v));
-  pass(() => true);
-}
-
-type Rate = { burst: number; perSecond: number };
-
-/** Token bucket: `burst` sends at once, refilling at `perSecond`. `over` replaces both (tests, per-call limits). */
-class Buckets {
-  private b = new Map<string, { tokens: number; at: number }>();
-  constructor(private burst: number, private perSecond: number) {}
-  private level(key: string, over?: Rate) {
-    const burst = over?.burst ?? this.burst;
-    const per = over?.perSecond ?? this.perSecond;
-    const t = Date.now() / 1000;
-    const cur = this.b.get(key) ?? { tokens: burst, at: t };
-    cur.tokens = Math.min(burst, cur.tokens + (t - cur.at) * per);
-    cur.at = t;
-    return { cur, burst, per };
-  }
-  private store(key: string, cur: { tokens: number; at: number }, burst: number, per: number) {
-    this.b.delete(key); // re-insert so the least recently used keys are the ones dropped
-    this.b.set(key, cur);
-    // A full bucket limits nothing, so it is the first to go when the table is full.
-    const now = () => Date.now() / 1000;
-    trimOldest(
-      this.b,
-      (v) => v.tokens + (now() - v.at) * per >= burst,
-      (v) => v.tokens + (now() - v.at) * per < 1,
-    );
-  }
-  /** Whether `cost` could be taken now. Takes nothing. */
-  can(key: string, cost = 1, over?: Rate): boolean {
-    const { cur, burst, per } = this.level(key, over);
-    this.store(key, cur, burst, per);
-    return cur.tokens >= cost;
-  }
-  take(key: string, cost = 1, over?: Rate): boolean {
-    const { cur, burst, per } = this.level(key, over);
-    this.store(key, cur, burst, per); // memory guard; a dropped bucket only errs towards allowing, and only for idle keys
-    if (cur.tokens < cost) return false;
-    cur.tokens -= cost;
-    return true;
-  }
-  /** For a budget that may run into debt: takes `n` even if that leaves less than nothing (down to -burst). */
-  charge(key: string, n: number, over?: Rate) {
-    const { cur, burst, per } = this.level(key, over);
-    cur.tokens = Math.max(-burst, cur.tokens - n);
-    this.store(key, cur, burst, per);
-  }
-  /** Whether anything is left (above zero). Takes nothing. */
-  hasSome(key: string, over?: Rate): boolean {
-    const { cur, burst, per } = this.level(key, over);
-    this.store(key, cur, burst, per);
-    return cur.tokens > 0;
-  }
-}
-
-/** The address blocks a limit counts: the address (its /64 for IPv6), and for IPv6 also its /48 and /32. */
-function ipLevels(ip: string): string[] {
-  if (!ip.includes(':')) return [ip];
-  const g = ip.split(':');
-  return [ip, g.slice(0, 3).join(':'), g.slice(0, 2).join(':')];
-}
-/** How much looser each level is than the /64 (or the IPv4 address). */
-const IP_LEVEL_SCALE = [1, 4, 16];
-const scaled = (r: Rate, i: number): Rate => ({ burst: r.burst * IP_LEVEL_SCALE[i], perSecond: r.perSecond * IP_LEVEL_SCALE[i] });
-
-/** A limit per network address: the /64 level plus, for IPv6, a 4 times looser /48 and 16 times looser /32. Any one used up refuses. */
-class IpBuckets {
-  private b: Buckets[];
-  constructor(burst: number, perSecond: number) {
-    this.b = IP_LEVEL_SCALE.map((k) => new Buckets(burst * k, perSecond * k));
-  }
-  take(ip: string, cost = 1): boolean {
-    const keys = ipLevels(ip);
-    if (!keys.every((k, i) => this.b[i].can(k, cost))) return false;
-    keys.forEach((k, i) => this.b[i].take(k, cost));
-    return true;
-  }
-  /** A budget run into debt (see Buckets.charge): is anything left, and take `n`. `over` is the /64 level's limit. */
-  hasSome(ip: string, over: Rate): boolean {
-    return ipLevels(ip).every((k, i) => this.b[i].hasSome(k, scaled(over, i)));
-  }
-  charge(ip: string, n: number, over: Rate) {
-    ipLevels(ip).forEach((k, i) => this.b[i].charge(k, n, scaled(over, i)));
-  }
-}
-
-/** Counts per key for the current UTC day, in memory only. `take` adds `n` unless that would pass `limit`. */
-class DayCounter {
-  private m = new Map<string, { day: number; n: number }>();
-  take(key: string, limit: number, n = 1): boolean {
-    const day = Math.floor(Date.now() / 86_400_000);
-    let cur = this.m.get(key);
-    if (!cur || cur.day !== day) cur = { day, n: 0 };
-    this.m.delete(key);
-    this.m.set(key, cur);
-    // A count from an earlier day limits nothing: it goes first when the table is full.
-    trimOldest(this.m, (v) => v.day !== Math.floor(Date.now() / 86_400_000));
-    if (cur.n + n > limit) return false;
-    cur.n += n;
-    return true;
-  }
-  /** The count for this key today, without adding anything. */
-  peek(key: string): number {
-    const cur = this.m.get(key);
-    return cur && cur.day === Math.floor(Date.now() / 86_400_000) ? cur.n : 0;
-  }
-}
-
-/** A daily count per network address, with the same looser /48 and /32 levels as IpBuckets. */
-class IpDayCounter {
-  private d = IP_LEVEL_SCALE.map(() => new DayCounter());
-  take(ip: string, limit: number): boolean {
-    const keys = ipLevels(ip);
-    if (!keys.every((k, i) => this.d[i].peek(k) + 1 <= limit * IP_LEVEL_SCALE[i])) return false;
-    keys.forEach((k, i) => this.d[i].take(k, limit * IP_LEVEL_SCALE[i]));
-    return true;
-  }
-}
 
 /** The address a request came from. Tests (DEV_LOCAL) may pose as another address with X-Test-Ip. */
 function clientIp(req: Request, env: Env): string {
@@ -511,12 +368,31 @@ function expired(ev: NostrEvent) {
 
 function matches(f: Filter, ev: NostrEvent) {
   if (expired(ev)) return false;
-  if (f.ids && !f.ids.includes(ev.id)) return false;
-  if (f.kinds && !f.kinds.includes(ev.kind)) return false;
+  // A connection's saved filters may be older than the checks in onReq: a malformed list matches nothing.
+  if (f.ids !== undefined && !(Array.isArray(f.ids) && f.ids.includes(ev.id))) return false;
+  if (f.kinds !== undefined && !(Array.isArray(f.kinds) && f.kinds.includes(ev.kind))) return false;
   if (f.since && ev.created_at < f.since) return false;
   if (f.until && ev.created_at > f.until) return false;
-  if (f['#p'] && !ev.tags.some((t) => t[0] === 'p' && f['#p']!.includes(t[1]))) return false;
+  const to = f['#p'];
+  if (to !== undefined && !(Array.isArray(to) && ev.tags.some((t) => t[0] === 'p' && to.includes(t[1])))) return false;
   return true;
+}
+
+/**
+ * Whether the relay address signed in a login (NIP-42) is this relay, so a login made for another relay
+ * is not accepted here. In tests it may also be this machine or a home network address (a phone).
+ */
+function ownRelay(url: string | undefined, devLocal: boolean): boolean {
+  let u: URL;
+  try {
+    u = new URL(url ?? '');
+  } catch {
+    return false;
+  }
+  if (u.protocol !== 'ws:' && u.protocol !== 'wss:') return false;
+  if (u.hostname === 'relay.tegami.chat') return true;
+  if (!devLocal) return false;
+  return ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname) || /^(10\.\d+|192\.168|172\.(1[6-9]|2\d|3[01]))\.\d+\.\d+$/.test(u.hostname);
 }
 
 export class Relay extends DurableObject<Env> {
@@ -542,6 +418,35 @@ export class Relay extends DurableObject<Env> {
   backupNewDay = new IpDayCounter();
   uploadDay = new DayCounter();
   stats: Stats;
+
+  // Every counter and bucket above and below, for tidy(). A new one must be added here.
+  private limiters() {
+    return [
+      this.ipRate, this.keyRate, this.reqIp, this.reqKey, this.rowsKey, this.rowsIp,
+      this.senderBytesDay, this.treeBytesDay, this.backupTreeDay, this.joinTreeDay,
+      this.friendPair, this.friendHour, this.pairDay, this.strangerDay, this.backupNewDay, this.uploadDay,
+      this.aiMinute, this.openJoinRate, this.registerRate, this.adminRate, this.reportRate,
+      this.turnKeyRate, this.turnIpRate, this.deleteRate, this.ipBytes, this.keyBytes, this.crashRate,
+      this.backupWriteRate, this.backupReadRate, this.wrapWriteRate, this.wrapReadRate, this.pushRate,
+    ];
+  }
+
+  private tidiedAt = 0;
+
+  /**
+   * Drops from memory what no longer limits anything, once an hour and when the UTC day changes, so that
+   * who wrote to whom is not kept longer than the privacy policy says.
+   */
+  tidy() {
+    const t = Date.now();
+    if (Math.floor(t / 86_400_000) === Math.floor(this.tidiedAt / 86_400_000) && t - this.tidiedAt < 3_600_000) return;
+    this.tidiedAt = t;
+    for (const l of this.limiters()) l.sweep();
+    for (const [k, at] of this.lastPush) if (t - at > 3000) this.lastPush.delete(k);
+    for (const [k, at] of this.strangerPairPush) if (t - at > 3_600_000) this.strangerPairPush.delete(k);
+    const hour = Math.floor(t / 3_600_000);
+    for (const [k, h] of this.strangerHourPush) if (h.hour !== hour) this.strangerHourPush.delete(k);
+  }
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -616,14 +521,15 @@ export class Relay extends DurableObject<Env> {
     const ip = ipGroup(req.headers.get('X-Tegami-IP') ?? 'unknown');
     const path = new URL(req.url).pathname;
     // Tests only (DEV_LOCAL): how many entries a limiter's table holds before it drops some. 0 puts it back.
-    if (this.devLocal && req.headers.has('X-Test-Table-Max')) limiterMax = Number(req.headers.get('X-Test-Table-Max')) || LIMITER_MAX_KEYS;
+    if (this.devLocal && req.headers.has('X-Test-Table-Max')) setLimiterMax(Number(req.headers.get('X-Test-Table-Max')));
+    this.tidy();
     if (path === '/upload') return this.upload(req, ip);
     if (path === '/stamp') return this.stampPut(req, ip);
     const stamp = path.match(STAMP_PATH);
     if (stamp) return this.stampDelete(req, stamp[1]);
     if (path === '/push') return this.pushRoute(req, ip);
     if (path === '/register') return this.registerRoute(req, ip);
-    if (path === '/admin') return this.adminRoute(req);
+    if (path === '/admin') return this.adminRoute(req, ip);
     if (path === '/report') return this.reportRoute(req, ip);
     if (path === '/turn') return this.turnRoute(req, ip);
     if (path === '/account') return this.accountRoute(req, ip);
@@ -699,8 +605,8 @@ export class Relay extends DurableObject<Env> {
   async registerRoute(req: Request, ip: string): Promise<Response> {
     const fail = (status: number, error: string) => Response.json({ error }, { status, headers: CORS });
     if (!this.registerRate.take(ip)) return fail(429, 'rate-limited');
-    const body = await req.text();
-    if (body.length > 4096) return fail(413, 'too large');
+    const body = await readText(req, 4096 * 3);
+    if (body === null || body.length > 4096) return fail(413, 'too large');
     const pubkey = await nip98(req, body, this.signedFor('/register'));
     if (!pubkey) return fail(401, 'auth-required');
     let ask: { invite?: unknown; turnstile?: unknown; ai_card?: unknown };
@@ -756,6 +662,9 @@ export class Relay extends DurableObject<Env> {
     };
   }
 
+  // Only refused /admin requests count, so the operator is never slowed: 20 at once, then one every 10 seconds.
+  adminRate = new IpBuckets(20, 0.1);
+
   /**
    * POST /admin, signed (NIP-98) by an operator key. Body: {action, pubkey, invitees?, per_day?}.
    * {action: 'reports'} lists the latest reports; with pubkey, the reports about that key.
@@ -763,11 +672,16 @@ export class Relay extends DurableObject<Env> {
    * {action: 'ais'} owners of AI keys with how many each has; with pubkey (an owner), that owner's
    * AI keys. {action: 'ai-limit', pubkey: <owner>, per_day} changes one owner's daily AI total.
    */
-  async adminRoute(req: Request): Promise<Response> {
-    const body = await req.text();
+  async adminRoute(req: Request, ip: string): Promise<Response> {
+    if (!this.adminRate.can(ip)) return new Response('rate-limited', { status: 429, headers: CORS });
+    const body = await readText(req, 4096 * 3);
+    if (body === null || body.length > 4096) return new Response('too large', { status: 413, headers: CORS });
     const signer = await nip98(req, body, this.signedFor('/admin'));
     const admins = (this.env.ADMIN_PUBKEYS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-    if (!signer || !admins.includes(signer)) return new Response('restricted', { status: 403, headers: CORS });
+    if (!signer || !admins.includes(signer)) {
+      this.adminRate.take(ip);
+      return new Response('restricted', { status: 403, headers: CORS });
+    }
     let a: { action?: unknown; pubkey?: unknown; invitees?: unknown; per_day?: unknown };
     try {
       a = JSON.parse(body);
@@ -812,9 +726,9 @@ export class Relay extends DurableObject<Env> {
   async reportRoute(req: Request, ip: string): Promise<Response> {
     const fail = (status: number, error: string) => Response.json({ error }, { status, headers: CORS });
     if (!this.reportRate.take(ip)) return fail(429, 'rate-limited');
-    const body = await req.text();
     // 20 messages of 2000 characters, with room for JSON escapes.
-    if (body.length > 128 * 1024) return fail(413, 'too large');
+    const body = await readText(req, 128 * 1024 * 3);
+    if (body === null || body.length > 128 * 1024) return fail(413, 'too large');
     const reporter = await nip98(req, body, this.signedFor('/report'));
     if (!reporter) return fail(401, 'auth-required');
     let parsed: unknown;
@@ -847,8 +761,8 @@ export class Relay extends DurableObject<Env> {
     const fail = (status: number, error: string) => Response.json({ error }, { status, headers: CORS });
     if (!turnConfigured(this.env)) return fail(503, 'turn-not-configured');
     if (!this.turnIpRate.take(ip)) return fail(429, 'rate-limited');
-    const body = await req.text();
-    if (body.length > 1024) return fail(413, 'too large');
+    const body = await readText(req, 1024 * 3);
+    if (body === null || body.length > 1024) return fail(413, 'too large');
     const pubkey = await nip98(req, body, this.signedFor('/turn'));
     if (!pubkey) return fail(401, 'auth-required');
     const m = this.members.get(pubkey);
@@ -872,8 +786,8 @@ export class Relay extends DurableObject<Env> {
     const fail = (status: number, error: string) => Response.json({ error }, { status, headers: CORS });
     if (req.method !== 'DELETE') return fail(405, 'method not allowed');
     if (!this.deleteRate.take(ip)) return fail(429, 'rate-limited');
-    const body = await req.text();
-    if (body.length > 1024) return fail(413, 'too large');
+    const body = await readText(req, 1024 * 3);
+    if (body === null || body.length > 1024) return fail(413, 'too large');
     const pubkey = await nip98(req, body, this.signedFor('/account'));
     if (!pubkey) return fail(401, 'auth-required');
     let ask: { delete?: unknown };
@@ -885,12 +799,11 @@ export class Relay extends DurableObject<Env> {
     // The body says what is asked, so a signature made for something else cannot delete.
     if (ask?.delete !== 'account') return fail(400, 'invalid: body must be {"delete":"account"}');
     const already = this.members.deleted(pubkey);
+    // Everything in the database and in memory goes first, with no await in between: whatever arrives while
+    // the files are being deleted then meets an account that is already gone.
     const envelopes = this.sql.exec('DELETE FROM events WHERE p = ?', pubkey).rowsWritten;
     const shas = this.sql.exec('SELECT sha FROM stamps WHERE pubkey = ?', pubkey).toArray().map((r) => r.sha as string);
     this.sql.exec('DELETE FROM stamps WHERE pubkey = ?', pubkey);
-    for (const sha of shas) {
-      if (!this.sql.exec('SELECT 1 FROM stamps WHERE sha = ?', sha).toArray().length) await this.env.STAMPS.delete(sha);
-    }
     const push = this.sql.exec('DELETE FROM push_devices WHERE pubkey = ?', pubkey).rowsWritten;
     this.pendingMessages.delete(pubkey);
     this.members.markDeleted(pubkey);
@@ -905,7 +818,21 @@ export class Relay extends DurableObject<Env> {
         // Already closed.
       }
     }
+    let failed = 0;
+    for (const sha of shas) {
+      try {
+        if (!this.stampKept(sha)) await this.env.STAMPS.delete(sha);
+      } catch {
+        failed++;
+      }
+    }
+    if (failed) console.warn(`stamp files not deleted: ${failed}`);
     return Response.json({ deleted: true, already, envelopes, stamps: shas.length, push, ais }, { headers: CORS });
+  }
+
+  /** Whether any key keeps this stamp. */
+  stampKept(sha: string): boolean {
+    return this.sql.exec('SELECT 1 FROM stamps WHERE sha = ?', sha).toArray().length > 0;
   }
 
   ipBytes = new IpBuckets(FILE_RATE.ip.burst, FILE_RATE.ip.perSecond);
@@ -919,14 +846,15 @@ export class Relay extends DurableObject<Env> {
    */
   async crash(req: Request, ip: string): Promise<Response> {
     if (!this.crashRate.take(ip)) return new Response(null, { status: 429, headers: CORS });
-    const text = await req.text();
-    if (text.length > 8192) return new Response(null, { status: 413, headers: CORS });
+    const text = await readText(req, 8192 * 3);
+    if (text === null || text.length > 8192) return new Response(null, { status: 413, headers: CORS });
     let r: Record<string, unknown>;
     try {
       r = JSON.parse(text);
     } catch {
       return new Response(null, { status: 400, headers: CORS });
     }
+    if (!r || typeof r !== 'object' || Array.isArray(r)) return new Response(null, { status: 400, headers: CORS });
     const str = (v: unknown, n: number) => (typeof v === 'string' ? v.slice(0, n) : '');
     console.log(
       JSON.stringify({
@@ -950,6 +878,7 @@ export class Relay extends DurableObject<Env> {
     } catch {
       return fail(401, 'auth-required: missing upload authorization');
     }
+    if (!isEvent(auth)) return fail(401, 'auth-required: invalid upload authorization');
     const tag = (name: string) => auth?.tags?.find((t) => t[0] === name)?.[1];
     const expiration = Number(tag('expiration') ?? 0);
     if (auth?.kind !== 24242 || tag('t') !== 'upload' || expiration < now() || !verifyEvent(auth)) {
@@ -989,8 +918,9 @@ export class Relay extends DurableObject<Env> {
     } catch {
       return null;
     }
-    const tag = (name: string) => auth?.tags?.find((x) => x[0] === name)?.[1];
-    if (auth?.kind !== 24242 || tag('t') !== t || Number(tag('expiration') ?? 0) < now() || !verifyEvent(auth)) return null;
+    if (!isEvent(auth)) return null;
+    const tag = (name: string) => auth.tags.find((x) => x[0] === name)?.[1];
+    if (auth.kind !== 24242 || tag('t') !== t || Number(tag('expiration') ?? 0) < now() || !verifyEvent(auth)) return null;
     return auth;
   }
 
@@ -1016,12 +946,28 @@ export class Relay extends DurableObject<Env> {
     if (body.byteLength !== size) return fail(400, 'invalid: size mismatch');
     const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', body))].map((b) => b.toString(16).padStart(2, '0')).join('');
     if (!auth.tags.some((x) => x[0] === 'x' && x[1] === hash)) return fail(401, 'auth-required: hash not authorized');
-    const mine = this.sql.exec('SELECT 1 FROM stamps WHERE sha = ? AND pubkey = ?', hash, auth.pubkey).toArray().length > 0;
-    if (!mine) {
-      const held = Number(this.sql.exec('SELECT COUNT(*) AS n FROM stamps WHERE pubkey = ?', auth.pubkey).one().n);
-      if (held >= MAX_STAMPS_PER_KEY) return fail(429, `rate-limited: up to ${MAX_STAMPS_PER_KEY} stamps per key`);
-    }
+    const full = () => {
+      const mine = this.sql.exec('SELECT 1 FROM stamps WHERE sha = ? AND pubkey = ?', hash, auth.pubkey).toArray().length > 0;
+      return !mine && Number(this.sql.exec('SELECT COUNT(*) AS n FROM stamps WHERE pubkey = ?', auth.pubkey).one().n) >= MAX_STAMPS_PER_KEY;
+    };
+    const tooMany = `rate-limited: up to ${MAX_STAMPS_PER_KEY} stamps per key`;
+    if (full()) return fail(429, tooMany);
     await this.env.STAMPS.put(hash, body);
+    // Checked again: the account may have been deleted or stopped, or other uploads kept, during the await.
+    const still = this.members.get(auth.pubkey);
+    const refused: [number, string] | null = this.members.deleted(auth.pubkey)
+      ? [403, 'deleted: this account was deleted']
+      : !still
+        ? [403, 'restricted: register first (POST /register)']
+        : still.banned
+          ? [403, 'blocked: this key is stopped']
+          : full()
+            ? [429, tooMany]
+            : null;
+    if (refused) {
+      if (!this.stampKept(hash)) await this.env.STAMPS.delete(hash);
+      return fail(...refused);
+    }
     this.sql.exec('INSERT OR REPLACE INTO stamps (sha, pubkey, size, created_at) VALUES (?, ?, ?, ?)', hash, auth.pubkey, size, now());
     const base = new URL(req.url).origin;
     return Response.json({ url: `${base}/stamp/${hash}`, sha256: hash, size, type: 'application/octet-stream', uploaded: now() }, { headers: CORS });
@@ -1057,8 +1003,8 @@ export class Relay extends DurableObject<Env> {
       return new Response(row.data as string, { headers: { ...CORS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
     }
     if (!this.backupWriteRate.take(ip)) return fail(429, 'rate-limited');
-    if (Number(req.headers.get('Content-Length') ?? 0) > MAX_BACKUP_BYTES) return fail(413, 'too large: backups up to 64 KB');
-    const body = await req.text();
+    const body = await readText(req, MAX_BACKUP_BYTES);
+    if (body === null) return fail(413, 'too large: backups up to 64 KB');
     if (new TextEncoder().encode(body).length > MAX_BACKUP_BYTES) return fail(413, 'too large: backups up to 64 KB');
     // The signed URL: the public address (wrangler dev rewrites the host, so tests sign localhost).
     const local = /^http:\/\/(localhost|127\.0\.0\.1):\d+\/backup\/([0-9a-f]{64})$/;
@@ -1124,8 +1070,8 @@ export class Relay extends DurableObject<Env> {
       return new Response(row.data as string, { headers: { ...CORS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
     }
     if (!this.wrapWriteRate.take(ip)) return fail(429, 'rate-limited');
-    if (Number(req.headers.get('Content-Length') ?? 0) > MAX_WRAP_BYTES) return fail(413, 'too large: wraps up to 4 KB');
-    const body = await req.text();
+    const body = await readText(req, MAX_WRAP_BYTES);
+    if (body === null) return fail(413, 'too large: wraps up to 4 KB');
     if (new TextEncoder().encode(body).length > MAX_WRAP_BYTES) return fail(413, 'too large: wraps up to 4 KB');
     const local = /^http:\/\/(localhost|127\.0\.0\.1):\d+\/wrap\/([0-9a-f]{64})$/;
     const signedFor = (u: string) => u === `https://relay.tegami.chat/wrap/${id}` || (this.devLocal && local.exec(u)?.[2] === id);
@@ -1165,8 +1111,8 @@ export class Relay extends DurableObject<Env> {
   async pushRoute(req: Request, ip: string): Promise<Response> {
     const fail = (status: number, why: string) => new Response(why, { status, headers: CORS });
     if (!this.pushRate.take(ip)) return fail(429, 'rate-limited');
-    const body = await req.text();
-    if (body.length > 4096) return fail(413, 'too large');
+    const body = await readText(req, 4096 * 3);
+    if (body === null || body.length > 4096) return fail(413, 'too large');
     let parsed: { endpoint?: unknown; keys?: unknown; apns?: unknown; tag?: unknown } | null = null;
     try {
       parsed = JSON.parse(body) ?? {};
@@ -1188,7 +1134,8 @@ export class Relay extends DurableObject<Env> {
     if (!parsed || typeof parsed !== 'object') return fail(400, 'invalid json');
     if (isApns) {
       if (!this.apns) return fail(503, 'apns is not set up');
-      if (this.members.deleted(pubkey)) return fail(403, 'deleted: this account was deleted');
+      const refused = this.pushRefused(pubkey);
+      if (refused) return fail(403, refused);
       if (!apnsPair(parsed)) return fail(400, 'invalid: apns token or tag');
       this.sql.exec(
         'INSERT OR REPLACE INTO push_devices (endpoint, pubkey, created_at, keys) VALUES (?, ?, ?, ?)',
@@ -1206,7 +1153,8 @@ export class Relay extends DurableObject<Env> {
       this.sql.exec('DELETE FROM push_devices WHERE endpoint = ? AND pubkey = ?', endpoint, pubkey);
       return new Response(null, { status: 204, headers: CORS });
     }
-    if (this.members.deleted(pubkey)) return fail(403, 'deleted: this account was deleted');
+    const refused = this.pushRefused(pubkey);
+    if (refused) return fail(403, refused);
     if (keys !== undefined && !validKeys(keys)) return fail(400, 'invalid: push keys');
     this.sql.exec(
       'INSERT OR REPLACE INTO push_devices (endpoint, pubkey, created_at, keys) VALUES (?, ?, ?, ?)',
@@ -1217,6 +1165,14 @@ export class Relay extends DurableObject<Env> {
     );
     this.trimDevices(pubkey);
     return new Response(null, { status: 204, headers: CORS });
+  }
+
+  /** Why this key may not turn notifications on, if it may not. Turning them off is always allowed. */
+  pushRefused(pubkey: string): string | null {
+    if (this.members.deleted(pubkey)) return 'deleted: this account was deleted';
+    const m = this.members.get(pubkey);
+    if (!m) return 'restricted: register first (POST /register)';
+    return m.banned ? 'blocked: this key is stopped' : null;
   }
 
   /** Keeps the newest MAX_DEVICES for this key. */
@@ -1331,8 +1287,10 @@ export class Relay extends DurableObject<Env> {
           const keys = r.keys ? (JSON.parse(r.keys as string) as PushKeys) : null;
           const status = await this.vapid.send(endpoint, payload, keys);
           if (status === 404 || status === 410) this.sql.exec('DELETE FROM push_devices WHERE endpoint = ?', endpoint);
-        } catch {
-          // The push service is unreachable; try again with the next message.
+        } catch (e) {
+          // The push service is unreachable; try again with the next message. Only the kind of error is
+          // logged: the message could name the address.
+          console.warn(`push failed: ${e instanceof Error ? e.name : 'unknown'}`);
         }
       }),
     );
@@ -1343,6 +1301,7 @@ export class Relay extends DurableObject<Env> {
   }
 
   async alarm() {
+    this.tidy();
     // received_at, not created_at: NIP-59 wraps carry a randomized past created_at.
     this.sql.exec('DELETE FROM events WHERE received_at < ?', now() - RETENTION_SECONDS);
     this.deleteExpired();
@@ -1354,6 +1313,7 @@ export class Relay extends DurableObject<Env> {
   }
 
   async webSocketMessage(ws: WebSocket, data: string | ArrayBuffer) {
+    this.tidy();
     const text = typeof data === 'string' ? data : new TextDecoder().decode(data);
     if (text.length > MAX_EVENT_BYTES) return this.notice(ws, 'error: message too large');
     let msg: unknown[];
@@ -1391,7 +1351,7 @@ export class Relay extends DurableObject<Env> {
   }
 
   onAuth(ws: WebSocket, att: Attachment, ev: NostrEvent) {
-    const id = ev?.id ?? '';
+    const id = typeof ev?.id === 'string' ? ev.id : '';
     att.authTries = (att.authTries ?? 0) + 1;
     if (att.authTries > MAX_AUTH_ATTEMPTS) {
       ws.send(JSON.stringify(['OK', id, false, 'rate-limited: too many login attempts']));
@@ -1403,9 +1363,10 @@ export class Relay extends DurableObject<Env> {
       return;
     }
     ws.serializeAttachment(att);
-    const tag = (name: string) => ev?.tags?.find((t) => t[0] === name)?.[1];
-    const fresh = Math.abs(now() - (ev?.created_at ?? 0)) <= AUTH_WINDOW_SECONDS;
-    if (!ev || ev.kind !== 22242 || tag('challenge') !== att.challenge || !fresh || !verifyEvent(ev)) {
+    const event = isEvent(ev) ? ev : null;
+    const tag = (name: string) => event?.tags.find((t) => t[0] === name)?.[1];
+    const fresh = Math.abs(now() - (event?.created_at ?? 0)) <= AUTH_WINDOW_SECONDS;
+    if (!event || event.kind !== 22242 || tag('challenge') !== att.challenge || !ownRelay(tag('relay'), this.devLocal) || !fresh || !verifyEvent(event)) {
       ws.send(JSON.stringify(['OK', id, false, 'auth-required: invalid auth event']));
       return;
     }
@@ -1417,12 +1378,13 @@ export class Relay extends DurableObject<Env> {
   }
 
   onEvent(ws: WebSocket, att: Attachment, ev: NostrEvent) {
-    const id = ev?.id ?? '';
+    const id = typeof ev?.id === 'string' ? ev.id : '';
     const reply = (ok: boolean, why = '') => ws.send(JSON.stringify(['OK', id, ok, why]));
     if (!att.pubkey) return reply(false, 'auth-required: log in first');
-    if (!ev || !ALLOWED_KINDS.has(ev.kind)) return reply(false, 'blocked: only private messages are accepted');
+    if (!isEvent(ev)) return reply(false, 'invalid: malformed event');
+    if (!ALLOWED_KINDS.has(ev.kind)) return reply(false, 'blocked: only private messages are accepted');
     const ps = ev.tags.filter((t) => t[0] === 'p');
-    if (ps.length !== 1) return reply(false, 'invalid: exactly one recipient');
+    if (ps.length !== 1 || !ps[0][1]) return reply(false, 'invalid: exactly one recipient');
     const writer = this.members.get(att.pubkey);
     if (!writer) return reply(false, 'restricted: register first (POST /register)');
     if (writer.banned) return reply(false, 'blocked: this key is stopped');
@@ -1511,10 +1473,15 @@ export class Relay extends DurableObject<Env> {
     }
 
     for (const other of this.ctx.getWebSockets()) {
-      const o = other.deserializeAttachment() as Attachment;
-      if (o.pubkey !== p) continue;
-      for (const [subId, filters] of Object.entries(o.subs)) {
-        if (filters.some((f) => matches(f, ev))) other.send(JSON.stringify(['EVENT', subId, open ? { ...ev, tegami_open: 1 } : ev]));
+      // One bad or closing connection must not stop delivery to the others.
+      try {
+        const o = other.deserializeAttachment() as Attachment;
+        if (o.pubkey !== p) continue;
+        for (const [subId, filters] of Object.entries(o.subs)) {
+          if (filters.some((f) => matches(f, ev))) other.send(JSON.stringify(['EVENT', subId, open ? { ...ev, tegami_open: 1 } : ev]));
+        }
+      } catch {
+        // It asks again when it reconnects.
       }
     }
   }
@@ -1531,8 +1498,12 @@ export class Relay extends DurableObject<Env> {
     if (!this.rowsKey.hasSome(att.pubkey, keyRows) || !this.rowsIp.hasSome(att.ip, REQ_ROWS.ip)) {
       return closed('rate-limited: too many messages read, wait a little');
     }
+    const strings = (v: unknown) => v === undefined || (Array.isArray(v) && v.every((x) => typeof x === 'string'));
+    const plain = (v: unknown) => v === null || typeof v !== 'object';
     for (const f of filters) {
-      if (!f || typeof f !== 'object' || (f.kinds !== undefined && !Array.isArray(f.kinds))) return closed('error: invalid filter');
+      if (!f || typeof f !== 'object' || (f.kinds !== undefined && !Array.isArray(f.kinds)) || !strings(f.ids) || !strings(f['#p']) || ![f.since, f.until, f.limit].every(plain)) {
+        return closed('error: invalid filter');
+      }
       const onlyMine = f['#p']?.length === 1 && f['#p'][0] === att.pubkey;
       const onlyWraps = !f.kinds || f.kinds.every((k) => ALLOWED_KINDS.has(k));
       if (!onlyMine || !onlyWraps) return closed('restricted: you can only read messages addressed to you');
@@ -1555,13 +1526,15 @@ export class Relay extends DurableObject<Env> {
     const seen = new Set<string>();
     let rows = 0;
     let bytes = 0;
+    // Rows gone through, whether sent or passed over. Rows left unread by a cap are not counted.
+    let looked = 0;
     for (const f of filters) {
       if (rows >= rowsCap || bytes >= bytesCap) break;
       // Every read has a LIMIT: a filter with no limit (or a negative one) gets 500, and the answer as a whole is cut at rowsCap.
       const asked = Number.isFinite(Number(f.limit)) ? Math.floor(Number(f.limit)) : 500;
       const limit = Math.max(0, Math.min(asked, 500, rowsCap - rows));
       if (!limit || (f.kinds && !f.kinds.includes(1059))) continue;
-      const wanted = Array.isArray(f.ids) ? new Set(f.ids.filter((x) => typeof x === 'string')) : null;
+      const wanted = f.ids ? new Set(f.ids) : null;
       // First only the size of each row (length reads no more than the row's header), then the envelopes that
       // fit one by one: a mailbox of large envelopes is never read into memory whole.
       const found = this.sql
@@ -1576,9 +1549,13 @@ export class Relay extends DurableObject<Env> {
         .toArray();
       for (const row of found) {
         const id = row.id as string;
-        if (seen.has(id) || (wanted && !wanted.has(id))) continue;
+        if (seen.has(id) || (wanted && !wanted.has(id))) {
+          looked++;
+          continue;
+        }
         const n = row.n as number;
         if (rows >= rowsCap || (rows > 0 && bytes + n > bytesCap)) break;
+        looked++;
         const raw = this.sql.exec('SELECT raw FROM events WHERE rowid = ?', row.r as number).toArray()[0]?.raw as string | undefined;
         if (!raw) continue;
         seen.add(id);
@@ -1589,8 +1566,8 @@ export class Relay extends DurableObject<Env> {
       }
     }
     // Pay for what was read. Cut short or not, the answer ends with EOSE; the app asks again for older ones.
-    this.rowsKey.charge(att.pubkey, Math.max(1, rows), keyRows);
-    this.rowsIp.charge(att.ip, Math.max(1, rows), REQ_ROWS.ip);
+    this.rowsKey.charge(att.pubkey, Math.max(1, looked), keyRows);
+    this.rowsIp.charge(att.ip, Math.max(1, looked), REQ_ROWS.ip);
     ws.send(JSON.stringify(['EOSE', subId]));
   }
 }
