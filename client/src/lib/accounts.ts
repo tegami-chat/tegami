@@ -15,6 +15,9 @@
 // views write the list at the same time, so a write merges with what is stored, and a view
 // follows the other views' changes through the "storage" event. Switching asks the shell to show
 // another view (window.tegamiDesktop.showAccount) instead of remounting.
+//
+// Tabs of a browser follow each other's list the same way. A tab whose account was removed in
+// another one closes it and reloads.
 
 import { useEffect, useState, useSyncExternalStore } from 'react';
 
@@ -64,6 +67,7 @@ openFromAddress();
 // A desktop view names its own account. Only this page's memory says so: the stored "current" is the account
 // the next launch shows, which the shell's switch writes (see switchAccount).
 if (desktopView) takeViewFromAddress();
+else watchOtherTabs();
 setStorageAccount(index.current);
 const listeners = new Set<() => void>();
 
@@ -130,6 +134,7 @@ function mergeStored(next: Index, prev: Index, stored: Index | null): AccountEnt
 }
 
 function write(next: Index, persistCurrent?: string) {
+  if (removedElsewhere) return; // the list must not get the removed account back
   if (desktopView) {
     const stored = readStored();
     const list = mergeStored(next, index, stored);
@@ -174,14 +179,47 @@ function takeViewFromAddress() {
   window.addEventListener('storage', (e) => {
     if (e.key !== INDEX) return;
     const stored = readStored();
+    if (stored) takeStored(stored);
+  });
+}
+
+/** Takes in the list another view or tab stored. The account this page shows stays, in the list too. */
+function takeStored(stored: Index) {
+  const mine = index.current;
+  const list = stored.list.some((a) => a.id === mine) ? stored.list : [...stored.list, index.list.find((a) => a.id === mine) ?? { id: mine }];
+  index = { ...stored, current: mine, list, back: index.back };
+  share();
+  for (const fn of listeners) fn();
+  reportToShell();
+}
+
+let removedElsewhere = false; // this tab's account was removed in another tab: it is on its way to reload
+
+/** A browser tab: follow the list as other tabs store it. */
+function watchOtherTabs() {
+  if (typeof window === 'undefined' || !window.addEventListener) return; // the phone apps have no tabs
+  window.addEventListener('storage', (e) => {
+    if (removedElsewhere || e.key !== INDEX) return;
+    const stored = readStored();
     if (!stored) return;
     const mine = index.current;
-    const list = stored.list.some((a) => a.id === mine) ? stored.list : [...stored.list, index.list.find((a) => a.id === mine) ?? { id: mine }];
-    index = { ...stored, current: mine, list, back: index.back };
-    share();
-    for (const fn of listeners) fn();
-    reportToShell();
+    // Removed means: off the list, not one still being added (those have no public key), and its keys gone.
+    // Off the list with its keys still here is only an old list written over a newer one.
+    const removed = !stored.list.some((a) => a.id === mine) && !!index.list.find((a) => a.id === mine)?.pubkey && !hasKey(mine);
+    if (removed) void leaveRemoved(mine);
+    else takeStored(stored);
   });
+}
+
+async function leaveRemoved(id: string) {
+  removedElsewhere = true;
+  closeAtRest(true);
+  setStorageAccount(id); // the same id: this closes every scope, so work under way stores nothing
+  // This tab may have written after the other one removed everything, and after the reload nothing
+  // names this account any more: remove it here too.
+  await Promise.allSettled([forgetAccountRecords(id), forgetAccountFiles(id)]);
+  for (const n of storageNames(id)) remove(n);
+  window.location.reload();
 }
 
 /** Tells the service worker who is who, so a notification can carry the account's name. */

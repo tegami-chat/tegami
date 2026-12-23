@@ -387,9 +387,9 @@ export function closeAtRest(discard = false) {
     if (s.timer !== undefined) clearTimeout(s.timer);
     s.timer = undefined;
     s.dirty.clear();
-    return;
   }
-  const writes = flush(s);
+  // Discarding starts no write, but one already under way ends before the records are removed.
+  const writes = discard ? s.chain : flush(s);
   closing.set(s.account, writes);
   void writes.then(() => {
     if (closing.get(s.account) === writes) closing.delete(s.account);

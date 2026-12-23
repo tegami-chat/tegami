@@ -1,0 +1,564 @@
+// ブラウザのタブを2つ開いた時の一覧の伝わり方と、端末の記録が読めない時の画面を、実際のブラウザで確かめる試験。
+//   1. 片方のタブでログアウトしたアカウントは、もう片方のタブでも閉じ、記録が端末に戻らない
+//   2. 開いていないアカウントのログアウトは、もう片方のタブの一覧だけを変える
+//   3. アカウントを追加している途中のタブは、もう片方の一覧の変化で壊れない
+//   4. 端末の記録が読めない時は、何も書かず、もう一度試せる
+//
+// 使い方：node test/account-tabs-web.test.mjs [--skip-build] [--only=1,3b]
+//   番地は RELAY_PORT（既定 7497）と WEB_PORT（既定 7498）で変える。書き出しに番地が焼き込まれるので、
+//   変えた時は書き出し直す。手元のリレー（dev/relay.mjs、保存はメモリの中だけ）を毎回新しく起動する。
+//   localhost 以外の名前は引けないようにした Chrome を使う。Google Chrome が要る（CHROME_PATH で変えられる）。
+
+import { spawn } from 'node:child_process';
+import { createReadStream, existsSync, statSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { createServer as createNetServer } from 'node:net';
+import { extname, join, resolve } from 'node:path';
+import * as nip19 from 'nostr-tools/nip19';
+import * as nip59 from 'nostr-tools/nip59';
+import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
+import { chromium } from 'playwright-core';
+
+const ROOT = resolve(import.meta.dirname, '..');
+const DIST = join(ROOT, 'dist-test');
+const RELAY_PORT = Number(process.env.RELAY_PORT || 7497);
+const WEB_PORT = Number(process.env.WEB_PORT || 7498);
+const RELAY = `http://localhost:${RELAY_PORT}`;
+const ORIGIN = `http://localhost:${WEB_PORT}`;
+const ONLY = (process.argv.find((a) => a.startsWith('--only='))?.slice(7) ?? '').split(',').filter(Boolean);
+const CHROME =
+  process.env.CHROME_PATH ??
+  [
+    'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/usr/bin/google-chrome',
+  ].find((p) => existsSync(p));
+const AUTH = { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true };
+
+// ---------- 準備 ----------
+
+function assert(cond, msg) {
+  if (!cond) throw new Error(msg);
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const short = (hex) => (hex ? hex.slice(0, 8) : String(hex));
+
+function portFree(port) {
+  const tryOn = (host) =>
+    new Promise((ok) => {
+      const s = createNetServer();
+      s.once('error', (e) => ok(e.code === 'EAFNOSUPPORT' || e.code === 'EADDRNOTAVAIL'));
+      s.listen({ port, host, exclusive: true }, () => s.close(() => ok(true)));
+    });
+  return Promise.all(['0.0.0.0', '127.0.0.1', '::', '::1'].map(tryOn)).then((r) => r.every(Boolean));
+}
+
+function build() {
+  return new Promise((ok, fail) => {
+    const p = spawn('npx', ['expo', 'export', '--platform', 'web', '--output-dir', 'dist-test', '--clear'], {
+      cwd: ROOT,
+      stdio: 'inherit',
+      shell: true,
+      env: {
+        ...process.env,
+        EXPO_NO_DOTENV: '1',
+        EXPO_PUBLIC_TEGAMI_RELAYS: `ws://localhost:${RELAY_PORT}`,
+        EXPO_PUBLIC_TEGAMI_FILES: RELAY,
+        EXPO_PUBLIC_TURNSTILE_SITEKEY: '',
+        EXPO_PUBLIC_TEGAMI_TEST_HOOKS: '1',
+        EXPO_PUBLIC_TEGAMI_AI_STAGE: '3',
+        EXPO_PUBLIC_TEGAMI_AI_FEATURES: '1',
+        EXPO_PUBLIC_TEGAMI_FEEDBACK: getPublicKey(new Uint8Array(32).fill(7)),
+      },
+    });
+    p.on('exit', (code) => (code === 0 ? ok() : fail(new Error(`expo export exited ${code}`))));
+  });
+}
+
+let relay = null;
+async function startRelay() {
+  relay = spawn(process.execPath, ['dev/relay.mjs'], { cwd: ROOT, env: { ...process.env, PORT: String(RELAY_PORT) }, stdio: 'ignore' });
+  for (let i = 0; i < 100; i++) {
+    try {
+      if ((await fetch(`${RELAY}/`)).ok) return;
+    } catch {}
+    await sleep(100);
+  }
+  throw new Error('手元のリレーが起動しなかった');
+}
+
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.ico': 'image/x-icon', '.ttf': 'font/ttf' };
+function serve() {
+  const server = createServer((req, res) => {
+    let file = join(DIST, decodeURIComponent(new URL(req.url, ORIGIN).pathname));
+    if (!file.startsWith(DIST) || !existsSync(file) || statSync(file).isDirectory()) file = join(DIST, 'index.html');
+    res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream' });
+    createReadStream(file).pipe(res);
+  });
+  return new Promise((ok) => server.listen(WEB_PORT, () => ok(server)));
+}
+
+// ---------- ページの操作 ----------
+
+const contexts = new Set();
+// 端末の暗号化した記録の読み取りを失敗させる口。sessionStorage に印がある間のページだけで働き、
+// window.__readable を立てると元に戻る。
+const FAULTS = () => {
+  const get = IDBObjectStore.prototype.get;
+  IDBObjectStore.prototype.get = function (key) {
+    if (sessionStorage.getItem('breakRead') && !window.__readable && this.transaction.db.name === 'tegami-store') {
+      window.__failedReads = (window.__failedReads || 0) + 1;
+      throw new DOMException('broken', 'UnknownError');
+    }
+    return get.call(this, key);
+  };
+};
+
+async function newUser(browser, { prf = false } = {}) {
+  const context = await browser.newContext({ viewport: { width: 390, height: 760 } });
+  contexts.add(context);
+  await context.addInitScript(() => {
+    try {
+      localStorage.setItem('tegami.nameAsked', 'true');
+    } catch {}
+  });
+  await context.addInitScript(FAULTS);
+  const page = await context.newPage();
+  const cdp = await context.newCDPSession(page);
+  await cdp.send('WebAuthn.enable');
+  const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { ...AUTH, hasPrf: prf } });
+  page.on('pageerror', (e) => console.log('    page error:', e.message));
+  page.setDefaultTimeout(20000);
+  await page.goto(ORIGIN + '/');
+  return { context, page, cdp, authenticatorId };
+}
+
+const button = (page, name) => page.getByRole('button', { name, exact: true }).last();
+const text = (page) => page.evaluate(() => document.body.innerText);
+const screen = async (page) => (await text(page)).replace(/\s+/g, ' ').slice(0, 200);
+
+async function waitText(page, s, ms = 15000) {
+  try {
+    await page.waitForFunction((s) => document.body.innerText.includes(s), s, { timeout: ms });
+  } catch {
+    throw new Error(`文字が出ない：${s}（画面：${await screen(page)}）`);
+  }
+}
+
+async function waitOpen(page) {
+  const skip = page.getByRole('heading', { name: 'プロフィールを設定' });
+  const kept = page.getByRole('button', { name: '保管しました', exact: true });
+  for (const end = Date.now() + 20000; Date.now() < end; ) {
+    if (await kept.isVisible().catch(() => false)) await kept.click().catch(() => {});
+    else if (await skip.isVisible().catch(() => false)) {
+      await page.getByPlaceholder('名前', { exact: true }).fill('なまえ').catch(() => {});
+      await button(page, '次へ').click().catch(() => {});
+    } else if (
+      await page
+        .evaluate(() => {
+          const t = document.body.innerText;
+          return !!document.querySelector('[aria-label="友だち追加"], [role="tab"]') && !t.includes('アカウントを作成') && !t.includes('ロックを解除');
+        })
+        .catch(() => false)
+    )
+      return;
+    await page.waitForTimeout(100);
+  }
+  throw new Error(`アカウントが開かない（画面：${await screen(page)}）`);
+}
+
+/** 読み直した後、ロックの画面が出れば解除して待つ。 */
+async function unlockIfAsked(page) {
+  await page.waitForFunction(() => /ロックを解除|友だち|トーク/.test(document.body.innerText), null, { timeout: 15000 });
+  await page.waitForTimeout(300);
+  const lock = page.getByRole('button', { name: 'ロックを解除', exact: true });
+  if (await lock.isVisible().catch(() => false)) await lock.click();
+  await waitOpen(page);
+}
+
+/** いま開いているアカウントの番号、公開鍵と、この端末のアカウントの一覧。 */
+const index = (page) => page.evaluate(() => JSON.parse(localStorage.getItem('tegami.accounts')));
+const prefixOf = (id, first) => (id === first ? 'tegami.' : `tegami@${id}.`);
+
+/** パスキーを使わないアカウントを、いまの最初の画面から作る。 */
+async function createPlain(page) {
+  await button(page, 'アカウントを作成').click();
+  await button(page, 'パスキーを使わずに始める').click();
+  await waitOpen(page);
+}
+
+/** 名前を付けて、自分の公開鍵を読む。 */
+async function nameSelf(page, name) {
+  await page.goto(ORIGIN + '/add');
+  await unlockIfAsked(page).catch(() => {});
+  await waitText(page, 'マイQRコード');
+  if (name) await page.getByPlaceholder('自分の名前').fill(name);
+  const link = (await text(page)).match(/https:\/\/app\.tegami\.chat\/i#\S+/)[0];
+  return nip19.decode(link.match(/npub1[0-9a-z]+/)[0]).data;
+}
+
+/** 鍵だけの友だちを招待のリンクで足し、その人とのトークを開いた状態にする。 */
+async function befriend(page, name) {
+  const secret = generateSecretKey();
+  const hex = getPublicKey(secret);
+  await page.goto(ORIGIN + '/add');
+  // パスキーのアカウントは、開き直すとロックの画面になる。
+  await page.waitForFunction(() => /ロックを解除|マイQRコード/.test(document.body.innerText));
+  const lock = page.getByRole('button', { name: 'ロックを解除', exact: true });
+  if (await lock.isVisible().catch(() => false)) await lock.click();
+  await waitText(page, 'マイQRコード');
+  await page.getByPlaceholder('https://app.tegami.chat/i#npub…').fill(`https://app.tegami.chat/i#${nip19.npubEncode(hex)}&n=${encodeURIComponent(name)}`);
+  await button(page, '追加').click();
+  await page.getByPlaceholder('メッセージ').waitFor();
+  return { secret, hex, name };
+}
+
+async function say(page, words) {
+  await page.getByPlaceholder('メッセージ').fill(words);
+  await button(page, '送る').click();
+  await waitText(page, words);
+}
+
+/** 画面の操作だけで「アカウントを追加」を押す（ページは読み直さない）。アカウントが1つの間は、切り替えのボタンが出ないので設定から。 */
+async function startAdding(page) {
+  await page.getByRole('tab', { name: /^設定/ }).click();
+  await button(page, 'アカウント').click();
+  await button(page, 'アカウントを追加').click();
+}
+
+/** 画面の操作だけで別のアカウントに切り替える（ページは読み直さない）。トークの画面からでも一覧からでもよい。 */
+async function switchTo(page, name) {
+  const back = page.getByRole('button', { name: '戻る', exact: true });
+  if (await page.getByPlaceholder('メッセージ').isVisible().catch(() => false)) await back.last().click();
+  await button(page, 'アカウントを切り替える').click();
+  await page.getByRole('button', { name, exact: true }).first().click();
+  await page.waitForFunction((n) => {
+    const i = JSON.parse(localStorage.getItem('tegami.accounts'));
+    return i.list.find((a) => a.id === i.current)?.name === n;
+  }, name);
+  await waitOpen(page);
+}
+async function openChatFromList(page, name) {
+  await page.getByText(name, { exact: true }).last().click();
+  await page.getByPlaceholder('メッセージ').waitFor();
+}
+
+// ---------- 場合 ----------
+
+const results = [];
+async function test(id, name, fn) {
+  if (ONLY.length && !ONLY.some((o) => id === o || (id.startsWith(o) && /^[a-z]/.test(id.slice(o.length))))) return;
+  const started = Date.now();
+  try {
+    await fn();
+    results.push([id, true]);
+    console.log(`  ok    ${id} ${name}（${Math.round((Date.now() - started) / 1000)}秒）`);
+  } catch (e) {
+    results.push([id, false]);
+    console.log(`  FAIL  ${id} ${name}（${Math.round((Date.now() - started) / 1000)}秒）\n        ${e.message.split('\n').slice(0, 8).join('\n        ')}`);
+  } finally {
+    for (const c of contexts) await c.close().catch(() => {});
+    contexts.clear();
+  }
+}
+
+/** 2つ目のタブ（同じ端末の保存）を開く。 */
+async function secondTab(u) {
+  const page = await u.context.newPage();
+  page.on('pageerror', (e) => console.log('    page error (2):', e.message));
+  page.setDefaultTimeout(20000);
+  // 仮の認証器はタブごと。追加の途中のタブで、本物のパスキーの画面を待たないようにする。
+  const cdp = await u.context.newCDPSession(page);
+  await cdp.send('WebAuthn.enable');
+  await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { ...AUTH, hasPrf: false } });
+  await page.goto(ORIGIN + '/');
+  await waitOpen(page);
+  return page;
+}
+
+/** このアカウントの名前で端末に残っている物（localStorage の名前と、IndexedDB の暗号化した記録の名前）。 */
+const leftOf = (page, id) =>
+  page.evaluate(async (id) => {
+    const wide = ['tegami.accounts', 'tegami.theme', 'tegami.crashReports', 'tegami.filesSealed', 'tegami.pushGone', 'tegami.nameAsked']; // nameAsked は試験がページを開くたびに書く
+    const prefix = id === 'main' ? 'tegami.' : `tegami@${id}.`;
+    const mine = (n) => n.startsWith(prefix) && !wide.includes(n);
+    const names = Object.keys(localStorage).filter(mine);
+    const db = await new Promise((ok, fail) => {
+      const r = indexedDB.open('tegami-store');
+      r.onsuccess = () => ok(r.result);
+      r.onerror = () => fail(r.error);
+    });
+    const keys = await new Promise((ok, fail) => {
+      const r = db.transaction('records').objectStore('records').getAllKeys();
+      r.onsuccess = () => ok(r.result);
+      r.onerror = () => fail(r.error);
+    });
+    db.close();
+    return { names, records: keys.filter(mine) };
+  }, id);
+
+/** A（最初のアカウント）と B（追加したアカウント）を作り、A を開いた状態にする。 */
+async function twoAccounts(u) {
+  const p = u.page;
+  await createPlain(p);
+  await nameSelf(p, 'テストA');
+  await befriend(p, 'ともだちC');
+  await say(p, 'Aの元の手紙');
+  const a = (await index(p)).current;
+  await p.goto(ORIGIN + '/');
+  await waitOpen(p);
+  await startAdding(p);
+  await createPlain(p);
+  await nameSelf(p, 'テストB');
+  await befriend(p, 'ともだちD');
+  await say(p, 'Bの元の手紙');
+  const b = (await index(p)).current;
+  assert(a !== b, '準備：2つ目のアカウントができていない');
+  await p.goto(ORIGIN + '/');
+  await waitOpen(p);
+  await switchTo(p, 'テストA');
+  return { a, b };
+}
+
+async function logoutOpen(page) {
+  await page.goto(ORIGIN + '/settings/account');
+  await button(page, 'ログアウト').click();
+  await page.getByTestId('dialog').getByRole('button', { name: 'ログアウト', exact: true }).click();
+}
+
+const gone = (page, id) =>
+  page.waitForFunction((id) => !JSON.parse(localStorage.getItem('tegami.accounts')).list.some((a) => a.id === id), id, { timeout: 20000 });
+
+// ----- 1. 開いているアカウントが、ほかのタブで消される -----
+
+async function removedElsewhere(browser, which) {
+  const u = await newUser(browser);
+  const p = u.page;
+  let id;
+  if (which === 'added') {
+    ({ b: id } = await twoAccounts(u));
+    await switchTo(p, 'テストB');
+  } else {
+    await createPlain(p);
+    await nameSelf(p, 'テストA');
+    await befriend(p, 'ともだちC');
+    await say(p, 'Aの元の手紙');
+    id = (await index(p)).current;
+    await p.goto(ORIGIN + '/');
+    await waitOpen(p);
+  }
+  const q = await secondTab(u);
+  const before = await leftOf(q, id);
+  assert(before.records.length && before.names.length, `準備：記録が無い ${JSON.stringify(before)}`);
+  // 2つ目のタブは、消される間も保存を続ける（受信などで記録を書くのと同じ）。
+  await q.evaluate((id) => {
+    window.__sameLoad = true;
+    const name = (id === 'main' ? 'tegami.' : `tegami@${id}.`) + 'messages';
+    let n = 0;
+    setInterval(() => __tegamiStore.setItem(name, JSON.stringify([{ id: String(n++), peer: 'x', from: 'x', text: 'あとから書いた', at: 1 }])), 5);
+  }, id);
+  await logoutOpen(p);
+  await gone(p, id);
+  try {
+    await q.waitForFunction(() => !window.__sameLoad, null, { timeout: 10000 });
+  } catch {
+    throw new Error(`もう片方のタブが読み直されない。端末に残った物：${JSON.stringify(await leftOf(q, id))}`);
+  }
+  await q.waitForTimeout(2000);
+  const left = await leftOf(q, id);
+  assert(!left.names.length && !left.records.length, `消したアカウントの記録が端末に戻った：${JSON.stringify(left)}`);
+  assert(!(await index(q)).list.some((a) => a.id === id), '消したアカウントが一覧に戻った');
+  const shown = await text(q);
+  assert(!shown.includes('あとから書いた'), '消したアカウントの画面が残っている');
+}
+
+// ----- 2. 開いていないアカウントが消される -----
+
+async function otherRemoved(browser) {
+  const u = await newUser(browser);
+  const p = u.page;
+  const { a, b } = await twoAccounts(u);
+  const q = await secondTab(u);
+  await q.evaluate(() => (window.__sameLoad = true));
+  const switcher = q.getByRole('button', { name: 'アカウントを切り替える', exact: true });
+  assert(await switcher.last().isVisible(), '準備：切り替えのボタンが無い');
+  await switchTo(p, 'テストB');
+  await logoutOpen(p);
+  await gone(p, b);
+  try {
+    await switcher.last().waitFor({ state: 'hidden', timeout: 10000 });
+  } catch {
+    throw new Error(`もう片方のタブの一覧に、消したアカウントが残っている（画面：${await screen(q)}）`);
+  }
+  assert(await q.evaluate(() => window.__sameLoad === true), '開いていないアカウントなのに読み直された');
+  await openChatFromList(q, 'ともだちC');
+  await say(q, 'Aのあとの手紙');
+  assert((await index(q)).list.some((x) => x.id === a), 'A が一覧から消えた');
+  const left = await leftOf(q, b);
+  assert(!left.names.length && !left.records.length, `消したアカウントの記録がある：${JSON.stringify(left)}`);
+}
+
+// ----- 3. 追加の途中のタブ、古い一覧の上書き -----
+
+/** ほかのタブが、この番号を知らない古い一覧を書いたのと同じにする。 */
+const writeWithout = (page, id) =>
+  page.evaluate((id) => {
+    const i = JSON.parse(localStorage.getItem('tegami.accounts'));
+    const list = i.list.filter((a) => a.id !== id);
+    localStorage.setItem('tegami.accounts', JSON.stringify({ ...i, current: list[0].id, list }));
+  }, id);
+
+async function addingSurvives(browser) {
+  const u = await newUser(browser);
+  const p = u.page;
+  const { a, b } = await twoAccounts(u);
+  const q = await secondTab(u);
+  await startAdding(q);
+  await button(q, 'アカウントを作成').waitFor();
+  await q.evaluate(() => (window.__sameLoad = true));
+  const x = (await index(q)).current;
+  assert(x !== a && x !== b, '準備：追加が始まらない');
+  // 一覧の変化を2つ：B のログアウトと、追加中の番号を知らない上書き。
+  await switchTo(p, 'テストB');
+  await logoutOpen(p);
+  await gone(p, b);
+  await writeWithout(p, x);
+  await q.waitForTimeout(2000);
+  assert(await q.evaluate(() => window.__sameLoad === true), '追加の途中のタブが読み直された');
+  await createPlain(q);
+  await nameSelf(q, 'テストE');
+  const i = await index(q);
+  const names = i.list.map((e) => e.name).sort();
+  assert(i.current === x && JSON.stringify(names) === JSON.stringify(['テストA', 'テストE']), `追加の後の一覧がおかしい：${JSON.stringify(i)}`);
+}
+
+async function staleListKeeps(browser) {
+  const u = await newUser(browser);
+  const p = u.page;
+  const { b } = await twoAccounts(u);
+  await switchTo(p, 'テストB');
+  const q = await secondTab(u);
+  await q.evaluate(() => (window.__sameLoad = true));
+  await writeWithout(p, b);
+  await q.waitForTimeout(3000);
+  assert(await q.evaluate(() => window.__sameLoad === true), '鍵が残っているのに読み直された');
+  const left = await leftOf(q, b);
+  assert(left.names.length && left.records.length, `鍵が残っているのに記録を消した：${JSON.stringify(left)}`);
+  await openChatFromList(q, 'ともだちD');
+  await say(q, 'Bのあとの手紙');
+}
+
+// ----- 4. 記録が読めない -----
+
+/** 暗号化した記録の中身（1バイトも変わらないことを比べる）。 */
+const records = (page) =>
+  page.evaluate(async () => {
+    const db = await new Promise((ok) => (indexedDB.open('tegami-store').onsuccess = (e) => ok(e.target.result)));
+    const out = [];
+    await new Promise((ok) => {
+      const tx = db.transaction('records');
+      tx.objectStore('records').openCursor().onsuccess = (e) => {
+        const c = e.target.result;
+        if (!c) return;
+        out.push([c.key, Array.from(c.value.iv).join(), Array.from(c.value.ct).join()]);
+        c.continue();
+      };
+      tx.oncomplete = ok;
+    });
+    db.close();
+    return JSON.stringify(out);
+  });
+
+async function unreadableAtStart(browser) {
+  const u = await newUser(browser);
+  const p = u.page;
+  await createPlain(p);
+  await nameSelf(p, 'テストA');
+  await befriend(p, 'ともだちC');
+  await say(p, 'Aの元の手紙');
+  await p.goto(ORIGIN + '/');
+  await waitOpen(p);
+  await p.waitForTimeout(1000);
+  const before = await records(p);
+  const key = await p.evaluate(() => localStorage.getItem('tegami.device'));
+  await p.evaluate(() => sessionStorage.setItem('breakRead', '1'));
+  await p.reload();
+  await waitText(p, '問題が起きて、画面を表示できませんでした');
+  assert((await p.evaluate(() => window.__failedReads)) >= 3, '準備：3回読んでいない');
+  assert((await records(p)) === before, '読めないのに記録が書き換わった');
+  assert((await p.evaluate(() => localStorage.getItem('tegami.device'))) === key, '鍵が書き換わった');
+  await p.evaluate(() => (window.__readable = true));
+  await button(p, 'もう一度').click();
+  await waitOpen(p);
+  await openChatFromList(p, 'ともだちC');
+  await waitText(p, 'Aの元の手紙');
+}
+
+async function unreadableAtUnlock(browser) {
+  const u = await newUser(browser, { prf: true });
+  const p = u.page;
+  await button(p, 'アカウントを作成').click();
+  await waitOpen(p);
+  await nameSelf(p, 'テストA');
+  await befriend(p, 'ともだちC');
+  await say(p, 'Aの元の手紙');
+  await p.goto(ORIGIN + '/');
+  await unlockIfAsked(p);
+  await p.waitForTimeout(1000);
+  await p.evaluate(() => sessionStorage.setItem('breakRead', '1'));
+  await p.reload();
+  await button(p, 'ロックを解除').waitFor();
+  const before = await records(p);
+  const vault = await p.evaluate(() => localStorage.getItem('tegami.vault'));
+  await button(p, 'ロックを解除').click();
+  await waitText(p, 'パスキーを使えませんでした');
+  assert((await records(p)) === before, '読めないのに記録が書き換わった');
+  assert((await p.evaluate(() => localStorage.getItem('tegami.vault'))) === vault, '鍵が書き換わった');
+  await p.evaluate(() => (window.__readable = true));
+  await button(p, 'ロックを解除').click();
+  await waitOpen(p);
+  await openChatFromList(p, 'ともだちC');
+  await waitText(p, 'Aの元の手紙');
+}
+
+// ---------- 実行 ----------
+
+async function main() {
+  assert(CHROME, 'Google Chrome が見つからない。CHROME_PATH を指定する');
+  for (const port of [RELAY_PORT, WEB_PORT]) assert(await portFree(port), `番地 ${port} は使われている。RELAY_PORT と WEB_PORT で変える`);
+  if (!process.argv.includes('--skip-build')) await build();
+  assert(existsSync(join(DIST, 'index.html')), '書き出しが無い。--skip-build を外す');
+  let server;
+  let browser;
+  try {
+    await startRelay();
+    server = await serve();
+    browser = await chromium.launch({
+      executablePath: CHROME,
+      headless: !process.env.HEADED,
+      // localhost 以外の名前は引けない（本番へは通信しない）。
+      args: ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost'],
+    });
+    await test('1', '追加したアカウントをほかのタブでログアウトすると、このタブも閉じて読み直し、記録は戻らない', () => removedElsewhere(browser, 'added'));
+    await test('1b', '最後の1つ（最初のアカウント）でも同じ', () => removedElsewhere(browser, 'first'));
+    await test('2', '開いていないアカウントのログアウトは、一覧だけを変える', () => otherRemoved(browser));
+    await test('3', '追加の途中のタブは、ほかのタブの一覧の変化で壊れない', () => addingSurvives(browser));
+    await test('3b', '鍵が残っているのに一覧から消えた時は、消さず、読み直さない', () => staleListKeeps(browser));
+    await test('4', '記録が読めない時は失敗の画面を出し、何も書かず、「もう一度」で開く', () => unreadableAtStart(browser));
+    await test('4b', 'ロックの解除でも、読めない時は何も書かず、もう一度押せる', () => unreadableAtUnlock(browser));
+  } finally {
+    await browser?.close();
+    server?.closeAllConnections?.();
+    server?.close();
+    relay?.kill();
+  }
+  const failed = results.filter(([, ok]) => !ok).length;
+  console.log(`\n${results.length - failed} passed, ${failed} failed`);
+  process.exit(failed || !results.length ? 1 : 0);
+}
+
+main().catch((e) => {
+  console.error(e);
+  relay?.kill();
+  process.exit(1);
+});
