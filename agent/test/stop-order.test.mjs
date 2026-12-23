@@ -126,5 +126,24 @@ R.opt.delay = 0;
   for (const { c } of cases) c.agent.close();
 }
 
+// `tegami-agent stop` and `resume` 0.3 s apart while the AI writes: another program, nothing tells this one.
+// Also when the owner's device is 5 s ahead, so that the stop is dated before what was written.
+for (const ago of [2, -5]) {
+  const cases = [];
+  for (const [what, sends] of [['message', 14], ['ask', 25061]]) {
+    const c = await make();
+    R.events.push(c[what](ago));
+    await c.watch(2500);
+    cases.push({ what, sends, c });
+  }
+  await waitFor(() => cases.every((x) => x.c.calls() === 1));
+  for (const { c } of cases) c.agent.setStopped(true, now(), 'this computer');
+  await sleep(300);
+  for (const { c } of cases) c.agent.setStopped(false, now(), 'this computer');
+  await sleep(5000);
+  for (const { what, sends, c } of cases) check(`stopped and resumed within a second while writing for a ${what}${ago < 0 ? ' from a clock ahead' : ''}: nothing goes`, c.sent(sends) === 0, `${c.sent(sends)}`);
+  for (const { c } of cases) c.agent.close();
+}
+
 await R.stop();
 finish();

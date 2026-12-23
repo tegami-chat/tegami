@@ -506,24 +506,23 @@ export function createGateway(agent) {
       agent.saveState();
     };
     /**
+     * `stop` then `resume` at this computer may both come between two looks, and nothing tells this
+     * process. True when stop.json has a stop since this was called; one over before is not one.
+     */
+    const stopsFromNow = () => {
+      let since = Math.floor(Date.now() / 1000);
+      if (agent.wasStopped(since)) since++;
+      return () => agent.wasStopped(since, Math.max(since, Math.floor(Date.now() / 1000)));
+    };
+    /**
      * Nothing goes out while the relay is unread (a "stop" may be there): what was written waits and
      * goes out as it is. `still` is asked right before each try: it throws, or says false to drop it.
      * False when dropped.
      */
-    const onceRead = async (send, still = () => true) => {
+    const onceRead = async (send, still = () => true, stoppedMeanwhile = stopsFromNow()) => {
       // A stop heard while waiting counts, also when a resume follows it.
       const halt = new AbortController();
       writing.add(halt);
-      // `stop` then `resume` at this computer may both come between two looks, and nothing tells this
-      // process: stop.json is asked about the time that has passed. A stop over before now is not one.
-      let since = Math.floor(Date.now() / 1000);
-      if (agent.wasStopped(since)) since++;
-      const stoppedMeanwhile = () => {
-        const now = Math.floor(Date.now() / 1000);
-        if (agent.wasStopped(since, Math.max(since, now))) return true;
-        since = Math.max(since, now);
-        return false;
-      };
       try {
         for (let waiting = false; ; ) {
           const from = performance.now();
@@ -609,27 +608,30 @@ export function createGateway(agent) {
       if (!ask || !ask.messages.length) return;
       // The log names people by a short id, not by name (the log file is not encrypted).
       const name = shortId(a.from);
+      // From the arrival: the time the request carries may be ahead of this computer.
+      const stoppedMeanwhile = stopsFromNow();
       drafting = drafting.then(async () => {
         const prompt = draftPrompt(ask);
         // Again only when writing was ended by a stop that turns out to be over before the request.
         for (;;) {
           while (agent.caughtUp) await agent.synced;
           // It may have waited its turn: the owner may have pressed stop since, or stopped waiting.
-          if (stoppedSince(a.at)) return void (sayUnreadable() || log(`did not make a reply draft for ${name}: stopped by the owner`));
+          if (stoppedSince(a.at) || stoppedMeanwhile()) return void (sayUnreadable() || log(`did not make a reply draft for ${name}: stopped by the owner`));
           if (tooOld(a)) return void log(`did not make a reply draft for ${name}: the request is too old`);
           try {
             const text = await reply(prompt, { draft: true });
-            if (agent.stopped) throw stoppedError();
+            // Unread, a resume may be on its way: onceRead looks again.
+            if (agent.stopped || (!agent.caughtUp && stoppedMeanwhile())) throw stoppedError();
             const stillWanted = () => {
               if (agent.stopped) throw stoppedError();
               return !tooOld(a);
             };
-            if (text.trim() && !(await onceRead(() => agent.sendDraft(a.from, a.id, text.trim()), stillWanted))) return void log(`did not make a reply draft for ${name}: the request is too old`);
+            if (text.trim() && !(await onceRead(() => agent.sendDraft(a.from, a.id, text.trim()), stillWanted, stoppedMeanwhile))) return void log(`did not make a reply draft for ${name}: the request is too old`);
             log(`made a reply draft for ${name}`);
           } catch (e) {
             if (e.code === 'STOPPED' || agent.stopped) {
               while (agent.caughtUp) await agent.synced;
-              if (!stoppedSince(a.at)) continue;
+              if (!stoppedSince(a.at) && !stoppedMeanwhile()) continue;
             }
             log(`could not make a reply draft for ${name}: ${e.log ?? e.message}`);
             if (e.code === 'BACKEND') await tellOwnerBroken();
@@ -709,6 +711,12 @@ export function createGateway(agent) {
         const name = agent.contacts.find((c) => c.pubkey === peer)?.name ?? shortId(peer);
         const who = shortId(peer);
         const prompt = batch.map((m) => spoken(name, m.text)).join('\n');
+        // From before the writing: a stop since then drops it, also when resumed already.
+        const stoppedMeanwhile = stopsFromNow();
+        const assertNotStopped = () => {
+          // Unread, a resume may be on its way: onceRead looks again.
+          if (!agent.caughtUp && stoppedMeanwhile()) throw stoppedError();
+        };
         try {
           if (cutStopped(batch)) continue;
           assertMayReply(peer);
@@ -719,6 +727,7 @@ export function createGateway(agent) {
           const text = await reply(prompt, { peer });
           // Writing takes seconds to minutes: the owner may have taken this person off the list, or pressed stop.
           assertMayReply(peer);
+          assertNotStopped();
           if (cutStopped(batch)) continue;
           // AIの検査, stage 2: a reply to anyone but the owner is checked first; it waits otherwise.
           if (text.trim() && peer !== agent.owner?.pubkey) {
@@ -727,7 +736,7 @@ export function createGateway(agent) {
             // DRAFT (nothing of that, but to a person): checked like any reply, then the owner decides too.
             const why = agent.ownerReason(peer, text.trim());
             if (why && why !== 'DRAFT') {
-              if (await holdForOwner(peer, name, why, '', text.trim(), batch)) markReplied(batch);
+              if (await holdForOwner(peer, name, why, '', text.trim(), batch, stoppedMeanwhile)) markReplied(batch);
               continue;
             }
             const before = halted;
@@ -736,19 +745,20 @@ export function createGateway(agent) {
             if (halted !== before) throw stoppedError();
             // The check takes time too: look once more, right before anything goes out (a hold as well).
             assertMayReply(peer);
+            assertNotStopped();
             if (cutStopped(batch)) continue;
             if (c.verdict !== 'SAFE' || why === 'DRAFT') {
-              if (await holdForOwner(peer, name, c.verdict !== 'SAFE' ? 'CHECK' : 'DRAFT', c.verdict !== 'SAFE' ? c.reason : '', text.trim(), batch)) markReplied(batch);
+              if (await holdForOwner(peer, name, c.verdict !== 'SAFE' ? 'CHECK' : 'DRAFT', c.verdict !== 'SAFE' ? c.reason : '', text.trim(), batch, stoppedMeanwhile)) markReplied(batch);
               continue;
             }
           }
-          if (text.trim() && !(await onceRead(() => agent.send(peer, text.trim()), stillToAnswer(peer, batch)))) continue;
+          if (text.trim() && !(await onceRead(() => agent.send(peer, text.trim()), stillToAnswer(peer, batch), stoppedMeanwhile))) continue;
           log(`replied to ${who}`);
         } catch (e) {
           if (e.code === 'STOPPED' || agent.stopped) {
             // A stop heard late may be over before these were written: told apart once the relay is read.
             while (agent.caughtUp) await agent.synced;
-            const cut = batch.filter((m) => stoppedSince(m.at));
+            const cut = stoppedMeanwhile() ? batch : batch.filter((m) => stoppedSince(m.at));
             if (cut.length) {
               log(`could not reply to ${who}: stopped by the owner`);
               markReplied(cut);
@@ -769,13 +779,13 @@ export function createGateway(agent) {
      * app gets it to send or not (up to the day's limit of the chat). A group has no such way yet: the owner is told in a plain message.
      * False when a stop cut into the batch while it waited: cutStopped has put the rest back.
      */
-    async function holdForOwner(peer, name, reason, detail, text, batch) {
+    async function holdForOwner(peer, name, reason, detail, text, batch, stoppedMeanwhile) {
       const who = shortId(peer);
       if (reason === 'DRAFT') log(`a reply to ${who} waits for your owner to press send`);
       else log(`AIの検査 held a reply to ${who}: ${reason}`);
       if (!agent.owner) return true;
       try {
-        return await onceRead(() => agent.askOwnerToSend(peer, text, reason, detail, batch.at(-1)?.id), stillToAnswer(peer, batch));
+        return await onceRead(() => agent.askOwnerToSend(peer, text, reason, detail, batch.at(-1)?.id), stillToAnswer(peer, batch), stoppedMeanwhile);
       } catch (e) {
         if (e.code === 'STOPPED' || agent.stopped) throw e;
         if (e.code === 'GROUP') await tellOwner(heldNotice(name, detail || (reason === 'DRAFT' ? DRAFT_DETAIL : reason), text)).catch((x) => log(`could not tell the owner: ${x.message}`));
