@@ -3915,9 +3915,17 @@ async function main() {
         assert(!/&c=/.test(await text(b.page)), 'an open key shows an invite code');
         // B writes to A, who has not added B: A never sees it, not even under 知らない人から.
         await befriend(b, a.link.replace(/&c=[a-z2-9]+/, ''));
+        // Written an hour before A adds B: a few minutes before would show (a friend's slow clock is allowed for).
+        await b.page.evaluate(() => {
+          window.__now = Date.now;
+          Date.now = () => window.__now() - 3600_000;
+        });
         await b.page.getByPlaceholder('メッセージ').fill('知らない人からの手紙');
         await button(b.page, '送る').click();
         await b.page.waitForFunction(() => !document.body.innerText.includes('未送信'), null, { timeout: 10000 });
+        await b.page.evaluate(() => {
+          Date.now = window.__now;
+        });
         const envelopes = await envelopesFor(a.hex);
         assert(envelopes.some((e) => e.tegami_open === 1), 'the relay did not mark the envelope');
         await a.page.goto(ORIGIN + '/');

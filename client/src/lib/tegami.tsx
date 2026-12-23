@@ -17,6 +17,7 @@ import { AI_DRAFT_ASK_KIND, AI_DRAFT_KIND, draftAsk, parseDraft, wrapExpiring } 
 import { pairWrap } from './ai-pair';
 import { AI_ALIVE_ASK_KIND, AI_ALIVE_KIND, ALIVE_ASK_TTL, asked as aliveAsked, askFailed as aliveAskFailed, mayAsk as aliveMayAsk, takeAlive, takeMessageFrom, takeStop } from './ai-alive';
 import { rumorIdMatches } from './rumor-id';
+import { writtenBeforeAdded } from './added-since';
 import { aboutOfInvite, sameAbout, type AiAbout } from './ai-about';
 import { OWNER_CARD_KIND, OWNER_CARD_RENEW, aiSelfOf, ownerCardTemplate, ownerOfMessage, type AiSelf, type OwnerMark } from './ai-owner';
 import { aiReadable, allowedForAi, chatKeepsFromAi, chatNoAi, chatReadChoice, keptFromAi, myNoAi, nothingToRead, profileNoAi, saveMyNoAi, withNoAi, withReadOk, type NothingToRead } from './ai-optout';
@@ -223,8 +224,6 @@ export type Contact = { pubkey: string; name: string; profileName?: string; mode
 // since: when I added them (unix seconds). Messages a sender registered without an invite wrote
 // before that are not shown, as the site says (「友だちに追加したあとに届くメッセージから」). The relay
 // hands the old envelopes out again at every start, so being a friend now is not enough.
-/** A sender's clock may be this far behind mine, in seconds. */
-const SINCE_SLACK = 2;
 
 /** My own AI (the mark I set), not someone who only says they are an AI. */
 export const isMyAi = (c: Contact) => c.mine === true;
@@ -1130,7 +1129,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
           // Keys made in bulk cannot reach strangers this way (relay/src/members.ts).
           if ((wrap as { tegami_open?: number }).tegami_open === 1 && rumor.pubkey !== me) {
             const friend = contactsRef.current.find((c) => c.pubkey === rumor.pubkey);
-            const beforeAdded = (rumor.kind === 14 || rumor.kind === 15) && !!friend?.since && rumor.created_at < friend.since - SINCE_SLACK;
+            const beforeAdded = (rumor.kind === 14 || rumor.kind === 15) && writtenBeforeAdded(rumor.created_at, friend?.since);
             const known = !!friend && !beforeAdded;
             const room = roomOf([rumor.pubkey, ...rumor.tags.filter((t) => t[0] === 'p').map((t) => t[1])].filter((x) => x !== me));
             const gidHere = groupTagOf(rumor.tags);
