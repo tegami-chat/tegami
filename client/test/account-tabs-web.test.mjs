@@ -937,6 +937,78 @@ async function pressedTwice(browser) {
   assert(times === 1, `始める処理が ${times} 回走った`);
 }
 
+// ----- 14. 戻した鍵は、戻したアカウントだけに使う -----
+
+async function restoredKeysStay(browser) {
+  // X：パスキーで作り、控えを上げる。
+  const x = await newUser(browser, { prf: true });
+  const p = x.page;
+  await button(p, 'アカウントを作成').click();
+  const shown = p.getByTestId('recovery-code');
+  await shown.waitFor();
+  const code = (await shown.innerText()).trim();
+  await waitOpen(p);
+  await nameSelf(p, 'テストA');
+  await p.waitForTimeout(5000);
+  // C：引っ越し用のリンクを作る。
+  const c = await newUser(browser, { prf: true });
+  await button(c.page, 'アカウントを作成').click();
+  await waitOpen(c.page);
+  await nameSelf(c.page, 'テストB');
+  await c.page.goto(ORIGIN + '/settings/devices');
+  await unlockIfAsked(c.page);
+  await c.page.getByText('ほかの端末でも使う').click();
+  await waitText(c.page, 'まで有効です');
+  const link = (await text(c.page)).match(/http:\/\/localhost:\d+\/link#k=[A-Za-z0-9_-]+/)?.[0];
+  assert(link, 'リンクが出ない');
+  // X の端末の記録を消して、パスキーでログインする。鍵の保存で止める。
+  await p.goto('about:blank');
+  await x.cdp.send('Storage.clearDataForOrigin', { origin: ORIGIN, storageTypes: 'all' });
+  await p.goto(ORIGIN + '/');
+  await button(p, 'パスキーでログイン').waitFor();
+  await refused(p, 'tegami.vault', 'パスキーでログイン');
+  // 同じ画面で C を受け取る。
+  await button(p, 'ほかの端末から受け取る').click();
+  await p.getByPlaceholder('ほかの端末で作ったリンクを貼る').fill(link);
+  await button(p, '受け取る').click();
+  await button(p, 'この端末で使う').click();
+  await waitOpen(p);
+  await p.waitForTimeout(8000);
+  const { deriveKeys, openBackup } = await recoveryLib();
+  const keys = await deriveKeys(code);
+  const res = await fetch(`${RELAY}/backup/${keys.id}`);
+  assert(res.ok, `控えが無い（${res.status}）`);
+  const bundle = await openBackup(keys, await res.text());
+  assert(bundle.myName === 'テストA', `X の控えが別のアカウントになった（${bundle.myName}）`);
+}
+
+// ----- 15. ロック画面の「復旧する」の二度押し -----
+
+async function restorePressedTwice(browser) {
+  const u = await newUser(browser, { prf: true });
+  const p = u.page;
+  await button(p, 'アカウントを作成').click();
+  const shown = p.getByTestId('recovery-code');
+  await shown.waitFor();
+  const code = (await shown.innerText()).trim();
+  await waitOpen(p);
+  await nameSelf(p, 'テストA');
+  await p.waitForTimeout(5000);
+  await p.reload();
+  await p.getByRole('button', { name: 'パスキーを使えない時は復旧コードで戻す', exact: true }).click();
+  await p.getByPlaceholder('復旧コード', { exact: true }).fill(code);
+  const before = await p.evaluate(() => window.__creates || 0);
+  // 同じ描画の中で2回押す。
+  await button(p, '復旧する').evaluate((el) => {
+    el.click();
+    el.click();
+  });
+  await p.waitForTimeout(8000);
+  const times = (await p.evaluate(() => window.__creates || 0)) - before;
+  assert(times === 1, `パスキーの作成が ${times} 回走った`);
+  await waitOpen(p);
+}
+
 // ---------- 実行 ----------
 
 async function main() {
@@ -978,6 +1050,8 @@ async function main() {
     await test('13', '新しいアカウントの保存をやり直しても、前の形の記録が読める', () => plainThenRetry(browser));
     await test('10', '片方のタブだけにある受信済みの文は、そのタブの送信の後も残る', () => onlyOneTabHasIt(browser));
     await test('9', '「パスキーを使わずに始める」を2回押しても、1回だけ始まる', () => pressedTwice(browser));
+    await test('14', 'パスキーのログインに失敗した画面で別のアカウントを受け取っても、戻した鍵の控えは変わらない', () => restoredKeysStay(browser));
+    await test('15', 'ロック画面の「復旧する」を2回押しても、パスキーは1回だけ作る', () => restorePressedTwice(browser));
   } finally {
     await browser?.close();
     server?.closeAllConnections?.();
