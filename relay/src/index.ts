@@ -89,8 +89,12 @@ type TestOpts = {
   newKeySeconds?: number; // NEW_KEY_SECONDS
   friendPair?: number; // FRIEND_PUSH_PER_PAIR burst
   friendHour?: number; // FRIEND_PUSH_PER_HOUR burst
+  reqFree?: number; // 1: no limit on how often this connection asks
+  conns?: number; // MAX_CONNECTIONS_PER_KEY
+  fan?: number; // FAN.key burst, for what this connection sends
+  fanExtra?: number; // FAN.key burst, for the further subscriptions of this connection
 };
-type Attachment = { challenge: string; ip: string; pubkey?: string; subs: Record<string, Filter[]>; authTries?: number; testLimit?: number; testPushCap?: number; t?: TestOpts };
+type Attachment = { challenge: string; ip: string; pubkey?: string; subs: Record<string, Filter[]>; authAt?: number; authTries?: number; testLimit?: number; testPushCap?: number; t?: TestOpts };
 
 // APNS_KEY, APNS_KEY_ID, APNS_TEAM_ID (Worker secrets), APNS_TOPIC: notifications to iPhones through Apple (apns.ts).
 // VAPID_JWK: the relay's Web Push key (Worker secret). DEV_PUSH=1 lets tests push to localhost
@@ -125,6 +129,11 @@ const AUTH_WINDOW_SECONDS = 10 * 60;
 // so a message to a group of five is six envelopes.
 const RATE = { ip: { burst: 300, perSecond: 5 }, key: { burst: 120, perSecond: 3 } };
 const MAX_CONNECTIONS_PER_IP = 50;
+// Past this the oldest gives way (see makeRoom).
+const MAX_CONNECTIONS_PER_KEY = 20;
+const REPLACE_SECONDS = 60;
+// Budgets for sending envelopes on to open connections.
+const FAN = { key: { burst: 32 * 1024 * 1024, perSecond: 256 * 1024 }, ip: { burst: 64 * 1024 * 1024, perSecond: 512 * 1024 } };
 const MAX_MAILBOX = 10_000;
 // One REQ may carry at most this many filters: each filter runs its own query of up to 500 rows.
 const MAX_FILTERS_PER_REQ = 10;
@@ -405,6 +414,12 @@ export class Relay extends DurableObject<Env> {
   // Rows read per key and per address (a budget that can run into debt: see Buckets.charge).
   rowsKey = new Buckets(REQ_ROWS.key.burst, REQ_ROWS.key.perSecond);
   rowsIp = new IpBuckets(REQ_ROWS.ip.burst, REQ_ROWS.ip.perSecond);
+  // Counters for FAN: fan* by who sends, extra* by who receives.
+  fanKey = new Buckets(FAN.key.burst, FAN.key.perSecond);
+  fanIp = new IpBuckets(FAN.ip.burst, FAN.ip.perSecond);
+  extraKey = new Buckets(FAN.key.burst, FAN.key.perSecond);
+  extraIp = new IpBuckets(FAN.ip.burst, FAN.ip.perSecond);
+  replaceKey = new Buckets(1, 1 / REPLACE_SECONDS);
   // Bytes of envelopes saved today, per sending key and per invite tree (its top key). Memory only.
   senderBytesDay = new DayCounter();
   treeBytesDay = new DayCounter();
@@ -424,6 +439,7 @@ export class Relay extends DurableObject<Env> {
   private limiters() {
     return [
       this.ipRate, this.keyRate, this.reqIp, this.reqKey, this.rowsKey, this.rowsIp,
+      this.fanKey, this.fanIp, this.extraKey, this.extraIp, this.replaceKey,
       this.senderBytesDay, this.treeBytesDay, this.backupTreeDay, this.joinTreeDay,
       this.friendPair, this.friendHour, this.pairDay, this.strangerDay, this.backupNewDay, this.uploadDay,
       this.aiMinute, this.openJoinRate, this.registerRate, this.adminRate, this.reportRate,
@@ -1374,10 +1390,68 @@ export class Relay extends DurableObject<Env> {
       return;
     }
     att.pubkey = ev.pubkey;
-    ws.serializeAttachment(att);
+    att.authAt = Date.now();
+    if (!this.makeRoom(att)) {
+      try {
+        ws.close(4009, 'too many connections');
+      } catch {
+        // Already closed.
+      }
+      return;
+    }
+    try {
+      ws.serializeAttachment(att);
+    } catch {
+      // No room beside the subscriptions: they are asked for again.
+      att.subs = {};
+      ws.serializeAttachment(att);
+    }
     ws.send(JSON.stringify(['OK', id, true, '']));
     this.stats.add('logins');
     void this.stats.addKey(ev.pubkey);
+  }
+
+  /** Keeps one key within MAX_CONNECTIONS_PER_KEY as `att` logs in. False: that one has to be closed instead. */
+  private makeRoom(att: Attachment): boolean {
+    const cap = att.t?.conns ?? MAX_CONNECTIONS_PER_KEY;
+    const others: { ws: WebSocket; o: Attachment }[] = [];
+    for (const ws of this.ctx.getWebSockets()) {
+      const o = ws.deserializeAttachment() as Attachment;
+      if (ws.readyState === WebSocket.READY_STATE_OPEN && o?.pubkey === att.pubkey && o.challenge !== att.challenge) others.push({ ws, o });
+    }
+    if (others.length < cap) return true;
+    if (!this.replaceKey.take(att.pubkey!)) return false;
+    others.sort((a, b) => (a.o.authAt ?? 0) - (b.o.authAt ?? 0));
+    for (const { ws, o } of others.slice(0, others.length - cap + 1)) {
+      try {
+        delete o.pubkey;
+        o.subs = {};
+        ws.serializeAttachment(o);
+        ws.close(4009, 'too many connections');
+      } catch {
+        // Already closed.
+      }
+    }
+    return true;
+  }
+
+  /** The connections an envelope for `p` goes to, each with its matching subscriptions. */
+  private listeners(p: string, ev: NostrEvent) {
+    const found: { ws: WebSocket; o: Attachment; subIds: string[] }[] = [];
+    for (const ws of this.ctx.getWebSockets()) {
+      // One bad or closing connection must not stop delivery to the others.
+      try {
+        const o = ws.deserializeAttachment() as Attachment;
+        if (o.pubkey !== p || ws.readyState !== WebSocket.READY_STATE_OPEN) continue;
+        const subIds = Object.entries(o.subs)
+          .filter(([, filters]) => filters.some((f) => matches(f, ev)))
+          .map(([subId]) => subId);
+        if (subIds.length) found.push({ ws, o, subIds });
+      } catch {
+        // It asks again when it reconnects.
+      }
+    }
+    return found;
   }
 
   onEvent(ws: WebSocket, att: Attachment, ev: NostrEvent) {
@@ -1401,6 +1475,14 @@ export class Relay extends DurableObject<Env> {
     }
     if (!verifyEvent(ev)) return reply(false, 'invalid: bad signature');
     if (expired(ev)) return reply(false, 'invalid: expired');
+    // This check comes before any daily count.
+    const raw = JSON.stringify(ev);
+    const to = this.listeners(ps[0][1], ev);
+    const cost = raw.length * to.length;
+    const fan: Rate = att.t?.fan ? { burst: att.t.fan, perSecond: FAN.key.perSecond } : FAN.key;
+    if (cost && (!this.fanKey.hasSome(att.pubkey, fan) || !this.fanIp.hasSome(att.ip, FAN.ip))) {
+      return reply(false, 'rate-limited: too much to deliver at once, wait a little');
+    }
     // An AI key (it registered as one, ai.ts): its own limits, per key and per owner, counted in
     // envelopes. Checked here, after the person limits, so only well-formed envelopes count.
     const aiOwner = this.ai.owner(att.pubkey);
@@ -1443,7 +1525,6 @@ export class Relay extends DurableObject<Env> {
       const waiting = this.sql.exec('SELECT COUNT(*) AS n FROM events WHERE p = ? AND stranger = 1', p).one().n as number;
       if (waiting >= (att.t?.strangerBox ?? MAX_STRANGER_BOX)) return reply(false, 'rate-limited: the recipient has too many waiting messages from people they have not written to');
     }
-    const raw = JSON.stringify(ev);
     // Bytes saved per key, and per invite tree (the top of its tree counts for all the keys below).
     if (!this.senderBytesDay.take(att.pubkey, att.t?.senderBytes ?? ENVELOPE_BYTES_PER_KEY_PER_DAY, raw.length)) return reply(false, 'rate-limited: too much saved today from this key');
     if (!this.treeBytesDay.take(this.members.root(att.pubkey), att.t?.treeBytes ?? ENVELOPE_BYTES_PER_TREE_PER_DAY, raw.length)) return reply(false, 'rate-limited: too much saved today from this invite');
@@ -1477,13 +1558,23 @@ export class Relay extends DurableObject<Env> {
       if (kind && this.mayRing(att.pubkey, p, kind, att.testPushCap ?? STRANGER_PUSH_PER_HOUR, att.t)) this.ctx.waitUntil(this.notify(p, kind));
     }
 
-    for (const other of this.ctx.getWebSockets()) {
-      // One bad or closing connection must not stop delivery to the others.
+    if (cost) {
+      this.fanKey.charge(att.pubkey, cost, fan);
+      this.fanIp.charge(att.ip, cost, FAN.ip);
+    }
+    // The envelope is written out once; only the subscription's name differs from send to send.
+    const body = open ? JSON.stringify({ ...ev, tegami_open: 1 }) : raw;
+    for (const { ws: other, o, subIds } of to) {
       try {
-        const o = other.deserializeAttachment() as Attachment;
-        if (o.pubkey !== p) continue;
-        for (const [subId, filters] of Object.entries(o.subs)) {
-          if (filters.some((f) => matches(f, ev))) other.send(JSON.stringify(['EVENT', subId, open ? { ...ev, tegami_open: 1 } : ev]));
+        const extra: Rate = o.t?.fanExtra ? { burst: o.t.fanExtra, perSecond: FAN.key.perSecond } : FAN.key;
+        for (const [i, subId] of subIds.entries()) {
+          // The first always gets it; further ones only while the recipient's own budget lasts.
+          if (i) {
+            if (!this.extraKey.hasSome(p, extra) || !this.extraIp.hasSome(o.ip, FAN.ip)) break;
+            this.extraKey.charge(p, raw.length, extra);
+            this.extraIp.charge(o.ip, raw.length, FAN.ip);
+          }
+          other.send(`["EVENT",${JSON.stringify(subId)},${body}]`);
         }
       } catch {
         // It asks again when it reconnects.
@@ -1496,7 +1587,7 @@ export class Relay extends DurableObject<Env> {
     if (!att.pubkey) return closed('auth-required: log in first');
     if (Object.keys(att.subs).length >= MAX_SUBS && !att.subs[subId]) return closed('error: too many subscriptions');
     if (!Array.isArray(filters) || filters.length > MAX_FILTERS_PER_REQ) return closed('error: too many filters');
-    if (!this.reqIp.take(att.ip) || !this.reqKey.take(att.pubkey)) return closed('rate-limited: slow down');
+    if (!att.t?.reqFree && (!this.reqIp.take(att.ip) || !this.reqKey.take(att.pubkey))) return closed('rate-limited: slow down');
     // Rows already read: a key and an address each have a budget (it may run into debt, so one whole answer is
     // always allowed while some is left; the next asks wait until it fills up again).
     const keyRows: Rate = att.t?.budget ? { burst: att.t.budget, perSecond: REQ_ROWS.key.perSecond } : REQ_ROWS.key;
