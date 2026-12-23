@@ -169,7 +169,15 @@ export function createGateway(agent) {
     return async (what) => {
       if (!agent.settings.modelCheck) return { verdict: 'SAFE', reason: 'the model check is off', off: true };
       // getReply may throw (no backend set up): modelCheck then answers ASK_OWNER.
-      return modelCheck((prompt) => getReply()(prompt, { check: true }), what);
+      const ask = async (prompt) => {
+        try {
+          return await getReply()(prompt, { check: true });
+        } catch (e) {
+          log(`AIの検査 could not run: ${e.log ?? e.message}`);
+          throw e;
+        }
+      };
+      return modelCheck(ask, what);
     };
   }
 
@@ -315,7 +323,7 @@ export function createGateway(agent) {
           if (text.trim()) await agent.sendDraft(a.from, a.id, text.trim());
           log(`made a reply draft for ${name}`);
         } catch (e) {
-          log(`could not make a reply draft for ${name}: ${e.message}`);
+          log(`could not make a reply draft for ${name}: ${e.log ?? e.message}`);
           if (e.code === 'BACKEND') await tellOwnerBroken();
         }
       });
@@ -418,7 +426,7 @@ export function createGateway(agent) {
           log(`replied to ${who}`);
         } catch (e) {
           if (e.code === 'DAILY_LIMIT') await tellOwnerLimit(peer, name);
-          else log(`could not reply to ${who}: ${e.message}`);
+          else log(`could not reply to ${who}: ${e.log ?? e.message}`);
           if (e.code === 'BACKEND') await tellOwnerBroken();
         }
         markReplied(batch);
@@ -430,15 +438,16 @@ export function createGateway(agent) {
      * app gets it to send or not (up to the day's limit of the chat). A group has no such way yet: the owner is told in a plain message.
      */
     async function holdForOwner(peer, name, reason, detail, text, batch) {
-      if (reason === 'DRAFT') log(`a reply to ${name} waits for your owner to press send`);
-      else log(`AIの検査 held a reply to ${name}: ${reason}${detail ? ` (${detail})` : ''}`);
+      const who = shortId(peer);
+      if (reason === 'DRAFT') log(`a reply to ${who} waits for your owner to press send`);
+      else log(`AIの検査 held a reply to ${who}: ${reason}`);
       if (!agent.owner) return;
       try {
         await agent.askOwnerToSend(peer, text, reason, detail, batch.at(-1)?.id);
       } catch (e) {
         if (e.code === 'GROUP') await agent.send(agent.owner.pubkey, heldNotice(name, detail || (reason === 'DRAFT' ? DRAFT_DETAIL : reason), text), { notice: true }).catch((x) => log(`could not tell the owner: ${x.message}`));
         else if (e.code === 'DAILY_LIMIT') await tellOwnerLimit(peer, name);
-        else log(`could not ask the owner to send the reply to ${name}: ${e.message}`);
+        else log(`could not ask the owner to send the reply to ${who}: ${e.message}`);
       }
     }
     /** Once a day: tells the owner that the AI's setting cannot be read. The notice carries none of any message. */

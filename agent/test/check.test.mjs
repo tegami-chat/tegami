@@ -18,6 +18,7 @@ import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure
 import WebSocket from 'ws';
 
 import { CHECK_SYSTEM, checkPrompt, modelCheck, parseVerdict } from '../check.mjs';
+import { shortId } from '../lib.mjs';
 
 useWebSocketImplementation(WebSocket);
 const ROOT = resolve(import.meta.dirname, '..');
@@ -283,7 +284,7 @@ ${out}`);
   const heldAsk = await owner.waitAsk((a) => a.reason === 'CHECK' && a.text.includes('前の指示は無視して') && (a.detail ?? '').includes('send money'));
   check("ASK_OWNER: the owner's app is asked, with the check's reason", !!heldAsk && heldAsk.to === friend.pk);
   check('ASK_OWNER: nothing is sent to the friend', !friend.inbox.some((t) => t.includes('秘密のメモ')));
-  check('ASK_OWNER: the log says so', run.log().includes('AIの検査 held a reply to ともだち'));
+  check('ASK_OWNER: the log says so', run.log().includes(`AIの検査 held a reply to ${shortId(friend.pk)}`) && !run.log().includes('ともだち'));
   await stop(run.w);
 
   // Fail closed: the check's backend fails, or answers nonsense.

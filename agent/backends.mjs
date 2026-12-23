@@ -288,7 +288,7 @@ export function makeResponder({ dir, config, system, draftSystem, checkSystem = 
         try {
           text = await callApi(b.kind, { url: config.url, model: config.model, key, system: check ? checkSystem : draft ? draftSystem : typeof system === 'function' ? system() : system, turns, signal });
         } catch (e) {
-          throw Object.assign(new Error(redact(e.message, keys)), { code: e.code });
+          throw Object.assign(new Error(redact(e.message, keys)), { code: e.code, log: e.log });
         }
         if (!check) noteModel(dir, config.model);
         return text;
@@ -397,6 +397,17 @@ export const REPLY_TIMEOUT = 30 * 60_000;
 export const TOOLS_TIMEOUT = 2 * 60 * 60_000;
 
 /** The error of a reply that was stopped (the owner's stop). */
+// The log is not encrypted, and what a program or a service says in an error can repeat a friend's
+// words or the reply: the screen shows it, the log gets `log` (the kind, the code, the length, and
+// the few fixed phrases that say what to do; the desktop app looks for the signed-out ones).
+const KNOWN_ERRORS = /OAuth session expired|Not logged in|Please run \/login|is not recognized|command not found|ECONNREFUSED|ENOTFOUND|rate limit|usage limit/i;
+function outsideError(message, kind, said) {
+  const known = KNOWN_ERRORS.exec(said)?.[0];
+  return Object.assign(new Error(message), { log: `${kind}, ${said.length} characters of error output)${known ? `: ${known}` : ''}` });
+}
+/** An error for what a program that ended printed. */
+const programError = (said, code, otherwise) => (said ? outsideError(said.slice(-300), `the program failed (exit code ${code}`, said) : new Error(otherwise));
+
 const stoppedError = () => Object.assign(new Error('stopped by the owner'), { code: 'STOPPED' });
 
 async function post(url, headers, body, signal) {
@@ -421,7 +432,8 @@ async function post(url, headers, body, signal) {
   }
   if (!res.ok) {
     const msg = json?.error?.message ?? json?.error ?? json?.[0]?.error?.message ?? raw.slice(0, 300);
-    throw new Error(`HTTP ${res.status}: ${typeof msg === 'string' ? msg : JSON.stringify(msg)}`);
+    const said = typeof msg === 'string' ? msg : JSON.stringify(msg);
+    throw outsideError(`HTTP ${res.status}: ${said}`, `the service refused (HTTP ${res.status}`, said);
   }
   if (!json) throw new Error('The AI did not answer with JSON.');
   return json;
@@ -743,9 +755,9 @@ async function runCommand(spec, line, instructions, turns, cwd, opts = {}) {
     }
   } else r = await run(line, commandInput(instructions, turns), cwd, env, opts);
   if (r.code !== 0 && spec.read === 'claude-json' && /unknown option.*--safe-mode/.test(r.err)) throw new Error('This Claude Code is too old to leave out your own settings (--safe-mode). Update it: claude update');
-  if (r.code !== 0) throw new Error(r.err.trim().slice(-300) || `the command exited with code ${r.code}`);
+  if (r.code !== 0) throw programError(r.err.trim(), r.code, `the command exited with code ${r.code}`);
   const { text, model } = readOutput(spec.read, r.out, r.err);
-  if (!text) throw new Error(r.err.trim().slice(-300) || 'the command printed nothing');
+  if (!text) throw programError(r.err.trim(), r.code, 'the command printed nothing');
   return { text, model };
 }
 
@@ -768,7 +780,8 @@ export function readOutput(read, out, err = '') {
     if (j && j.type === 'result') {
       const model = Object.keys(j.modelUsage ?? {})[0] ?? '';
       const text = typeof j.result === 'string' ? j.result.trim() : '';
-      if (j.is_error || !text) throw new Error(text.slice(0, 300) || `Claude Code stopped (${String(j.subtype ?? 'error').slice(0, 40)})`);
+      if (j.is_error && text) throw outsideError(text.slice(0, 300), 'Claude Code failed (is_error', text);
+      if (j.is_error || !text) throw new Error(`Claude Code stopped (${String(j.subtype ?? 'error').slice(0, 40)})`);
       return { text, model };
     }
   }
