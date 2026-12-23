@@ -30,5 +30,5 @@ const styles = (c: Palette) =>
     term: { minHeight: 40, paddingHorizontal: 12, borderRadius: 20, borderWidth: 1, borderColor: c.line, alignItems: 'center', justifyContent: 'center' },
     termPicked: { backgroundColor: c.accent, borderColor: c.accent },
     termText: { fontSize: 13, color: c.text },
-    termTextPicked: { color: '#ffffff', fontWeight: '600' },
+    termTextPicked: { color: c.onAccent, fontWeight: '600' },
   });

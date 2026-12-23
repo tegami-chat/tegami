@@ -61,9 +61,9 @@ export function Avatar({ name, file, size = 36 }: { name: string; file?: FileRef
       testID="avatar-initial"
       style={[styles.placeholder, { width: size, height: size, borderRadius: size / 2, backgroundColor: c.accent }]}>
       {initial === '◎' ? (
-        <MaterialIcons name="group" size={Math.round(size * 0.5)} color="#ffffff" />
+        <MaterialIcons name="group" size={Math.round(size * 0.5)} color={c.onAccent} />
       ) : (
-        <Text style={[styles.initial, { fontSize: Math.round(size * 0.44) }]}>{initial}</Text>
+        <Text style={[styles.initial, { color: c.onAccent, fontSize: Math.round(size * 0.44) }]}>{initial}</Text>
       )}
     </View>
   );
@@ -71,5 +71,5 @@ export function Avatar({ name, file, size = 36 }: { name: string; file?: FileRef
 
 const styles = StyleSheet.create({
   placeholder: { alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
-  initial: { color: '#ffffff', fontWeight: '600' },
+  initial: { fontWeight: '600' },
 });

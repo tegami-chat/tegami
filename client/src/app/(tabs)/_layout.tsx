@@ -1,6 +1,6 @@
 import { NativeTabs } from 'expo-router/unstable-native-tabs';
 
-import { usePalette } from '@/constants/theme';
+import { Colors, usePalette } from '@/constants/theme';
 import { useWide } from '@/lib/layout';
 import { useTegami } from '@/lib/tegami';
 
@@ -19,7 +19,8 @@ export default function TabsLayout() {
   const { unread } = useTegami();
   const unreadAll = Object.values(unread).reduce((n, x) => n + x, 0);
   return (
-    <NativeTabs hidden={wide} tintColor={c.accent} badgeBackgroundColor={c.accent}>
+    // iOS always writes the badge number in white, so the badge keeps the dark green in both modes.
+    <NativeTabs hidden={wide} tintColor={c.accent} badgeBackgroundColor={Colors.light.accent}>
       <NativeTabs.Trigger name="(home)">
         <NativeTabs.Trigger.Label>トーク</NativeTabs.Trigger.Label>
         <NativeTabs.Trigger.Icon

@@ -215,11 +215,11 @@ export default function PhoneChatScreen() {
         {waiting ? (
           // While a reply is being written, the send button becomes the button that stops it.
           <Pressable role="button" aria-label="返事を止める" testID="phone-stop-reply" style={s.send} onPress={stop}>
-            <MaterialIcons name="stop" size={22} color="#ffffff" />
+            <MaterialIcons name="stop" size={22} color={c.onAccent} />
           </Pressable>
         ) : (
           <Pressable role="button" aria-label="送る" style={[s.send, (!text.trim() || stopped) && s.off]} disabled={!text.trim() || stopped} onPress={() => void send()}>
-            <MaterialIcons name="send" size={22} color="#ffffff" />
+            <MaterialIcons name="send" size={22} color={c.onAccent} />
           </Pressable>
         )}
       </View>

@@ -176,7 +176,7 @@ const styles = (c: Palette) =>
       justifyContent: 'center',
     },
     primary: { backgroundColor: c.accent, borderColor: c.accent },
-    primaryText: { fontSize: 15, color: '#ffffff', fontWeight: '600' },
+    primaryText: { fontSize: 15, color: c.onAccent, fontWeight: '600' },
     action: { fontSize: 15, color: c.accent, fontWeight: '600' },
     busy: { opacity: 0.5 },
   });
