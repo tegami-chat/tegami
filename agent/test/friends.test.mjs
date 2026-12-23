@@ -119,6 +119,7 @@ try {
     const why = await throws(() => removeFriend('held'));
     check('what cannot be deleted is said', why.includes('remove it again'));
     check('the records are gone first and the friend is still listed', !existsSync(join(held, 'history.json')) && listFriends().some((f) => f.id === 'held'));
+    check('and it does not start with the app while it is half removed', loadShell('held').autostart === false && listFriends().find((f) => f.id === 'held').autostart === false);
     other.kill();
     await gone(other);
     check('asked again, it is removed', removeFriend('held') === true && !existsSync(held));

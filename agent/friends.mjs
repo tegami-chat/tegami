@@ -147,6 +147,8 @@ const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 
 
 /** The files naming secrets in the system's store: each is forgotten there before the file goes. */
 const SECRETS = ['vault.json', 'keys.json', 'key.json'];
+/** The last to go: shell.json says not to start a friend that is half removed, and stays while it is listed. */
+const LAST = ['vault.json', 'keys.json', 'shell.json', 'key.json'];
 
 /**
  * One go at emptying the folder of an AI friend. The conversation records go first and key.json,
@@ -156,7 +158,7 @@ function removeFolder(dir) {
   const names = readdirSync(dir);
   // Everything else is tried, also past one that cannot be deleted; the secrets wait for all of it.
   let failed = null;
-  for (const name of names.filter((n) => !SECRETS.includes(n))) {
+  for (const name of names.filter((n) => !LAST.includes(n))) {
     try {
       rmSync(join(dir, name), { recursive: true, force: true });
     } catch (e) {
@@ -164,8 +166,8 @@ function removeFolder(dir) {
     }
   }
   if (failed) throw failed;
-  for (const name of SECRETS.filter((n) => names.includes(n))) {
-    forget(read(dir, name, null));
+  for (const name of LAST.filter((n) => names.includes(n))) {
+    if (SECRETS.includes(name)) forget(read(dir, name, null));
     rmSync(join(dir, name), { force: true });
   }
   rmdirSync(dir);
@@ -183,6 +185,12 @@ export function removeFriend(id) {
   const running = () => pidIn(join(dir, 'watch.pid')) || pidIn(join(dir, 'keep.pid'));
   for (let i = 0; i < 30 && running(); i++) pause(100);
   if (running()) throw new Error('This AI friend is still running. Stop it first, then remove it again.');
+  // First: a removal that stops half way must not leave a friend that starts with the app.
+  try {
+    saveShell(id, { autostart: false });
+  } catch {
+    // The removal goes on; a full disk must not stop it.
+  }
   stopLeftovers(dir, { all: true });
   for (let i = 0; ; i++) {
     try {
