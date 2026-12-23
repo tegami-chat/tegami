@@ -511,7 +511,7 @@ test('H5 a key that storage did not take is reported', async () => {
 test('H5 an old key stays when the device record could not be stored', async () => {
   const S = await load('lib/storage', 'h5b');
   const K = await load('lib/key-record', 'h5b');
-  ls.set('tegami.account', '{"secretHex":"07"}');
+  ls.set('tegami.account', JSON.stringify({ secretHex: '07'.repeat(32) }));
   assert.equal(await full('tegami.device', () => K.moveToDeviceVault(S.openScope(), SECRET)), false);
   assert.deepEqual([ls.has('tegami.account'), ls.has('tegami.device')], [true, false]);
   assert.equal(await K.moveToDeviceVault(S.openScope(), SECRET), true);
@@ -523,7 +523,7 @@ test('H5 an old key stays when the stored record does not open to it', async () 
   const K = await load('lib/key-record', 'h5c');
   const D = await load('lib/device-vault', 'h5c-other');
   const other = JSON.stringify(await D.createDeviceVault(new Uint8Array(32).fill(9)));
-  ls.set('tegami.account', '{"secretHex":"07"}');
+  ls.set('tegami.account', JSON.stringify({ secretHex: '07'.repeat(32) }));
   const set = localStorage.setItem;
   localStorage.setItem = (k, v) => set(k, k === 'tegami.device' ? other : v);
   try {
@@ -531,7 +531,8 @@ test('H5 an old key stays when the stored record does not open to it', async () 
   } finally {
     localStorage.setItem = set;
   }
-  assert.deepEqual([ls.has('tegami.account'), ls.has('tegami.device')], [true, false]);
+  // What is stored is not what was written here, so it is not this call's to remove.
+  assert.deepEqual([ls.has('tegami.account'), ls.has('tegami.device')], [true, true]);
 });
 
 test('H5 a vault rewrite that does not take puts the old vault back', async () => {
@@ -590,6 +591,95 @@ test('F5 a plain record that cannot be read fails the opening and nothing is wri
   await assert.rejects(A.openAtRest('main', SECRET), { name: 'StorageUnreadable' });
   assert.equal(seen.tries, 3);
   assert.deepEqual([ls.has('tegami.messages'), ls.has('tegami.contacts'), records('tegami-store', 'records').size], [true, true, 0]);
+});
+
+// ---------- P1: two tabs move the same old key ----------
+
+const HEX = '07'.repeat(32);
+/** Whether some record left on this device still opens the key. */
+async function openable() {
+  if (ls.has('tegami.account')) return true;
+  const D = await load('lib/device-vault', 'p1-look');
+  try {
+    same(await D.openDeviceVault(JSON.parse(ls.get('tegami.device'))), SECRET);
+    return true;
+  } catch {
+    return false;
+  }
+}
+/** Two tabs move the key, the second starting later by 0 to 38 ms, or once the first is done. `arrange` breaks something for that round. */
+async function twoMoves(arrange) {
+  const tabs = [];
+  for (const t of ['p1a', 'p1b']) tabs.push([await load('lib/storage', t), await load('lib/key-record', t)]);
+  const lost = [];
+  for (const d of [...Array.from({ length: 20 }, (_, i) => i * 2), 'after']) {
+    reset();
+    ls.set('tegami.account', JSON.stringify({ secretHex: HEX }));
+    const move = ([S, K]) => K.moveToDeviceVault(S.openScope(), SECRET);
+    const set = localStorage.setItem;
+    let saves = 0;
+    localStorage.setItem = (k, v) => {
+      if (k === 'tegami.device') arrange(++saves, () => set(k, v));
+      else set(k, v);
+    };
+    try {
+      const first = move(tabs[0]);
+      await Promise.all([first, (d === 'after' ? first : sleep(d)).then(() => move(tabs[1]))]);
+    } finally {
+      localStorage.setItem = set;
+      fault.idb = null;
+    }
+    if (!(await openable())) lost.push(d);
+  }
+  assert.deepEqual(lost, [], 'delays (ms) after which no key is left');
+}
+const secondIsFull = (n, write) => {
+  if (n === 2) throw new Error('QuotaExceededError');
+  write();
+};
+const secondCannotCheck = (n, write) => {
+  write();
+  if (n === 2) fault.idb = (db) => db === 'tegami';
+};
+/** Runs `fn` as in a browser without Web Locks. */
+async function lockless(fn) {
+  const locks = navigator.locks;
+  Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined });
+  try {
+    await fn();
+  } finally {
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: locks });
+  }
+}
+
+test('P1 a key is left when storage is full for the second of two tabs', () => twoMoves(secondIsFull));
+test('P1 a key is left when the second tab cannot check what it stored', () => twoMoves(secondCannotCheck));
+test('P1 a key is left without Web Locks, storage full', () => lockless(() => twoMoves(secondIsFull)));
+test('P1 a key is left without Web Locks, the check failing', () => lockless(() => twoMoves(secondCannotCheck)));
+
+test('P1 nothing is written for a key that is no longer kept here', async () => {
+  const S = await load('lib/storage', 'p1c');
+  const K = await load('lib/key-record', 'p1c');
+  assert.equal(await K.moveToDeviceVault(S.openScope(), SECRET), false);
+  ls.set('tegami.account', JSON.stringify({ secretHex: '09'.repeat(32) }));
+  assert.equal(await K.moveToDeviceVault(S.openScope(), SECRET), false);
+  assert.ok(!ls.has('tegami.device'));
+});
+
+test('P1 a device record that is there is not replaced', async () => {
+  const S = await load('lib/storage', 'p1d');
+  const K = await load('lib/key-record', 'p1d');
+  const D = await load('lib/device-vault', 'p1d');
+  const other = JSON.stringify(await D.createDeviceVault(new Uint8Array(32).fill(9)));
+  ls.set('tegami.account', JSON.stringify({ secretHex: HEX }));
+  ls.set('tegami.device', other);
+  assert.equal(await K.moveToDeviceVault(S.openScope(), SECRET), false);
+  assert.equal(ls.get('tegami.device'), other);
+  assert.ok(ls.has('tegami.account'));
+  // One left by an earlier move that opens to the same key: the old record can go.
+  ls.set('tegami.device', JSON.stringify(await D.createDeviceVault(SECRET)));
+  assert.equal(await K.moveToDeviceVault(S.openScope(), SECRET), true);
+  assert.ok(!ls.has('tegami.account'));
 });
 
 await chain;

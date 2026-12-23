@@ -881,20 +881,23 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         try {
           sk = await openDeviceVault(device);
         } catch (e) {
+          // The key in the old plain record, where one is still there, opens the account all the same.
+          if (plain) sk = hexToBytes(plain.secretHex);
           // Could not be read just now: the failure screen below, as for the records. Nothing is written.
-          if (e instanceof DeviceKeyUnreadable) {
+          else if (e instanceof DeviceKeyUnreadable) {
             if (alive) fail(e);
             return;
           }
-          // The device key is gone (site data partly cleared). Nothing can open this account.
-          sk = null;
+          // Otherwise the device key is gone (site data partly cleared). Nothing can open this account.
         }
       } else if (!v && plain) {
         sk = hexToBytes(plain.secretHex);
-        if (deviceVaultAvailable()) {
-          // Unless it is stored and opens, the legacy record stays and this is tried again next time.
-          if (await moveToDeviceVault(scope, sk)) keySlot.refresh();
-        }
+      }
+      if (!v && plain && sk && deviceVaultAvailable()) {
+        // Unless a device record is stored and opens, the old record stays and this is tried again next time.
+        await moveToDeviceVault(scope, sk);
+        // Moved here or by another tab meanwhile: either way this screen has the key.
+        keySlot.refresh();
       }
       if (!alive) return;
       // The secret key is here (no passkey, or the device key): load what it protects first.

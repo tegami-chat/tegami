@@ -32,23 +32,47 @@ export function rewriteVault(scope: Scope, next: unknown, prev: unknown): boolea
 }
 
 /**
- * Moves a legacy key record under the device key. The old record goes only once the stored new one
- * opens to the same secret key; otherwise it stays and false is returned (tried again next time).
+ * Moves the key from the old plain record to a device record. True once the old record is gone.
+ * The old record goes only while the stored device record is the very one that was just seen to open
+ * to this key, so whenever this stops, and with or without Web Locks, one record that opens is left.
  */
 export async function moveToDeviceVault(scope: Scope, secret: Uint8Array): Promise<boolean> {
-  let wrote = false;
+  const locks = globalThis.navigator?.locks;
+  if (!locks) return move(scope, secret);
+  // One tab at a time for an account.
   try {
-    const made = await createDeviceVault(secret as Uint8Array<ArrayBuffer>);
-    wrote = true;
-    saveKeyRecord(scope, 'device', made);
-    const stored = load<DeviceVault | null>(scope.k('device'), null);
-    const back = stored && (await openDeviceVault(stored));
-    if (!back || back.length !== secret.length || back.some((b, i) => b !== secret[i])) throw new KeyNotSaved();
+    return await locks.request(`tegami-device-key:${scope.id}`, () => move(scope, secret));
+  } catch {
+    return false;
+  }
+}
+
+async function move(scope: Scope, secret: Uint8Array): Promise<boolean> {
+  const hex = Array.from(secret, (b) => b.toString(16).padStart(2, '0')).join('');
+  /** The old record is still there, and holds this very key. */
+  const holds = () => scope.alive() && load<{ secretHex?: string } | null>(scope.k('account'), null)?.secretHex === hex;
+  let written: string | null = null;
+  try {
+    if (!holds()) return false;
+    if (rawOf(scope.k('device')) === null) {
+      const made = await createDeviceVault(secret as Uint8Array<ArrayBuffer>);
+      // No await between this look and the write: a record that is there by now is not replaced.
+      if (holds() && rawOf(scope.k('device')) === null) {
+        written = JSON.stringify(made);
+        saveKeyRecord(scope, 'device', made);
+      }
+    }
+    // Written just now, by another tab, or left by an earlier try: it counts only if it opens to this key.
+    const stored = rawOf(scope.k('device'));
+    if (stored === null) return false;
+    const back = await openDeviceVault(JSON.parse(stored) as DeviceVault);
+    if (back.length !== secret.length || back.some((b, i) => b !== secret[i])) throw new KeyNotSaved();
+    if (!holds() || rawOf(scope.k('device')) !== stored) return false;
     scope.remove(scope.k('account'));
     return true;
   } catch {
-    // Loading reads "device" first: one that does not open must not stay beside the old record.
-    if (wrote) scope.remove(scope.k('device'));
+    // Only what this call wrote is taken back, and only while the old record is still there.
+    if (written !== null && holds() && rawOf(scope.k('device')) === written) scope.remove(scope.k('device'));
     return false;
   }
 }

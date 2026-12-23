@@ -770,6 +770,21 @@ async function unreadableKeyWithoutPasskey(browser) {
   assert((await plain(p)) === '{"plain":1}', '鍵が読めないのに、前の形の記録が動いた');
 }
 
+// ----- 8e. 前の形の鍵と、開けない端末の記録 -----
+
+async function staleDeviceRecord(browser) {
+  const u = await newUser(browser);
+  const p = u.page;
+  await button(p, 'アカウントを作成').waitFor();
+  await p.evaluate(() => {
+    localStorage.setItem('tegami.account', JSON.stringify({ secretHex: '07'.repeat(32) }));
+    localStorage.setItem('tegami.device', JSON.stringify({ v: 2, kind: 'device', iv: 'AAAAAAAAAAAAAAAA', ciphertext: 'AAAAAAAAAAAAAAAAAAAAAAAA' }));
+  });
+  await p.reload();
+  await waitOpen(p);
+  assert(await p.evaluate(() => localStorage.getItem('tegami.account') !== null), '前の形の鍵が消えた');
+}
+
 // ----- 9. 二度押し -----
 
 async function pressedTwice(browser) {
@@ -824,6 +839,7 @@ async function main() {
     await test('8b', '復旧でパスキーを作らなければ、記録は開いたままにならない', () => cancelledRecovery(browser));
     await test('8c', '復旧の時に記録が読めなければ、パスキーを作らない', () => unreadableRecovery(browser));
     await test('8d', '端末の鍵が読めない時、「パスキーを使わずに始める」は何も残さない', () => unreadableKeyWithoutPasskey(browser));
+    await test('8e', '開けない端末の記録があっても、前の形の鍵があればその鍵で開く', () => staleDeviceRecord(browser));
     await test('10', '片方のタブだけにある受信済みの文は、そのタブの送信の後も残る', () => onlyOneTabHasIt(browser));
     await test('9', '「パスキーを使わずに始める」を2回押しても、1回だけ始まる', () => pressedTwice(browser));
   } finally {
