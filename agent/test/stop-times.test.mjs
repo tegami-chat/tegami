@@ -168,6 +168,16 @@ try {
     at(t + 8, () => ai.receive(first));
     check('and an envelope delivered again after a resume changes nothing', at(t + 8, () => !ai.stopped));
   }
+  {
+    // Stop and resume in the same second: the stop wins, so the span has not closed either.
+    const { ai, say } = setup();
+    const t = now();
+    at(t, () => say(ai, true, t));
+    at(t, () => say(ai, false, t));
+    check('a resume in the same second as the stop loses', at(t + 5, () => ai.stopped));
+    at(t + 10, () => say(ai, false, t + 10));
+    check('and does not close the span either', at(t + 11, () => !ai.stopped && ai.wasStopped(t + 5)));
+  }
 } finally {
   rmSync(ROOT, { recursive: true, force: true });
 }

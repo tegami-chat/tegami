@@ -771,7 +771,11 @@ export class Agent {
     const { log, ...r } = this.stopFile();
     return ['app', 'pc'].some((side) => {
       // Same second: the stop first, so the span closes; the side's current stop keeps it open.
-      const words = log.filter((e) => e.side === side).sort((a, b) => a.at - b.at || Number(b.stopped) - Number(a.stopped));
+      let words = log.filter((e) => e.side === side).sort((a, b) => a.at - b.at || Number(b.stopped) - Number(a.stopped));
+      // In the app's words the stop of a second wins, as in setStopped: such a resume closes nothing.
+      // At this computer the later command wins, so there it does.
+      const said = (w) => w.said ?? w.at;
+      if (side === 'app') words = words.filter((w) => w.stopped || !words.some((s) => s.stopped && s.at === w.at && said(s) >= said(w)));
       if (r[side].stopped) words.push(r[side]);
       let from = null;
       for (const w of words) {
