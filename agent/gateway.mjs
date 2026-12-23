@@ -64,23 +64,66 @@ function alive(pid) {
 // app asks often, so it is kept per number and writing of the file (a failed reading, for a minute).
 const starts = new Map();
 
-/** Whether the number now belongs to a program that started after the lock was written: not its writer. */
-function another(pid, written) {
+/** When the program with this number started (kept per writing of the lock), or null. */
+function startOf(pid, written) {
   const key = `${pid} ${written}`;
   let start = starts.get(key);
   if (!start || (start.at === null && Date.now() - start.asked > 60_000)) starts.set(key, (start = { at: startedAt(pid), asked: Date.now() }));
-  return start.at !== null && start.at > written + 2000;
+  return start.at;
 }
 
-/** The process number written in a lock file, when the program that wrote it is alive (and the file is not from before this boot). */
-export function pidIn(file) {
+// Linux reports start times from a boot time that moves when the clock is set. The boot's id and the
+// start tick never move, so they are noted beside the lock (watch.start); its own form stays as it was.
+const PROC = process.platform === 'linux' ? '/proc' : '';
+const startNote = (file) => `${file.replace(/\.pid$/, '')}.start`;
+
+function procStamp(pid, proc) {
   try {
-    // A file written before this boot is left over from a shutdown: its number may now
-    // belong to another process, which would keep the AI from starting at sign-in.
+    const tick = readFileSync(join(proc, String(pid), 'stat'), 'utf8').split(')').pop().trim().split(' ')[19];
+    return tick ? `${readFileSync(join(proc, 'sys/kernel/random/boot_id'), 'utf8').trim()} ${tick}` : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Notes which start of the program `pid` the lock file is about. Linux only. */
+export function noteStart(file, pid = process.pid, proc = PROC) {
+  const stamp = proc && procStamp(pid, proc);
+  if (!stamp) return;
+  try {
+    writeFileSync(startNote(file), `${pid} ${stamp}`);
+  } catch {
+    // Without it the start time is compared.
+  }
+}
+
+/** Whether `pid` is the start that was noted, or null when there is no note of this writing of the lock. */
+function sameStart(file, pid, written, proc) {
+  try {
+    const [noted, ...stamp] = readFileSync(startNote(file), 'utf8').split(' ');
+    // A note from another writing (an older version rewrites only the lock) says nothing.
+    if (Number(noted) !== pid || Math.abs(statSync(startNote(file)).mtimeMs - written) > 5000) return null;
+    const now = procStamp(pid, proc);
+    return now && now === stamp.join(' ');
+  } catch {
+    return null;
+  }
+}
+
+/** The process number written in a lock file, when the program that wrote it is alive. */
+export function pidIn(file, proc = PROC) {
+  try {
     const written = statSync(file).mtimeMs;
-    if (written < Date.now() - uptime() * 1000) return null;
     const pid = Number(readFileSync(file, 'utf8'));
-    return pid && pid !== process.pid && alive(pid) && !another(pid, written) ? pid : null;
+    if (!pid || pid === process.pid || !alive(pid)) return null;
+    const same = proc ? sameStart(file, pid, written, proc) : null;
+    if (same !== null) return same ? pid : null;
+    // The number is given out again: a program that started after the lock was written is not its writer.
+    const at = startOf(pid, written);
+    // A file that looks written before this boot is left over from a shutdown, unless the clock was
+    // set forward since: then only the start time of the program can say so.
+    if (at === null) return written < Date.now() - uptime() * 1000 ? null : pid;
+    return at > written + 2000 ? null : pid;
   } catch {
     return null;
   }
@@ -185,9 +228,12 @@ export function createGateway(agent) {
   /** `onSignal`: runs once on SIGINT/SIGTERM/SIGBREAK before the process exits. */
   function takeLock(file = lockFile(), onSignal = async () => {}) {
     if (!claim(file)) return false;
+    noteStart(file);
     const release = () => {
       try {
-        if (readFileSync(file, 'utf8') === String(process.pid)) rmSync(file);
+        if (readFileSync(file, 'utf8') !== String(process.pid)) return;
+        rmSync(startNote(file), { force: true });
+        rmSync(file);
       } catch {
         // nothing to release
       }

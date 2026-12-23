@@ -1,11 +1,15 @@
 // The lock file of a watcher holds a process number, and that number is given out again: a program
 // that started after the lock was written is not the watcher. Run: node test/lock.test.mjs
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import os from 'node:os';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { pidIn } from '../gateway.mjs';
+import * as gateway from '../gateway.mjs';
+
+const { pidIn } = gateway;
 
 let failures = 0;
 const check = (name, ok) => {
@@ -60,6 +64,46 @@ setInterval(() => {}, 1000);
   const { createGateway } = await import('../gateway.mjs');
   check('a lock being written is not taken over', createGateway({}).takeLock(lock) === false);
   writeFileSync(lock, String(other.pid));
+
+  // The clock set forward looks like a boot after the file was written.
+  const uptime = os.uptime;
+  const jumped = (on) => {
+    os.uptime = on ? () => 0 : uptime;
+    syncBuiltinESMExports();
+  };
+  written(0);
+  await new Promise((r) => setTimeout(r, 50));
+  jumped(true);
+  check('the clock set forward: the watcher that wrote the lock still runs', pidIn(lock) === other.pid);
+  written(30);
+  check('a left-over lock from before the boot, its number taken by a later program: not running', pidIn(lock) === null);
+
+  // Linux moves the start times it reports with the clock: the boot and the start tick are noted beside the lock.
+  const proc = join(DIR, 'proc');
+  const fake = (boot, tick) => {
+    mkdirSync(join(proc, String(other.pid)), { recursive: true });
+    mkdirSync(join(proc, 'sys/kernel/random'), { recursive: true });
+    writeFileSync(join(proc, 'sys/kernel/random/boot_id'), `${boot}\n`);
+    writeFileSync(join(proc, String(other.pid), 'stat'), `${other.pid} (a ) name) S ${'0 '.repeat(18)}${tick} 0 0\n`);
+  };
+  fake('boot-a', 500);
+  written(3600);
+  gateway.noteStart?.(lock, other.pid, proc);
+  const at = new Date(Date.now() - 3600_000);
+  if (gateway.noteStart) utimesSync(join(DIR, 'watch.start'), at, at);
+  check('the same boot and start tick: the writer, whatever the clock says', pidIn(lock, proc) === other.pid);
+  jumped(false);
+  written(0);
+  gateway.noteStart?.(lock, other.pid, proc);
+  fake('boot-a', 900);
+  check('another start tick: another program', pidIn(lock, proc) === null);
+  fake('boot-b', 500);
+  check('another boot: another program', pidIn(lock, proc) === null);
+  const old = new Date(Date.now() - 60_000);
+  if (gateway.noteStart) utimesSync(join(DIR, 'watch.start'), old, old);
+  check('a note from another writing of the lock is not used', pidIn(lock, proc) === other.pid);
+  rmSync(join(DIR, 'watch.start'), { force: true });
+  check('no note (an older version): as before', pidIn(lock, proc) === other.pid);
 
   other.kill();
   await new Promise((r) => other.once('exit', r));
