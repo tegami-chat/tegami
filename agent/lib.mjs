@@ -1647,7 +1647,7 @@ export class Agent {
     const owner = this.owner;
     if (!owner) return false;
     await this.connect();
-    if (online && this.caughtUp) {
+    if (online) {
       while (this.caughtUp) await this.synced;
       // Closed meanwhile, or the "stop" was there.
       if (!this.pool || this.stopped) return false;

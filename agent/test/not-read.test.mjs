@@ -2,7 +2,7 @@
 //   node test/not-read.test.mjs  (port 7652, or RELAY_PORT)
 const PORT = Number(process.env.RELAY_PORT ?? 7652);
 process.env.TEGAMI_RELAYS = `ws://127.0.0.1:${PORT}`;
-const { check, fakeRelay, finish, newAgent, outcome, owner, sleep } = await import('./line-kit.mjs');
+const { check, fakeRelay, finish, newAgent, outcome, owner, sleep, stopFromOwner } = await import('./line-kit.mjs');
 
 // Every subscription is refused while publishing works.
 const R = await fakeRelay(PORT, { closed: 'error: not now' });
@@ -35,4 +35,28 @@ check('once read, it says online', (await online) === true && R.got.length === 2
 check('once read, it sends', (await outcome(agent.send(owner, 'now'))) === 'sent');
 agent.close();
 await R.stop();
+agent.close();
+await R.stop();
+// A "stop" read while connect() was still waiting: not "online" after it. Closed meanwhile: nothing.
+{
+  const R2 = await fakeRelay(PORT, { delay: 500 });
+  const b = newAgent('b2');
+  R2.events.push(stopFromOwner(b));
+  const said = await b.announceAlive(true);
+  check('a stop read during the connect: online is not said', b.stopped && said === false && R2.got.length === 0, `${said} ${R2.got.length}`);
+  b.close();
+  await R2.stop();
+}
+{
+  const { rmSync } = await import('node:fs');
+  const R2 = await fakeRelay(PORT, { delay: 500 });
+  const c = newAgent('c2');
+  rmSync(`${c.dir}/stop.json`, { force: true });
+  const said = c.announceAlive(true).then(String, (e) => e.constructor.name);
+  await sleep(100);
+  c.close();
+  const out = await said;
+  check('closed during the connect: nothing is said and nothing throws', out === 'false', out);
+  await R2.stop();
+}
 finish();
