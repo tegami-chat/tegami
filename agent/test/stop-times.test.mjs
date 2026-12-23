@@ -46,6 +46,16 @@ function setup() {
   };
   return { ai: open(), open, say, file };
 }
+/** Runs `f` as at the second `t`. */
+function at(t, f) {
+  const real = Date.now;
+  Date.now = () => t * 1000;
+  try {
+    return f();
+  } finally {
+    Date.now = real;
+  }
+}
 const nextSecond = () => new Promise((r) => setTimeout(r, 1100));
 
 try {
@@ -127,6 +137,24 @@ try {
     await nextSecond();
     say(ai, false, now());
     check('and a resume after it works', !ai.stopped);
+  }
+  {
+    // One phone 3 s fast: its stop arrives first, the resume it pressed before arrives after.
+    const { ai, say } = setup();
+    const t = now();
+    at(t + 1, () => say(ai, true, t + 3));
+    at(t + 2, () => say(ai, false, t + 2));
+    check('a resume said before the stop, arriving after it, does not end it', at(t + 2, () => ai.stopped));
+  }
+  {
+    // A phone 30 s fast resumes, then this computer's app (clock right) stops.
+    const { ai, say } = setup();
+    const t = now();
+    at(t, () => say(ai, false, t + 30));
+    at(t + 10, () => say(ai, true, t + 10));
+    check('a later stop from the device with the clock right holds', at(t + 10, () => ai.stopped));
+    at(t + 40, () => say(ai, false, t + 40));
+    check('and a resume said after both ends it', at(t + 40, () => !ai.stopped));
   }
 } finally {
   rmSync(ROOT, { recursive: true, force: true });

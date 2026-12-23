@@ -723,11 +723,20 @@ export class Agent {
     // ahead and one from a clock set right are ordered by when they came.
     const ahead = (w) => saidOf(w) > w.at + CLOCK_SLACK;
     const old = r[side];
-    const alike = ahead(word) === ahead(old);
-    const bySaid = alike && said > at && saidOf(old) > old.at;
-    const [mine, theirs] = bySaid ? [said, saidOf(old)] : [at, old.at];
-    // In the same second: the one said later where both can be compared, else the stop.
-    const newer = mine > theirs || (mine === theirs && (side === 'pc' || (alike && said !== saidOf(old) ? said > saidOf(old) : stopped)));
+    let newer;
+    if (side === 'pc') newer = at >= old.at;
+    // A broken record has no time of its own to compare with.
+    else if (old.unreadable) newer = at > old.at || (at === old.at && stopped);
+    else if (ahead(word) || ahead(old)) {
+      const [mine, theirs] = ahead(word) && ahead(old) ? [said, saidOf(old)] : [at, old.at];
+      newer = mine > theirs || (mine === theirs && stopped);
+    } else {
+      // Both clocks about right: the one said later, also when it came first. One exception: a stop
+      // said after a resume had already come here, by a time that is not ahead, ends it even when
+      // that resume (from a device a few seconds ahead) is dated later.
+      const sinceCame = said <= Math.floor(Date.now() / 1000) + 2 && at > old.at;
+      newer = stopped ? said >= saidOf(old) || (!old.stopped && sinceCame) : said > saidOf(old);
+    }
     const winner = newer ? word : old;
     const log = seen ? before : [...before, { side, ...word }];
     // The words of a clock ahead keep their distance from the newest one: the span they close stays.
