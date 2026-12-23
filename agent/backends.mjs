@@ -703,7 +703,8 @@ export function tokenize(line) {
       any = false;
     } else cur += ch;
   }
-  if (quote) throw new Error(`A quote is not closed in the command line: ${line}`);
+  // The line may hold a key: the screen shows it, the log does not.
+  if (quote) throw Object.assign(new Error(`A quote is not closed in the command line: ${line}`), { log: 'a quote is not closed in the command line' });
   if (cur || any) words.push(cur);
   return words;
 }

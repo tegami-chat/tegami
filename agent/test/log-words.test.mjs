@@ -2,6 +2,7 @@
 // Run: node test/log-words.test.mjs  (port 7654, or RELAY_PORT)
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { setup, sleep, until } from './gateway-harness.mjs';
 
 let failed = 0;
@@ -43,6 +44,37 @@ try {
     shown = e.message;
   }
   check('the screen still shows what the program said', shown.includes('ひみつの本文'));
+  await h.stopWatch();
+
+  // A command line with a quote left open is not repeated in the log (it can hold a key).
+  const { saveBackend } = await import('../backends.mjs');
+  saveBackend(h.HOME, { type: 'command', run: 'node --key ひみつの鍵 "open', promptArg: true });
+  await h.start('');
+  const before = log().length;
+  await h.friend.say('ふつうの文');
+  await until(() => log().slice(before).includes('could not reply'));
+  check('an open quote: the log says it without the command line', /could not reply to \S+: a quote is not closed in the command line/.test(log()) && !log().includes('ひみつ'));
+  await h.stopWatch();
+
+  // An error nobody caught: the message can quote what was being read, so only its kind and places are logged.
+  const boom = join(h.TOOLS, 'boom.mjs');
+  const flag = join(h.TOOLS, 'boom');
+  writeFileSync(
+    boom,
+    `import { existsSync, rmSync } from 'node:fs';
+setInterval(() => {
+  if (!existsSync(${JSON.stringify(flag)})) return;
+  rmSync(${JSON.stringify(flag)});
+  throw Object.assign(new SyntaxError('ひみつの本文\\n    at ひみつ (x.js:1:1)'), { code: 'E_TEST' });
+}, 100).unref();
+`,
+  );
+  h.env.NODE_OPTIONS = `--import ${pathToFileURL(boom).href}`;
+  await h.start(`node "${script}"`);
+  delete h.env.NODE_OPTIONS;
+  writeFileSync(flag, '');
+  await until(() => h.exited());
+  check('an uncaught error: its kind, code and places, not its message', /stopped: SyntaxError E_TEST\n\s+at .*boom\.mjs/.test(log()) && !log().includes('ひみつ'));
 } finally {
   await h.close();
 }

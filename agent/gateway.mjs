@@ -190,6 +190,16 @@ function claim(file) {
   });
 }
 
+/** An error nobody caught, for the log: its message can quote what was being read, so only its kind and where it was. */
+function kindAndPlaces(e) {
+  const stack = String(e?.stack ?? '');
+  const message = String(e?.message ?? '');
+  // After the message, which may itself have lines that look like places.
+  const rest = message ? stack.slice(stack.indexOf(message) + message.length) : stack;
+  const places = rest.split('\n').filter((l) => /^\s+at .*(:\d+:\d+\)?|\(<anonymous>\)|\(native\))$/.test(l));
+  return [[e?.name ?? typeof e, e?.code].filter(Boolean).join(' '), ...places].join('\n');
+}
+
 /**
  * The gateway of one Agent (lib.mjs): log, lock files, the function that writes replies, the
  * AI check, the pairing answer, and watch.
@@ -347,7 +357,7 @@ export function createGateway(agent) {
       return { ok: false, code: 3 };
     }
     process.on('uncaughtException', (e) => {
-      log(`stopped: ${e.stack ?? e.message}`);
+      log(`stopped: ${kindAndPlaces(e)}`);
       endPrograms();
       (onFatal ?? (() => process.exit(1)))(e);
     });
