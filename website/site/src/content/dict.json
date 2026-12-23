@@ -1672,8 +1672,8 @@
   "ja": "デスクトップ版の友だちAIとは別に、利用者は「AI」のタブの「APIキーで追加」から自分で契約したAIの会社のAPIキーを入れると、APIキーの友だちAIを使えます。この場合、本サービスの公式のアプリは、次の2つの場面に限り、利用者の端末から利用者が選んだAIの会社へ情報を直接送ります。どの会社のAIを使うかは、利用者が選びます。"
  },
  "pv.ai.phone.1": {
-  "en": "Reply drafts: when you tap \"Write a reply with AI\" in a chat, the app sends up to the 20 most recent text messages in that chat, including your own (each cut to 2,000 characters). The first time you use this with each AI company, the app names the company and asks you before sending",
-  "ja": "返事の案：利用者がトークで「AIで返事を書く」を押した時は、そのトークの文字のメッセージのうち新しいものから20通までを送ります（利用者自身のメッセージを含みます。1通あたり2,000文字を超える部分は省きます）。AIの会社ごとに、この機能を初めて使う時に、送り先の会社の名前を示して確認の画面を出します"
+  "en": "Reply drafts: when you tap 「AIで返事の下書きを作る」 (Draft a reply with AI) in a chat, the app sends up to the 20 most recent text messages in that chat, including your own (each cut to 2,000 characters). The first time you use this with each AI company, the app names the company and asks you before sending",
+  "ja": "返事の案：利用者がトークで「AIで返事の下書きを作る」を押した時は、そのトークの文字のメッセージのうち新しいものから20通までを送ります（利用者自身のメッセージを含みます。1通あたり2,000文字を超える部分は省きます）。AIの会社ごとに、この機能を初めて使う時に、送り先の会社の名前を示して確認の画面を出します"
  },
  "pv.ai.phone.2": {
   "en": "Your chat with an AI friend added with an API key: when you talk to it, the app sends what you write, together with the earlier messages of that chat (up to 50). The first time you chat with each AI company's AI, the app asks you in the same way before sending",
