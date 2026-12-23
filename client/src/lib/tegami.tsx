@@ -1617,11 +1617,19 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
 
   /** How many account keys have been saved from here. A failed run does not close what another saved meanwhile. */
   const keysSaved = useRef(0);
+  // A new account's key until it is saved. Records from before encryption are sealed with it at the first
+  // try, so a try again has to use the same one.
+  const unsavedKeys = useRef(new Map<string, Uint8Array>());
+  const newKey = () => {
+    const kept = unsavedKeys.current.get(scope.id) ?? generateSecretKey();
+    unsavedKeys.current.set(scope.id, kept);
+    return kept;
+  };
 
   const start = useCallback(
     async (moved?: Bundle, login?: Ceremony) => {
       const savedBefore = keysSaved.current;
-      const sk = moved ? bundleSecret(moved) : generateSecretKey();
+      const sk = moved ? bundleSecret(moved) : newKey();
       // When what is kept here cannot be read, no passkey is made. Nothing is opened or written until the
       // passkey has gone through: a cancelled one leaves everything as it was.
       keySlot.check();
@@ -1675,6 +1683,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         keySlot.check();
         saveKeyRecord(scope, 'vault', v);
         keysSaved.current++;
+        unsavedKeys.current.delete(scope.id);
         // Only now is there an account for these. No await between the key and the note that its code is unsaved.
         if (shown) {
           save(k('codeUnsaved'), true);
@@ -1700,7 +1709,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const startWithoutPasskey = useCallback(
     async (moved?: Bundle) => {
       const savedBefore = keysSaved.current;
-      const sk = moved ? bundleSecret(moved) : generateSecretKey();
+      const sk = moved ? bundleSecret(moved) : newKey();
       // The data first, the key last: a switch in between leaves no account that opens empty.
       keySlot.check();
       // Sealed before anything is opened: when the device key cannot be read, nothing is touched. Saved last.
@@ -1723,6 +1732,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         if (device) saveKeyRecord(scope, 'device', device);
         else saveKeyRecord(scope, 'account', { secretHex: bytesToHex(sk) });
         keysSaved.current++;
+        unsavedKeys.current.delete(scope.id);
         if (recovery) setRecoveryOn(true);
         setSecret(sk);
       } catch (e) {
