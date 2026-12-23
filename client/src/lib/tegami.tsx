@@ -90,7 +90,7 @@ import { clearNewMark } from './sw-store';
 import { createDeviceVault, deviceVaultAvailable, openDeviceVault, type DeviceVault } from './device-vault';
 import { setCrashReports } from './crash';
 import { MAX_FILE_BYTES, deleteStampFile, encryptAndUpload, fileFromRumor, fileTags, forgetFile, isKeptStamp, isStampRumor, keepSent, keepSentHeld, keptFile, findKept, openFile, sealLegacyFiles, shrinkAvatar, shrinkImage, shrinkStamp, uploadStamp, validFileName, validFileRef, type FileRef, copyKept } from './files';
-import { announceOutbox, followedMessages, followedOutbox, onOutboxChange, readCopy, type OutboxChange, announcePhoto, backoff, holdLock, leaveSend, loadOutbox, onPhotoTaken, photoLock, publishOne, readyToSend, receiveLateSends, saveOutbox, sendRound, takenPhoto, type Outgoing, type PhotoTaken, type Tried } from './outbox';
+import { announceOutbox, followedMessages, followedOutbox, onOutboxChange, readCopy, withNoticed, type OutboxChange, announcePhoto, backoff, holdLock, leaveSend, loadOutbox, onPhotoTaken, photoLock, publishOne, readyToSend, receiveLateSends, saveOutbox, sendRound, takenPhoto, type Outgoing, type PhotoTaken, type Tried } from './outbox';
 import { isScopeClosed, keyFor, load, openScope, save as saveDeviceWide, watchKeySlot, type Scope } from './storage';
 import { DeviceKeyUnreadable } from './store-names';
 import { moveToDeviceVault, rewriteVault, saveKeyRecord } from './key-record';
@@ -2199,10 +2199,10 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   // Entries taken out here or in another tab: another tab's stored list does not bring them back.
   const tookOut = useRef(new Set<string>());
   // What the other tabs have not been told yet.
-  const news = useRef<{ added: Set<string>; gone: Set<string> } | null>(null);
-  /** `quiet`: the change came from another tab, which needs no telling. */
+  const news = useRef<{ added: Set<string>; gone: Set<string>; sent: Set<string> } | null>(null);
+  /** `quiet`: the change came from another tab, which needs no telling. `sent`: an entry leaving because it went. */
   const saveBox = useCallback(
-    (list: Outgoing[], quiet?: boolean) => {
+    (list: Outgoing[], quiet?: boolean, sent?: string) => {
       if (!scope.alive()) return; // saveOutbox writes into the open account
       const before = new Set(outbox.current.map((o) => o.id));
       const after = new Set(list.map((o) => o.id));
@@ -2213,17 +2213,23 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       const added = list.filter((o) => !before.has(o.id)).map((o) => o.id);
       if (quiet || (!added.length && !gone.length)) return;
       if (!news.current) {
-        news.current = { added: new Set(), gone: new Set() };
+        news.current = { added: new Set(), gone: new Set(), sent: new Set() };
         // Once the caller has made its changes to the messages too.
         setTimeout(async () => {
           const told = news.current!;
           news.current = null;
           const saved = await onDisk();
-          if (saved || !scope.alive()) announceOutbox({ account: scope.id, added: [...told.added], gone: [...told.gone] });
+          if (!saved && scope.alive()) return;
+          // The added entries go along, for a tab that reads before it has them.
+          const messages = scope.alive() ? load<Message[]>(k('messages'), []) : [];
+          const items = scope.alive() ? outbox.current.filter((o) => told.added.has(o.id)).map((item) => ({ item, message: messages.find((m) => m.id === item.id) })) : [];
+          const cancelled = [...told.gone].filter((id) => !told.sent.has(id));
+          announceOutbox({ account: scope.id, added: [...told.added], gone: [...told.gone], cancelled, items });
         }, 0);
       }
       for (const id of added) news.current.added.add(id);
       for (const id of gone) news.current.gone.add(id);
+      if (sent) news.current.sent.add(sent);
     },
     [onDisk],
   );
@@ -2288,7 +2294,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
 
   /** Takes in what another tab of this account put in the outbox or took out of it (lib/outbox.ts). */
   const followOutbox = useCallback(
-    async ({ account, added, gone }: OutboxChange) => {
+    async ({ account, added, gone, cancelled, items }: OutboxChange) => {
       if (!scope.alive() || account !== scope.id) return;
       let box: Outgoing[];
       let theirs: Message[];
@@ -2299,12 +2305,14 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         return;
       }
       if (!scope.alive()) return;
-      for (const id of gone) tookOut.current.add(id);
+      ({ box, theirs } = withNoticed(box, theirs, items));
+      // From a tab that does not say what was cancelled, one still stored as waiting is not taken as sent.
+      for (const id of gone) if (cancelled || !theirs.find((m) => m.id === id)?.pending) tookOut.current.add(id);
       const skip = (x: { id: string; peer: string; at: number }) => deletedRef.current.has(x.id) || x.at <= (clearedRef.current[x.peer] ?? 0);
       const next = followedOutbox(outbox.current, box, tookOut.current, skip);
       saveBox(next, true);
       setMessages((prev) => {
-        const shown = followedMessages(prev, theirs, next, gone, skip);
+        const shown = followedMessages(prev, theirs, next, gone, skip, cancelled);
         messagesRef.current = shown;
         save(k('messages'), shown);
         return shown;
@@ -2317,9 +2325,13 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const following = useRef(Promise.resolve());
   useEffect(() => {
     if (!secret || !me) return;
-    return onOutboxChange((told) => {
+    const take = (told: OutboxChange) => {
       following.current = following.current.then(() => followOutbox(told)).catch(() => {});
-    });
+    };
+    const stop = onOutboxChange(take);
+    // What another tab wrote between the loading of this screen and now was told to nobody here.
+    take({ account: scope.id, added: [], gone: [], cancelled: [] });
+    return stop;
   }, [secret, me, followOutbox]);
 
   /** Leaves an entry to the tab that holds its lock, and looks again once it lets go. */
@@ -2429,7 +2441,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         saveBox(outbox.current.map((o) => (o.id === next.id ? next : o)));
       }
       const doneId = cur.id;
-      saveBox(outbox.current.filter((o) => o.id !== doneId));
+      saveBox(outbox.current.filter((o) => o.id !== doneId), false, doneId);
       setPending([doneId], undefined);
       return 'sent';
     },

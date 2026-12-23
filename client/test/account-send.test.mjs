@@ -86,6 +86,30 @@ test('two sends left at once are both kept, and opening the account waits for th
   await both;
 });
 
+/** What another tab hears while `fn` runs. */
+async function heard(fn) {
+  const other = new BroadcastChannel('tegami-outbox');
+  const got = [];
+  other.onmessage = (e) => got.push(e.data);
+  await fn();
+  for (let i = 0; i < 20 && !got.length; i++) await new Promise((res) => setTimeout(res, 10));
+  other.close();
+  return got;
+}
+
+test('the other tabs are told of a send once it is written, with the entry and its message', async () => {
+  const held = await started('aa000011');
+  await open('bb000001', OTHER);
+  const got = await heard(() => O.leaveSend(held, item('local:1'), message('local:1')));
+  assert.deepEqual(got.map((c) => [c.account, c.added]), [['aa000011', ['local:1']]]);
+  assert.deepEqual(got[0].items, [{ item: item('local:1'), message: message('local:1') }]);
+});
+
+test('nothing is told from here about a send the open screen still has to write', async () => {
+  const held = await started('aa000012');
+  assert.deepEqual(await heard(() => O.leaveSend(held, item('local:1'), message('local:1'))), []);
+});
+
 test('nothing is added when the photo cannot be kept', async () => {
   const held = await started('aa000003');
   await open('bb000001', OTHER);
@@ -240,6 +264,17 @@ test('what another tab sent loses its mark, and what it gave up leaves the scree
   assert.deepEqual(shown.map((m) => [m.id, m.pending]), [['sent', undefined], ['mine', 'unsent']]);
   // Written and sent before this tab heard of it.
   assert.deepEqual(O.followedMessages([], stored, [], ['sent'], keep).map((m) => m.id), ['sent']);
+});
+
+test('a cancelled message leaves the screen although its row is still stored', () => {
+  const stored = [message('given up')];
+  assert.deepEqual(O.followedMessages([message('given up')], stored, [], ['given up'], keep, ['given up']), []);
+  assert.deepEqual(O.followedMessages([], stored, [], ['given up'], keep, ['given up']), []);
+});
+
+test('a notice that does not say what was cancelled leaves a message stored as waiting as it is', () => {
+  const stored = [message('a')];
+  assert.deepEqual(O.followedMessages([message('a')], stored, [], ['a'], keep).map((m) => m.pending), ['unsent']);
 });
 
 test('a change to the outbox is told apart from a photo notice, and both are read', async () => {

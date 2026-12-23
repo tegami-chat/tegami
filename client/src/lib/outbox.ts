@@ -99,8 +99,19 @@ export function holdLock(name: string, ifAvailable = false): Promise<(() => Prom
 }
 
 export type PhotoTaken = { account: string; localId: string; rumorId: string };
-/** Entries a tab put in the outbox, and entries it took out (sent or given up). Ids only. */
-export type OutboxChange = { account: string; added: string[]; gone: string[] };
+/**
+ * Entries a tab put in the outbox, and entries it took out. `cancelled`: those of `gone` that were not sent
+ * (cancelled, deleted, given up); a tab from before this field leaves it out. `items`: the added entries with
+ * their messages, for a tab that does not find them stored yet. Never a photo's bytes. The channel reaches only
+ * open tabs of this site and keeps nothing.
+ */
+export type OutboxChange = {
+  account: string;
+  added: string[];
+  gone: string[];
+  cancelled?: string[];
+  items?: { item: Outgoing; message?: { id: string; peer?: string; at: number } }[];
+};
 const followers = new Set<(c: OutboxChange) => void>();
 // Kept from the start of the app: a notice may come before the account's screen has loaded its outbox.
 const takenPhotos = new Map<string, PhotoTaken>();
@@ -177,22 +188,36 @@ export function followedOutbox(mine: Outgoing[], stored: Outgoing[], out: Readon
 
 type Bubble = { id: string; peer: string; at: number; pending?: string };
 
+/** What is stored, with the entries a notice carries that are not stored (yet). The stored copy wins. */
+export function withNoticed<M extends Bubble>(box: Outgoing[], stored: M[], items: OutboxChange['items']) {
+  const boxed = [...box];
+  const theirs = [...stored];
+  for (const { item, message } of Array.isArray(items) ? items : []) {
+    if (typeof item?.id !== 'string' || !Array.isArray(item.wraps) || !Array.isArray(item.done)) continue;
+    if (!boxed.some((o) => o.id === item.id)) boxed.push(item);
+    if (message?.id === item.id && !theirs.some((m) => m.id === item.id)) theirs.push(message as M);
+  }
+  return { box: boxed, theirs };
+}
+
 /**
  * This tab's messages after another tab's change. `waiting`: the list from followedOutbox. An entry that is gone
- * was sent when its message is stored (the mark comes off), and given up when it is not (the bubble goes).
+ * was sent when its message is stored (the mark comes off), and given up when it is not, or when it is named in
+ * `cancelled` (the bubble goes). Without that field (an older tab) a message stored as waiting stays waiting.
  */
-export function followedMessages<M extends Bubble>(mine: M[], stored: M[], waiting: Outgoing[], gone: string[], skip: Skip): M[] {
+export function followedMessages<M extends Bubble>(mine: M[], stored: M[], waiting: Outgoing[], gone: string[], skip: Skip, cancelled?: string[]): M[] {
   const theirs = new Map(stored.map((m) => [m.id, m]));
-  const out = new Set(gone);
+  const dropped = new Set(cancelled);
+  const out = new Set(gone.filter((id) => !dropped.has(id) && (cancelled || !theirs.get(id)?.pending)));
   const sent = (m: M): M => {
     const { pending: _, ...rest } = m;
     return rest as M;
   };
-  const next = mine.filter((m) => !out.has(m.id) || theirs.has(m.id)).map((m) => (out.has(m.id) && m.pending ? sent(m) : m));
+  const next = mine.filter((m) => !dropped.has(m.id) && (!gone.includes(m.id) || theirs.has(m.id))).map((m) => (out.has(m.id) && m.pending ? sent(m) : m));
   const have = new Set(next.map((m) => m.id));
   for (const id of [...waiting.map((o) => o.id), ...gone]) {
     const m = theirs.get(id);
-    if (!m || have.has(id) || skip(m)) continue;
+    if (!m || have.has(id) || dropped.has(id) || skip(m)) continue;
     have.add(id);
     next.push(out.has(id) ? sent(m) : m);
   }
@@ -230,8 +255,10 @@ export async function leaveSend(held: Held, item: Outgoing, message: Shown, keep
         return JSON.stringify(list.some((m) => m.id === message.id) ? list : [...list, message].sort((a, b) => a.at - b.at));
       }],
     ]);
+    // Written: nothing on a screen holds it, so the other tabs are told from here. Opened again meanwhile
+    // ('open'): the screen that takes it tells them.
+    if (result === 'written') announceOutbox({ account: held.account, added: [item.id], gone: [], cancelled: [], items: [{ item, message }] });
     if (result !== 'open') return;
-    announceOutbox({ account: held.account, added: [item.id], gone: [] });
     // Opened again meanwhile: its screen takes it, now or as soon as it has loaded.
     if (atRestOpen(held.account) && receivers.get(held.account)?.(item, message)) return;
     late.set(held.account, [...(late.get(held.account) ?? []), { held, item, message }]);
