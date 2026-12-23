@@ -10,7 +10,6 @@ import * as backends from '../backends.mjs';
 import { alive, setup, slowAi, sleep, until } from './gateway-harness.mjs';
 
 let failures = 0;
-let n = 0;
 const check = (name, ok) => {
   console.log(`${ok ? 'PASS' : 'FAIL'} ${name}`);
   if (!ok) failures++;
@@ -23,6 +22,22 @@ const respond = (config, extra = {}) => backends.makeResponder({ dir: DIR, confi
 const server = createServer(() => {}); // takes the request and never answers
 let h;
 try {
+  // ---------- time limits ----------
+  const command = { type: 'command', run: ai.line(15_000), runWithTools: ai.line(15_000) };
+  let n = 0;
+  for (const [what, config, settings, opts] of [
+    ['an everyday reply', command, {}, {}],
+    ['a reply draft', command, {}, { draft: true }],
+    ['a reply with tools open', command, { tools: true }, {}],
+  ]) {
+    const r = await outcome(respond(config, { settings })('x', { ...opts, timeout: 4000 }), 12_000);
+    check(`${what} is stopped after its time limit`, r.error?.code === 'TIMEOUT');
+    check(`${what}: its program is gone`, ai.pids().length === ++n && (await until(() => !alive(ai.pids().at(-1)), 5000)));
+  }
+  const long = await outcome(respond({ type: 'command', run: ai.line(3000, '', 'ながいへんじ') })('x', { timeout: 20_000 }), 30_000);
+  check('a long reply under the limit is not cut', long.text === 'ながいへんじ');
+  check('the limits are long: 30 minutes, 2 hours with tools', backends.REPLY_TIMEOUT === 1_800_000 && backends.TOOLS_TIMEOUT === 7_200_000);
+
   // ---------- an abort, a request to an API ----------
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const stop = new AbortController();
@@ -41,6 +56,7 @@ try {
     return more && alive(ai.pids().at(-1));
   };
   const gone = (ms = 6000) => until(() => !alive(ai.pids().at(-1)), ms);
+  n = ai.pids().length;
 
   await h.start(ai.line(40_000, 'おそい'));
   await h.owner.say('おそい文1');

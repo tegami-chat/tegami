@@ -241,6 +241,7 @@ export function redact(text, keys) {
  * settings (lib.mjs loadSettings): tools (everyday replies use the command backend's tool-open line, runWithTools), remember (keep the
  * conversation), keepDays (how long a conversation is kept).
  * reply(…, { signal }) stops the program or the request when the signal aborts (error code STOPPED);
+ * { timeout } replaces the time limit of the program.
  */
 export function makeResponder({ dir, config, system, draftSystem, checkSystem = draftSystem, command, settings = {}, vault }) {
   // history.json is sealed by the AI friend's vault (vault.mjs). Without one it stays in memory.
@@ -254,10 +255,11 @@ export function makeResponder({ dir, config, system, draftSystem, checkSystem = 
       const instructions = check ? checkSystem : draft ? draftSystem : typeof system === 'function' ? system() : system;
       // The line that opens the tools is for everyday replies the owner opened them for. Drafts and checks never get it.
       const line = tools && !draft && spec.runWithTools ? spec.runWithTools : spec.run;
+      const limit = timeout ?? (check ? CHECK_PROCESS_TIMEOUT : line === spec.run ? REPLY_TIMEOUT : TOOLS_TIMEOUT);
       return converse({
         records, peer, prompt, draft, remember, keepDays,
         ask: async (turns) => {
-          const r = await runCommand(spec, line, instructions, turns, workFolder(dir, spec, line), { timeout: timeout ?? (check ? CHECK_PROCESS_TIMEOUT : 0), signal, record: dir });
+          const r = await runCommand(spec, line, instructions, turns, workFolder(dir, spec, line), { timeout: limit, signal, record: dir });
           if (!check && r.model) noteModel(dir, r.model);
           return r.text;
         },
@@ -377,7 +379,13 @@ export function noteModel(dir, model) {
   writePrivate(dir, 'model.json', { model: m, at: Math.floor(Date.now() / 1000) });
 }
 
+// An API answers one request without tools: five minutes is already a hung one.
 const TIMEOUT = 300_000;
+// A program may think for long, and with tools open work for long: these limits only end a hung one,
+// so they are far above any real reply and a long answer is never cut.
+export const REPLY_TIMEOUT = 30 * 60_000;
+export const TOOLS_TIMEOUT = 2 * 60 * 60_000;
+
 /** The error of a reply that was stopped (the owner's stop). */
 const stoppedError = () => Object.assign(new Error('stopped by the owner'), { code: 'STOPPED' });
 
