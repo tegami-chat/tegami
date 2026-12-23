@@ -1027,9 +1027,10 @@ export class Agent {
   }
 
   /** Takes in what another program wrote to state.json (keeps this program's own unsaved changes). */
-  refreshState() {
+  /** `now` true where an old value must not be written back: the look is otherwise at most twice a second. */
+  refreshState(force = false) {
     const now = Date.now();
-    if (now - (this.refreshedAt ?? 0) < 500) return;
+    if (!force && now - (this.refreshedAt ?? 0) < 500) return;
     this.refreshedAt = now;
     const disk = this.vault.read('state.json', null);
     if (!disk) return;
@@ -1113,9 +1114,13 @@ export class Agent {
       }
       if (rumor.kind === PEER_RESULT_KIND && HEX.test(data.peer ?? '')) {
         // A grant, or (until 0) the owner took it back.
-        this.refreshState();
+        this.refreshState(true);
         if (Number(data.until) > Math.floor(Date.now() / 1000)) {
-          if (!this.#takenBackSince(data.peer, rumor.created_at)) {
+          // A grant counts once: the relay delivering it again, after it was taken back, is not a new one
+          // (its date alone does not tell, where the device's clock is ahead).
+          const seen = this.state.peerGrantSeen?.[data.peer] ?? [];
+          if (!seen.includes(rumor.id) && !this.#takenBackSince(data.peer, rumor.created_at)) {
+            this.state.peerGrantSeen = { ...this.state.peerGrantSeen, [data.peer]: [...seen, rumor.id].slice(-20) };
             const known = this.state.peerAis[data.peer] ?? {};
             this.state.peerAis[data.peer] = { ...known, until: Number(data.until), limit: Number(data.limit) || PEER_DAILY_LIMIT };
           }

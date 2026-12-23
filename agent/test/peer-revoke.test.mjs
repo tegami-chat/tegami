@@ -69,6 +69,19 @@ try {
     ai.receive(grant(t));
     check('taken back and granted in the same second: not allowed', !ai.peerGrant(other));
   }
+  // A device with a fast clock: its grant is dated after a later revocation from another device.
+  for (const ahead of [30, 86400]) {
+    const { ai, grant, revoke } = setup();
+    const t = now();
+    const fast = grant(t + ahead);
+    ai.receive(fast);
+    ai.receive(revoke(t));
+    check(`granted by a clock ${ahead} s ahead, then taken back: not allowed`, !ai.peerGrant(other));
+    ai.receive(fast);
+    check('and the grant delivered again does not come back', !ai.peerGrant(other));
+    ai.receive(grant(t + ahead + 1));
+    check('a new grant from that device counts', !!ai.peerGrant(other));
+  }
 } finally {
   rmSync(ROOT, { recursive: true, force: true });
 }
