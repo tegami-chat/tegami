@@ -726,23 +726,101 @@ async function moveNormal(browser) {
   await assertPersisted(u, s);
 }
 
+/** 開いているトークで自分のスタンプを1つ作り、一覧の中の1件を返す。 */
+async function makeStamp(page) {
+  const png = Buffer.from(
+    await page.evaluate(() => {
+      const c = document.createElement('canvas');
+      c.width = c.height = 400;
+      const g = c.getContext('2d');
+      g.fillStyle = '#b5452f';
+      g.fillRect(40, 40, 320, 320);
+      return c.toDataURL('image/png').split(',')[1];
+    }),
+    'base64',
+  );
+  await button(page, 'スタンプ').click();
+  const chooser = page.waitForEvent('filechooser');
+  await button(page, 'スタンプを作る').click();
+  await (await chooser).setFiles({ name: 'stamp.png', mimeType: 'image/png', buffer: png });
+  await page.getByTestId('stamp-item').first().waitFor({ timeout: 15000 });
+}
+
+const stampsOf = (page, prefix) => page.evaluate((prefix) => JSON.parse(__tegamiStore.getItem(`${prefix}stamps`) ?? '[]'), prefix);
+
+/** この端末にあるスタンプの写しを消し、消した件数を返す。 */
+const forgetStampCopy = (page, sha) =>
+  page.evaluate(
+    (sha) =>
+      new Promise((resolve, reject) => {
+        const open = indexedDB.open('tegami-files', 1);
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => {
+          const d = open.result;
+          const tx = d.transaction('files', 'readwrite');
+          let n = 0;
+          const cursor = tx.objectStore('files').openKeyCursor();
+          cursor.onsuccess = () => {
+            const c = cursor.result;
+            if (!c) return;
+            if (String(c.key).endsWith(`stamp:${sha}`)) (tx.objectStore('files').delete(c.key), n++);
+            c.continue();
+          };
+          tx.oncomplete = () => (d.close(), resolve(n));
+          tx.onerror = () => reject(tx.error);
+        };
+      }),
+    sha,
+  );
+
+/** 置き場の上の実物を取り、そのスタンプの鍵で画像として開けること。 */
+async function assertStampOpens(stamp) {
+  const res = await fetch(stamp.url);
+  assert(res.ok, `スタンプが置き場に無い（${res.status}）`);
+  const key = await crypto.subtle.importKey('raw', Buffer.from(stamp.key, 'hex'), 'AES-GCM', false, ['decrypt']);
+  const plain = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: Buffer.from(stamp.nonce, 'hex') }, key, await res.arrayBuffer()));
+  assert(plain[0] === 0x89 && plain[1] === 0x50, 'スタンプが画像として開けない');
+}
+
+// 引っ越しで通信が要るのは自分のスタンプだけ（写真は端末の中で写す）。
 async function moveAborted(browser, what) {
   const u = await mover(browser);
+  const p = u.page;
+  await makeStamp(p);
+  await settle(p, 'tegami.');
+  const [stamp] = await stampsOf(p, 'tegami.');
+  assert(stamp?.url.includes('/stamp/'), '準備：自分のスタンプが無い');
   const seen = { count: 0 };
-  const match = what === 'upload' ? `${RELAY}/upload` : new RegExp(`^${RELAY}/[0-9a-f]{64}$`);
+  const match = what === 'upload' ? `${RELAY}/stamp` : new RegExp(`^${RELAY}/(stamp/)?[0-9a-f]{64}$`);
   const method = what === 'upload' ? 'PUT' : 'GET';
-  await move(u, () =>
-    u.context.route(match, (route) => {
-      if (route.request().method() !== method) return route.fallback();
-      seen.count++;
-      return route.abort();
-    }),
-  );
+  const abort = (route) => {
+    if (route.request().method() !== method) return route.fallback();
+    seen.count++;
+    return route.abort();
+  };
+  await move(u, async () => {
+    if (what === 'download') assert((await forgetStampCopy(p, stamp.sha256)) >= 1, '準備：消すスタンプの写しが無い');
+    await u.context.route(match, abort);
+  });
   await moveOutcome(u, 40000);
   const s = await moveState(u);
   console.log(`        ${method} を中断した回数 ${seen.count}`);
+  assert(seen.count >= 1, `準備：${method} を一度も中断していない`);
   assertNothingLost(u, s);
-  await assertPersisted(u, s);
+  assert(!s.missing.length, `中断した時点で履歴が写っていない。${stateText(u, s)}`);
+  assert(!s.deleted && s.onDevice, `中断したのに古いアカウントが消えた。${stateText(u, s)}`);
+  assert((await text(p)).includes(FAILED_TEXT), `「${FAILED_TEXT}」が出ない。${stateText(u, s)}`);
+
+  await u.context.unroute(match, abort);
+  await button(p, 'もう一度').click();
+  for (let i = 0; i < 100 && (await deviceHas(p, u.oldId)); i++) await sleep(300);
+  await sleep(2000);
+  const done = await moveState(u);
+  assert(!done.missing.length && !done.extra.length && done.deleted && !done.onDevice, `「もう一度」で写り切らない。${stateText(u, done)}`);
+  const [moved] = await stampsOf(p, `tegami@${u.newId}.`);
+  assert(moved && moved.sha256 !== stamp.sha256, '新しい鍵のスタンプになっていない');
+  await assertStampOpens(moved);
+  await assertPersisted(u, done);
 }
 
 async function moveLarge(browser) {
@@ -978,8 +1056,8 @@ async function main() {
     await test('2', 'パスキーでのログインをキャンセルしても、元のアカウントの鍵は変わらない', () => cancelPasskeyLogin(browser));
     await test('2b', 'パスキーを使わない新規作成をキャンセルしても、元のアカウントの鍵は変わらない', () => cancelPlainCreate(browser));
     await test('3a', '引っ越し（通常）：手紙と写真が写り、古いアカウントが消える', () => moveNormal(browser));
-    await test('3b', '引っ越し中の PUT /upload が中断されても、履歴は失われない', () => moveAborted(browser, 'upload'));
-    await test('3c', '引っ越し中の GET /<sha256> が中断されても、履歴は失われない', () => moveAborted(browser, 'download'));
+    await test('3b', '引っ越し中のスタンプの PUT /stamp が中断されても、履歴は失われず、やり直せる', () => moveAborted(browser, 'upload'));
+    await test('3c', '引っ越し中のスタンプの GET が中断されても、履歴は失われず、やり直せる', () => moveAborted(browser, 'download'));
     await test('3d', '32MB を超える履歴の引っ越しで、件数が減らない', () => moveLarge(browser));
     await test('3e', '新しいアカウントの保存に失敗したら古いアカウントが残り、「もう一度」で写る', () => moveSaveFails(browser));
     await test('3f', '引っ越しの間に古いアカウントに届いた手紙が、新しいアカウントにある', () => moveLateMessage(browser));
