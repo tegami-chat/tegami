@@ -7,7 +7,7 @@
 
 import { aboutLinkParts, aboutTagItem, withModel } from './about.mjs';
 import { createCipheriv, createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, existsSync, chmodSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, existsSync, chmodSync } from 'node:fs';
 import { accountFor, forget, protect, refusePlain, storeKind, unprotect, warnPlain } from './secrets.mjs';
 import { Vault, recordsKey, replaceFile } from './vault.mjs';
 import { cleanForAi, findContact, findFile, findHold, findLink, findMoney, findSecret } from './screen.mjs';
@@ -82,6 +82,10 @@ export const PEER_DAILY_LIMIT = 20;
 const HEX = /^[0-9a-f]{64}$/;
 /** Stop and resume words kept, to tell later whether a message came while this AI was stopped. */
 const STOP_LOG_MAX = 50;
+/** The app's words dated ahead, remembered so that they count once. */
+const HEARD_MAX = 1000;
+/** A word said this far ahead of when it came is from a clock that is wrong. */
+const CLOCK_SLACK = 60;
 /** The sender chooses a message's time: whole seconds, never later than now, and now when it is not a time. */
 const pastTime = (t, now = Math.floor(Date.now() / 1000)) => (Number.isFinite(t) && t >= 0 ? Math.min(Math.floor(t), now) : now);
 /** Group invitations still waiting for someone's yes: kept at most, in all and from one inviter. */
@@ -621,17 +625,42 @@ export class Agent {
 
   // ---------- stop ----------
 
-  /** The two stops: the owner's app's and this computer's own. An older file (one stop, `by`) is read as one of them. */
-  stopRecord() {
+  /**
+   * stop.json: the two stops (the owner's app's and this computer's own; an older file, one stop with
+   * `by`, is read as one of them), the log, and the words dated ahead that were already heard.
+   * A word is { stopped, at, said }: `at` is never later than when it came, `said` is the time it
+   * carried (left out when the same).
+   */
+  stopFile() {
     const cur = read(this.dir, 'stop.json', null);
     const none = { stopped: false, at: 0 };
-    if (!cur) return { app: none, pc: none };
-    if (cur.app || cur.pc) return { app: cur.app ?? none, pc: cur.pc ?? none };
-    const one = { stopped: !!cur.stopped, at: Number(cur.at) || 0 };
-    return cur.by === 'owner' ? { app: one, pc: none } : { app: none, pc: one };
+    if (!cur) return { cur, app: none, pc: none, log: [], heard: [] };
+    let sides;
+    if (cur.app || cur.pc) sides = { app: cur.app ?? none, pc: cur.pc ?? none };
+    else {
+      const one = { stopped: !!cur.stopped, at: Number(cur.at) || 0 };
+      sides = cur.by === 'owner' ? { app: one, pc: none } : { app: none, pc: one };
+    }
+    const heard = [...(cur.heard ?? [])];
+    // An earlier version kept times as they were sent. One ahead of now is not trusted: the time the
+    // file was written stands in for it, so that what is said after that counts.
+    const now = Math.floor(Date.now() / 1000);
+    let written;
+    const past = (w, side) => {
+      if (!(w.at > now)) return w;
+      if (written === undefined) written = pastTime(statSync(join(this.dir, 'stop.json'), { throwIfNoEntry: false })?.mtimeMs / 1000, now);
+      if (side === 'app') heard.push({ stopped: w.stopped, said: w.said ?? w.at });
+      return { ...w, said: w.said ?? w.at, at: written };
+    };
+    const log = cur.log ?? ['app', 'pc'].filter((side) => sides[side].at > 0).map((side) => ({ side, ...sides[side] }));
+    return { cur, app: past(sides.app, 'app'), pc: past(sides.pc, 'pc'), log: log.map((e) => past(e, e.side)), heard };
   }
 
-  /** Stopped by the owner's app or by this computer, and nobody said resume since. Read fresh each time. */
+  stopRecord() {
+    const { app, pc } = this.stopFile();
+    return { app, pc };
+  }
+
   get stopped() {
     const r = this.stopRecord();
     return !!(r.app.stopped || r.pc.stopped);
@@ -644,23 +673,41 @@ export class Agent {
 
   /**
    * Stops or resumes this AI. `by`: 'owner' (the app) or 'this computer'; each keeps its own word,
-   * so resuming here never ends the app's stop. `at`: when it was said (unix seconds); an older word of
-   * the same side does not undo a newer one, but it is still logged (wasStopped needs both ends).
+   * so resuming here never ends the app's stop. `at`: when it counts from (unix seconds, not ahead of
+   * now); `said`: the time it carried. An older word of the same side does not undo a newer one, but it
+   * is still logged (wasStopped needs both ends). Where the two cannot be told apart, the stop holds.
    */
-  setStopped(stopped, at = Math.floor(Date.now() / 1000), by = 'owner') {
-    const r = this.stopRecord();
+  setStopped(stopped, at = Math.floor(Date.now() / 1000), by = 'owner', said = at) {
+    const { cur, app, pc, log: before, heard } = this.stopFile();
+    const r = { app, pc };
     const side = by === 'owner' ? 'app' : 'pc';
-    const cur = read(this.dir, 'stop.json', null);
-    // A file without a log: start it from the words it has.
-    const before = cur?.log ?? ['app', 'pc'].filter((s) => r[s].at > 0).map((s) => ({ side: s, stopped: r[s].stopped, at: r[s].at }));
-    const seen = before.some((e) => e.side === side && e.stopped === stopped && e.at === at);
-    const log = (seen ? before : [...before, { side, stopped, at }]).sort((a, b) => a.at - b.at).slice(-STOP_LOG_MAX);
-    if (r[side].at > at) {
-      if (!seen) write(this.dir, 'stop.json', { ...cur, log });
+    const saidOf = (w) => w.said ?? w.at;
+    const same = (w) => w.stopped === stopped && saidOf(w) === said;
+    const seen = before.some((e) => e.side === side && same(e));
+    // The relay delivers the app's words again: one heard before changes nothing.
+    if (side === 'app' && (seen || heard.some(same))) return false;
+    const word = { stopped, at, ...(said !== at ? { said } : {}) };
+    if (side === 'app' && said > at) heard.push({ stopped, said });
+    // Two words from a clock that is ahead are in the order that clock gave them.
+    const ahead = (w) => saidOf(w) > w.at + CLOCK_SLACK;
+    const old = r[side];
+    const [mine, theirs] = ahead(word) && ahead(old) ? [said, saidOf(old)] : [at, old.at];
+    const newer = mine > theirs || (mine === theirs && (stopped || side === 'pc'));
+    const winner = newer ? word : old;
+    const log = seen ? before : [...before, { side, ...word }];
+    // The words of a clock ahead keep their distance from the newest one: the span they close stays.
+    if (ahead(winner))
+      for (const [i, e] of log.entries())
+        if (e.side === side && ahead(e) && saidOf(e) <= saidOf(winner)) log[i] = { ...e, at: Math.min(e.at, Math.max(0, winner.at - (saidOf(winner) - saidOf(e)))) };
+    // A word that lost is not left after the one that won, or it would open a span of its own.
+    if (!newer) for (const [i, e] of log.entries()) if (e.side === side && same(e) && e.at > old.at) log[i] = { ...e, at: old.at };
+    r[side] = winner;
+    const rest = { app: r.app, pc: r.pc, log: log.sort((a, b) => a.at - b.at).slice(-STOP_LOG_MAX), heard: heard.slice(-HEARD_MAX) };
+    if (!newer) {
+      write(this.dir, 'stop.json', { ...cur, ...rest });
       return false;
     }
-    r[side] = { stopped, at };
-    write(this.dir, 'stop.json', { stopped: r.app.stopped || r.pc.stopped, at, by, app: r.app, pc: r.pc, log });
+    write(this.dir, 'stop.json', { stopped: r.app.stopped || r.pc.stopped, at, by, ...rest });
     if (!this.stopped) {
       // A person stepped in: two AIs may talk again from zero.
       this.refreshState();
@@ -675,8 +722,7 @@ export class Agent {
    * count as stopped. The words may have arrived in any order: they are put in the order of `at`.
    */
   wasStopped(t) {
-    const r = this.stopRecord();
-    const log = read(this.dir, 'stop.json', null)?.log ?? [];
+    const { log, ...r } = this.stopFile();
     return ['app', 'pc'].some((side) => {
       // Same second: the stop first, so the span closes; the side's current stop keeps it open.
       const words = log.filter((e) => e.side === side).sort((a, b) => a.at - b.at || Number(b.stopped) - Number(a.stopped));
@@ -1010,9 +1056,10 @@ export class Agent {
       }
       const stop = s?.stop === true ? true : s?.stop === false || s?.resume === true ? false : null;
       if (stop === null) return;
-      // The app says when ({"v":1,"stop":true,"at":unix}); the rumor's own time is the fallback.
-      const at = Number.isInteger(s.at) && s.at > 0 ? s.at : rumor.created_at;
-      if (this.setStopped(stop, at)) for (const l of this.stopListeners) l(stop);
+      // The app says when ({"v":1,"stop":true,"at":unix}); the rumor's own time is the fallback. That
+      // device's clock may be ahead: it counts from now at the latest.
+      const said = Number.isInteger(s.at) && s.at > 0 ? s.at : Math.floor(Number(rumor.created_at) || 0);
+      if (this.setStopped(stop, pastTime(said), 'owner', said > 0 ? said : pastTime(said))) for (const l of this.stopListeners) l(stop);
       return;
     }
     if (rumor.kind === ALIVE_ASK_KIND) {
