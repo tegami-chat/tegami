@@ -90,9 +90,9 @@ import { clearNewMark } from './sw-store';
 import { createDeviceVault, deviceVaultAvailable, openDeviceVault, type DeviceVault } from './device-vault';
 import { setCrashReports } from './crash';
 import { MAX_FILE_BYTES, deleteStampFile, encryptAndUpload, fileFromRumor, fileTags, forgetFile, isKeptStamp, isStampRumor, keepSent, keepSentHeld, keptFile, openFile, sealLegacyFiles, shrinkAvatar, shrinkImage, shrinkStamp, uploadStamp, validFileName, validFileRef, type FileRef, copyKept } from './files';
-import { backoff, leaveSend, loadOutbox, publishOne, readyToSend, receiveLateSends, saveOutbox, type Outgoing } from './outbox';
+import { announcePhoto, backoff, holdLock, leaveSend, loadOutbox, onPhotoTaken, photoLock, publishOne, readyToSend, receiveLateSends, saveOutbox, sendRound, takenPhoto, type Outgoing, type PhotoTaken, type Tried } from './outbox';
 import { isScopeClosed, keyFor, load, openScope, save as saveDeviceWide, watchKeySlot, type Scope } from './storage';
-import { flushAtRest, heldText, holdAtRest, openAtRest, type Held, readStored } from './at-rest';
+import { flushAtRest, heldText, holdAtRest, openAtRest, type Held, readStored, written } from './at-rest';
 import { replaceAiPermissions, useAiPermissions } from './ai-permissions';
 import { adoptChatDefaults, chatDefaultsDone, freezeBeforeAccountChange, migrateChatDefaults } from './ai-chat-defaults';
 import { chatReadTable, onChatReadChanged, replaceChatReadTable } from './ai-optout';
@@ -2160,70 +2160,171 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     outbox.current = list;
     saveOutbox(list);
   }, []);
-  // Photos on their first upload (in memory only): they are in the outbox, but not for flush yet.
+  // Photos on their first upload, here or in another tab (in memory only): they are in the outbox, but not
+  // for flush yet.
   const uploading = useRef(new Set<string>());
+  // Entries that cannot be sent as they are: not tried again in this run unless the person asks.
+  const stuck = useRef(new Set<string>());
   const failures = useRef(0);
   const flushing = useRef(false);
   const flushAgain = useRef(false);
   const outboxTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
-  /** One try at one waiting message. True when everything in it was accepted. */
-  const attempt = useCallback(
-    async (item: Outgoing): Promise<boolean> => {
-      if (!secret || !pool.current || !scope.alive()) return false;
+  /** Whether the outbox and the messages, as changed just now, are written on this device. */
+  const onDisk = useCallback(async () => {
+    if (!scope.alive()) return false;
+    const keys = [k('outbox'), k('messages')];
+    // The messages are saved inside a state update: let it run first. (A screen that is gone never runs it.)
+    const ran = await new Promise<boolean>((done) => {
+      setMessages((prev) => (done(true), prev));
+      setTimeout(done, 5000, false);
+    });
+    return ran && written(...keys);
+  }, []);
+
+  /** Another tab uploaded this photo: it sends the message, and the entry and bubble here follow. */
+  const takePhoto = useCallback(
+    async ({ account, localId, rumorId }: PhotoTaken) => {
+      const waits = () => scope.alive() && account === scope.id && outbox.current.some((o) => o.id === localId);
+      if (!waits()) return;
+      // The message with its file, as that tab stored it before telling.
+      const theirs = await readStored(k('messages')).then(
+        (json) => (JSON.parse(json ?? '[]') as Message[]).find((m) => m.id === rumorId),
+        () => undefined,
+      );
+      if (!waits()) return;
+      // In memory only: the stored outbox is that tab's, which still has the envelopes to send.
+      outbox.current = outbox.current.filter((o) => o.id !== localId);
+      setMessages((prev) => {
+        const mine = prev.find((m) => m.id === localId);
+        if (!mine) return prev;
+        // The relay may have brought the message here already.
+        const { pending: _, ...shown } = theirs ?? { ...mine, id: rumorId };
+        const next = prev.some((m) => m.id === rumorId) ? prev.filter((m) => m.id !== localId) : prev.map((m) => (m.id === localId ? shown : m));
+        save(k('messages'), next);
+        return next;
+      });
+    },
+    [],
+  );
+
+  /** Leaves an entry to the tab that holds its lock, and looks again once it lets go. */
+  const waitForTab = useCallback(
+    (id: string, lock: string) => {
+      uploading.current.add(id);
+      void holdLock(lock).then(async (release) => {
+        await release?.();
+        // Its notice comes before the lock is free, or about then.
+        await new Promise((res) => setTimeout(res, 1000));
+        uploading.current.delete(id);
+        if (!scope.alive()) return;
+        const told = takenPhoto(id);
+        if (told) await takePhoto(told);
+        // No notice: that tab closed before it finished, so it is sent from here.
+        void flushRef.current();
+      });
+    },
+    [takePhoto],
+  );
+
+  /** The upload failed earlier: uploads again, then builds the message once. */
+  const uploadWaiting = useCallback(
+    async (item: Outgoing): Promise<Outgoing | 'later' | 'never'> => {
+      if (!secret) return 'later';
       let cur = item;
-      if (cur.photo && !cur.wraps.length) {
-        // The upload failed earlier: upload again, then build the message once.
-        const kept = await keptFile(cur.id);
-        if (!kept) return false;
-        const bytes = new Uint8Array(await kept.arrayBuffer());
-        let file: FileRef;
-        try {
-          file = await encryptAndUpload(bytes, cur.photo.type, secret, cur.photo.dim, {
-            name: cur.photo.name,
-            duration: cur.photo.duration,
-          });
-        } catch {
-          return false;
-        }
-        if (!outbox.current.some((o) => o.id === item.id)) return false; // given up meanwhile
-        const { rumor, wraps } = build(
+      if (!cur.photo) return cur;
+      // A group that was left takes nothing: found out before uploading again for nothing.
+      const group = groupsRef.current.find((g) => g.id === cur.peer);
+      if (gidOf(cur.peer) && (!group?.gid || group.left)) return 'never';
+      const kept = await keptFile(cur.id);
+      if (!kept) return 'never';
+      const bytes = new Uint8Array(await kept.arrayBuffer());
+      let file: FileRef;
+      try {
+        file = await encryptAndUpload(bytes, cur.photo.type, secret, cur.photo.dim, {
+          name: cur.photo.name,
+          duration: cur.photo.duration,
+        });
+      } catch {
+        return 'later';
+      }
+      if (!outbox.current.some((o) => o.id === item.id)) return 'later'; // given up meanwhile
+      let built: ReturnType<typeof build>;
+      try {
+        built = build(
           cur.peer,
           15,
           file.url,
           [...fileTags(file), ...(cur.photo.replyTo ? replyTag(15, cur.photo.replyTo) : []), ...(cur.photo.noai ? [['noai']] : [])],
           cur.at,
         );
-        await keepSent(rumor.id, bytes, cur.photo.type);
-        if (!scope.alive()) return false;
-        if (!outbox.current.some((o) => o.id === item.id)) return false; // given up meanwhile
-        const localId = cur.id;
-        cur = { id: rumor.id, peer: cur.peer, at: cur.at, wraps, done: [] };
-        const next = cur;
-        saveBox(outbox.current.map((o) => (o.id === localId ? next : o)));
-        editMessages([localId], (m) => ({ ...m, id: rumor.id, file }));
-        // The bytes under the old id go only once the outbox no longer points at them on disk.
-        void flushAtRest().then(() => forgetFile(localId));
+      } catch {
+        return scope.alive() ? 'never' : 'later';
+      }
+      const { rumor, wraps } = built;
+      await keepSent(rumor.id, bytes, cur.photo.type);
+      if (!scope.alive()) return 'later';
+      if (!outbox.current.some((o) => o.id === item.id)) return 'later'; // given up meanwhile
+      const localId = cur.id;
+      cur = { id: rumor.id, peer: cur.peer, at: cur.at, wraps, done: [] };
+      const next = cur;
+      saveBox(outbox.current.map((o) => (o.id === localId ? next : o)));
+      editMessages([localId], (m) => ({ ...m, id: rumor.id, file }));
+      const saved = await onDisk();
+      // Told once it is written (leaving the account writes it too).
+      if (saved || !scope.alive()) announcePhoto({ account: scope.id, localId, rumorId: rumor.id });
+      // The bytes under the old id go only once nothing on disk points at them.
+      if (saved) void forgetFile(localId);
+      return cur;
+    },
+    [secret, build, saveBox, editMessages, onDisk],
+  );
+
+  /** One try at one waiting message. */
+  const attempt = useCallback(
+    async (item: Outgoing): Promise<Tried> => {
+      if (!secret || !pool.current || !scope.alive()) return 'later';
+      let cur = item;
+      if (cur.photo && !cur.wraps.length) {
+        const lock = photoLock(scope.id, cur.id);
+        const release = await holdLock(lock, true);
+        if (!release) {
+          waitForTab(cur.id, lock);
+          return 'elsewhere';
+        }
+        try {
+          const told = takenPhoto(cur.id);
+          if (told) {
+            await takePhoto(told);
+            return 'sent';
+          }
+          const made = await uploadWaiting(cur);
+          if (typeof made === 'string') return made;
+          cur = made;
+        } finally {
+          await release();
+        }
       }
       for (const wrap of cur.wraps) {
         if (cur.done.includes(wrap.id)) continue;
-        if (!(await publishOne(pool.current, RELAYS, wrap, authRef.current ?? undefined))) return false;
-        if (!scope.alive()) return false;
+        if (!scope.alive() || !pool.current) return 'later';
+        if (!(await publishOne(pool.current, RELAYS, wrap, authRef.current ?? undefined))) return 'later';
+        if (!scope.alive()) return 'later';
         cur = { ...cur, done: [...cur.done, wrap.id] };
         const next = cur;
         // Given up while sending: the rest stays unsent.
-        if (!outbox.current.some((o) => o.id === next.id)) return false;
+        if (!outbox.current.some((o) => o.id === next.id)) return 'later';
         saveBox(outbox.current.map((o) => (o.id === next.id ? next : o)));
       }
       const doneId = cur.id;
       saveBox(outbox.current.filter((o) => o.id !== doneId));
       setPending([doneId], undefined);
-      return true;
+      return 'sent';
     },
-    [secret, build, saveBox, editMessages, setPending],
+    [secret, saveBox, setPending, waitForTab, takePhoto, uploadWaiting],
   );
 
-  /** Sends what is waiting, oldest first. Stops at the first failure and tries again later. */
+  /** Sends what is waiting, oldest first. Stops when it cannot send now and tries again later. */
   const flush = useCallback(async () => {
     if (flushing.current) {
       flushAgain.current = true;
@@ -2233,21 +2334,21 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     flushing.current = true;
     clearTimeout(outboxTimer.current);
     let ok = true;
+    const held = () => new Set([...uploading.current, ...stuck.current]);
+    const never = (id: string) => {
+      stuck.current.add(id);
+      setPending([id], 'unsent');
+    };
     try {
       do {
         flushAgain.current = false;
-        for (const item of [...outbox.current]) {
-          const fresh = readyToSend(outbox.current, uploading.current).find((o) => o.id === item.id);
-          if (!fresh) continue;
-          ok = await attempt(fresh);
-          if (!ok) break;
-        }
+        ok = await sendRound(() => outbox.current, held, attempt, never);
       } while (ok && flushAgain.current && outbox.current.length);
     } finally {
       flushing.current = false;
     }
     if (!scope.alive()) return;
-    const waiting = readyToSend(outbox.current, uploading.current);
+    const waiting = readyToSend(outbox.current, held());
     if (!waiting.length) {
       failures.current = 0;
       return;
@@ -2268,6 +2369,15 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (secret && me) void flushRef.current();
   }, [secret, me]);
+  useEffect(() => {
+    if (!secret || !me) return;
+    // Told before this account's outbox was loaded.
+    for (const item of outbox.current) {
+      const told = takenPhoto(item.id);
+      if (told) void takePhoto(told);
+    }
+    return onPhotoTaken((told) => void takePhoto(told));
+  }, [secret, me, takePhoto]);
   // A send this account began before a switch, ending after it was opened again.
   useEffect(() => {
     if (!secret || !me) return;
@@ -2523,6 +2633,12 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       const stored = !!(await keptFile(id));
       if (!scope.alive()) return leaveIt();
       const waiting = () => outbox.current.some((o) => o.id === id);
+      // Held from before the entry is written until it holds the message, so no other tab uploads it too.
+      const release = stored ? await holdLock(photoLock(scope.id, id)) : null;
+      if (!scope.alive()) {
+        await release?.();
+        return leaveIt();
+      }
       if (stored) {
         uploading.current.add(id);
         saveBox([...outbox.current, item]);
@@ -2542,6 +2658,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
           if (!stored) throw new Error('could not keep the file');
           uploading.current.delete(id);
           editMessages([id], (m) => ({ ...m, pending: 'unsent' }));
+          await release?.();
           void flush();
           return;
         }
@@ -2572,14 +2689,19 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         saveBox(outbox.current.map((o) => (o.id === id ? sent : o)));
         uploading.current.delete(id);
         editMessages([id], (m) => ({ ...m, id: rumor.id, file, ...(noAiSent.current.has(rumor.id) ? { noai: true as const } : {}) }));
+        const saved = await onDisk();
+        // Told once it is written (leaving the account writes it too).
+        if (saved || !scope.alive()) announcePhoto({ account: scope.id, localId: id, rumorId: rumor.id });
+        await release?.();
         void flush();
-        // The bytes under the old id go only once the outbox no longer points at them on disk.
-        void flushAtRest().then(() => forgetFile(id));
+        // The bytes under the old id go only once nothing on disk points at them.
+        if (saved) void forgetFile(id);
       } finally {
         uploading.current.delete(id);
+        await release?.();
       }
     },
-    [secret, me, build, saveBox, addMessage, editMessages, flush, leave],
+    [secret, me, build, saveBox, addMessage, editMessages, flush, leave, onDisk],
   );
 
   const sendPhoto = useCallback(
@@ -2878,6 +3000,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
 
   const retrySend = useCallback(() => {
     failures.current = 0;
+    stuck.current.clear();
     clearTimeout(outboxTimer.current);
     void flushRef.current();
   }, []);

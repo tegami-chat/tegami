@@ -343,6 +343,14 @@ export function flushAtRest(): Promise<void> {
   return cur ? flush(cur) : Promise.resolve();
 }
 
+/** Writes what is waiting, and says whether these names of the open account are stored now. */
+export async function written(...keys: string[]): Promise<boolean> {
+  const s = cur;
+  if (!s) return false;
+  await flush(s);
+  return cur === s && keys.every((key) => !s.dirty.has(key));
+}
+
 /**
  * The text of a name of the open account as it is stored now: written first, then read back and decrypted
  * (not the copy in memory). Throws when it could not be written or cannot be read.

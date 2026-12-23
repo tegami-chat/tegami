@@ -41,6 +41,87 @@ export function readyToSend(list: Outgoing[], uploading: ReadonlySet<string>) {
   return list.filter((o) => !uploading.has(o.id));
 }
 
+/**
+ * How one try at one entry ended. later: not now (the connection, the server), so sending stops and waits.
+ * never: this entry cannot be sent as it is, so the next one is tried. elsewhere: another tab is on it.
+ */
+export type Tried = 'sent' | 'later' | 'never' | 'elsewhere';
+
+/** One round over what is waiting, oldest first. False when it stopped, to be tried again later. */
+export async function sendRound(list: () => Outgoing[], held: () => ReadonlySet<string>, attempt: (item: Outgoing) => Promise<Tried>, never: (id: string) => void) {
+  for (const item of [...list()]) {
+    const fresh = readyToSend(list(), held()).find((o) => o.id === item.id);
+    if (!fresh) continue;
+    const tried = await attempt(fresh);
+    if (tried === 'later') return false;
+    if (tried === 'never') never(fresh.id);
+  }
+  return true;
+}
+
+// ---------- one tab uploads a photo ----------
+// A photo not uploaded yet has no envelopes, so two tabs sending it would make two messages. A Web Lock lets
+// one tab at a time do it, and that tab tells the others which message the entry became. Ids only. Where
+// there are no Web Locks (the phone apps) there is no other tab.
+
+export const photoLock = (account: string, localId: string) => `tegami-photo:${account}:${localId}`;
+
+/** Takes the lock of this name and returns the way to let it go. null (with ifAvailable): another tab holds it. */
+export function holdLock(name: string, ifAvailable = false): Promise<(() => Promise<void>) | null> {
+  const locks = globalThis.navigator?.locks;
+  if (!locks) return Promise.resolve(async () => {});
+  return new Promise((got) => {
+    const done: Promise<void> = locks
+      .request(name, { ifAvailable }, (lock) => {
+        if (!lock) return got(null);
+        return new Promise<void>((release) => got(() => (release(), done)));
+      })
+      .then(
+        () => {},
+        () => got(async () => {}), // Refused (a page that may not use locks): go on without one.
+      );
+  });
+}
+
+export type PhotoTaken = { account: string; localId: string; rumorId: string };
+// Kept from the start of the app: a notice may come before the account's screen has loaded its outbox.
+const takenPhotos = new Map<string, PhotoTaken>();
+const takers = new Set<(t: PhotoTaken) => void>();
+const photos: BroadcastChannel | null = (() => {
+  try {
+    if (typeof BroadcastChannel !== 'function') return null;
+    const c = new BroadcastChannel('tegami-outbox');
+    (c as unknown as { unref?: () => void }).unref?.();
+    c.onmessage = (e: MessageEvent) => {
+      const t = e.data as PhotoTaken | null;
+      if (!t || typeof t.account !== 'string' || typeof t.localId !== 'string' || typeof t.rumorId !== 'string') return;
+      takenPhotos.set(t.localId, t);
+      for (const take of [...takers]) take(t);
+    };
+    return c;
+  } catch {
+    return null;
+  }
+})();
+
+export function announcePhoto(t: PhotoTaken) {
+  try {
+    photos?.postMessage(t);
+  } catch {
+    // The channel is closed: the other tabs read it when they next open.
+  }
+}
+
+/** What another tab said this entry became. */
+export const takenPhoto = (localId: string) => takenPhotos.get(localId);
+
+export function onPhotoTaken(take: (t: PhotoTaken) => void) {
+  takers.add(take);
+  return () => {
+    takers.delete(take);
+  };
+}
+
 // ---------- a send that outlived its account ----------
 
 type Shown = { id: string; at: number };

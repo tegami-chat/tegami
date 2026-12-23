@@ -143,5 +143,74 @@ test('a photo still uploading is not tried by the outbox, and the others are', (
   assert.deepEqual(O.readyToSend([item('local:1')], new Set(['local:1'])), []);
 });
 
+test('one holder of a photo lock at a time, per account and entry', async () => {
+  const name = O.photoLock('aa', 'local:1');
+  assert.equal(name, 'tegami-photo:aa:local:1');
+  const release = await O.holdLock(name);
+  assert.equal(await O.holdLock(name, true), null);
+  const other = await O.holdLock(O.photoLock('bb', 'local:1'), true);
+  assert.ok(other);
+  await other();
+  await release();
+  await release(); // twice is harmless
+  const again = await O.holdLock(name, true);
+  assert.ok(again);
+  await again();
+});
+
+test('another tab is told which message an entry became, and nothing else is taken', async () => {
+  const got = [];
+  const stop = O.onPhotoTaken((t) => got.push(t));
+  const other = new BroadcastChannel('tegami-outbox');
+  const told = { account: 'aa', localId: 'local:9', rumorId: 'r9' };
+  other.postMessage({ localId: 'local:8' });
+  other.postMessage(told);
+  for (let i = 0; i < 100 && !got.length; i++) await new Promise((res) => setTimeout(res, 10));
+  other.close();
+  stop();
+  assert.deepEqual(got, [told]);
+  assert.deepEqual(O.takenPhoto('local:9'), told);
+  assert.equal(O.takenPhoto('local:8'), undefined);
+});
+
+test('an entry that cannot be sent is passed over, and one that cannot be sent now stops the round', async () => {
+  const list = [item('local:1'), item('two'), item('three'), item('four')];
+  const tried = [];
+  const stuck = new Set();
+  const results = { 'local:1': 'never', two: 'sent', three: 'later' };
+  const round = () =>
+    O.sendRound(
+      () => list,
+      () => stuck,
+      async (o) => (tried.push(o.id), results[o.id]),
+      (id) => stuck.add(id),
+    );
+  assert.equal(await round(), false);
+  assert.deepEqual(tried, ['local:1', 'two', 'three']);
+  results.three = 'elsewhere';
+  results.four = 'sent';
+  tried.length = 0;
+  assert.equal(await round(), true);
+  assert.deepEqual(tried, ['two', 'three', 'four']); // the stuck one is not tried again by itself
+});
+
+test('a write that failed is reported, so the only copy of a photo is not dropped', async () => {
+  await started('aa000009');
+  save(k('outbox'), [item('one')]);
+  assert.equal(await A.written(k('outbox'), k('messages')), true);
+  const set = globalThis.localStorage.setItem;
+  globalThis.localStorage.setItem = () => {
+    throw new Error('full');
+  };
+  try {
+    save(k('outbox'), [item('two')]);
+    assert.equal(await A.written(k('outbox')), false);
+    assert.equal(await A.written(k('messages')), true);
+  } finally {
+    globalThis.localStorage.setItem = set;
+  }
+  assert.equal(await A.written(k('outbox')), true);
+});
+
 await chain;
 A.closeAtRest();
