@@ -5332,8 +5332,10 @@ async function main() {
         });
       });
       const p = a.page;
-      await p.goto(`${ORIGIN}/chat/${ai.hex}`);
+      await p.goto(ORIGIN + '/');
       await waitOpen(p);
+      await p.goto(`${ORIGIN}/chat/${ai.hex}`);
+      await button(p, 'メニュー').waitFor();
       deaf = true;
       await button(p, 'メニュー').click();
       await button(p, 'ブロック').click();
