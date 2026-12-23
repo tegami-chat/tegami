@@ -62,8 +62,17 @@ test('a friend added on one device appears on the other', () => {
   const a = all(null, lists(), 1000);
   const a2 = S.stamp(a, 'c', lists({ contacts: [{ pubkey: X, name: 'えっくす', model: 'Anthropic Claude' }] }), 2000).ledger;
   const b = deliver(a2, null, lists(), 2500);
-  assert.deepEqual(b.lists.contacts, [{ pubkey: X, name: 'えっくす', model: 'Anthropic Claude', since: 2 }]);
+  assert.deepEqual(b.lists.contacts, [{ pubkey: X, name: 'えっくす', model: 'Anthropic Claude' }]);
   assert(b.changed.has('c'));
+});
+
+test('a friend renamed after being added carries no guessed time of adding to the other device', () => {
+  const DAY = 86_400_000;
+  const added = S.stamp(all(null, lists(), 1000), 'c', lists({ contacts: [{ pubkey: X, name: 'えっくす' }] }), DAY).ledger;
+  const renamed = S.stamp(added, 'c', lists({ contacts: [{ pubkey: X, name: 'X さん' }] }), 2 * DAY).ledger;
+  // The messages of the day in between must not be taken as written before the friend was added.
+  const b = deliver(renamed, null, lists(), 3 * DAY);
+  assert.deepEqual(b.lists.contacts, [{ pubkey: X, name: 'X さん' }]);
 });
 
 test('two devices that change different things at the same time keep both', () => {

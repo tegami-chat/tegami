@@ -193,12 +193,9 @@ export function materialize(ledger: Ledger, current: AccountLists): AccountLists
     contacts.push(contactOf(c.pubkey, v, c.avatar, c.noai, c.owner, c.self, c.profileName, c.since));
     contactValues.delete(c.pubkey);
   }
-  // A friend added on another device: the time of its entry stands for when I added them (it is not
-  // in the entry itself, or devices on an older version would keep rewriting it).
-  for (const [pubkey, v] of contactValues) {
-    const at = ledger[`c:${pubkey}`].at;
-    contacts.push(contactOf(pubkey, v, undefined, undefined, undefined, undefined, undefined, at > BASELINE_AT ? Math.floor(at / 1000) : undefined));
-  }
+  // A friend added on another device carries no time of adding: the time of its entry is the time of
+  // the last change (a new name, say), and would hide what was written before that.
+  for (const [pubkey, v] of contactValues) contacts.push(contactOf(pubkey, v));
 
   const groupValues = new Map(live('g:').map(([key, e]) => [key.slice(2), e.v as { n: string }]));
   const groups: Group[] = [];
