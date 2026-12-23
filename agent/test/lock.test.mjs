@@ -43,7 +43,7 @@ setInterval(() => {}, 1000);
   );
   for (const [what, stale] of [['a stale lock', true], ['no lock', false]]) {
     let took = 0;
-    for (let round = 0; round < 3; round++) {
+    for (let round = 0; round < 5; round++) {
       if (stale) written(30);
       else rmSync(lock, { force: true });
       const children = [0, 1, 2, 3].map(() => spawn(process.execPath, [child, lock], { stdio: ['ignore', 'pipe', 'inherit'] }));

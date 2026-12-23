@@ -97,25 +97,54 @@ function lockStamp(file) {
   }
 }
 
+const fresh = (at) => Math.abs(Date.now() - at) < 10_000;
+
+/** Runs `write` when no other start is writing this lock file now; false when one is. */
+function inTurn(file, write) {
+  const turn = `${file}.claim`;
+  for (let i = 0; ; i++) {
+    try {
+      writeFileSync(turn, '', { flag: 'wx' });
+      break;
+    } catch (e) {
+      // EPERM: Windows, while the file is being deleted by the start that had the turn.
+      if (e.code !== 'EEXIST' && e.code !== 'EPERM') throw e;
+      // One that is not fresh was left by a start that was killed in its turn.
+      const left = lockStamp(turn);
+      if (i || !left || fresh(left.at)) return false;
+      rmSync(turn, { force: true });
+    }
+  }
+  try {
+    return write();
+  } finally {
+    try {
+      rmSync(turn, { force: true });
+    } catch {
+      // It goes at the next start, once it is not fresh.
+    }
+  }
+}
+
 /** Writes the lock file when no watcher holds it. False when one does, also one that starts right now. */
 function claim(file) {
   const found = lockStamp(file);
-  // Just made and not yet written: its maker is taking it.
-  if (found && found.text === '' && Date.now() - found.at < 10_000) return false;
+  // Just made and not yet written (an older version takes no turn): its maker is taking it.
+  if (found && found.text === '' && fresh(found.at)) return false;
   if (found && pidIn(file)) return false;
-  // Looking takes a moment: a left-over lock goes only while it is still the one that was looked at.
-  const now = found && lockStamp(file);
-  if (now) {
-    if (now.at !== found.at || now.text !== found.text) return false;
-    rmSync(file, { force: true });
-  }
-  try {
-    writeFileSync(file, String(process.pid), { flag: 'wx' });
-    return true;
-  } catch (e) {
-    if (e.code === 'EEXIST') return false;
-    throw e;
-  }
+  return inTurn(file, () => {
+    // Looking takes a moment: a left-over lock goes only while it is still the one that was looked at.
+    const now = lockStamp(file);
+    if (now && (now.at !== found?.at || now.text !== found?.text)) return false;
+    if (now) rmSync(file, { force: true });
+    try {
+      writeFileSync(file, String(process.pid), { flag: 'wx' });
+      return true;
+    } catch (e) {
+      if (e.code === 'EEXIST') return false;
+      throw e;
+    }
+  });
 }
 
 /**
