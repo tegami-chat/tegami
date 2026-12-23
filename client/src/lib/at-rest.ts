@@ -62,6 +62,10 @@ export const SEALED_NAMES: readonly string[] = [
   'avatar',
   'historyPending',
   'opened',
+  // These name friends and AI friends by their public keys.
+  'moves',
+  'ai.allowSent',
+  'ai.stopTold',
 ];
 const SEALED = new Set(SEALED_NAMES);
 

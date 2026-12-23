@@ -805,6 +805,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     );
     setReadAt(load<Record<string, number>>(k('readAt'), {}));
     ledgerRef.current = load<Ledger | null>(k('sync'), null);
+    setMoves(load<Record<string, { to: string; at: number }>>(k('moves'), {}));
     clearedRef.current = load<Record<string, number>>(k('cleared'), {});
     // What my AI friends asked for and the AIs in groups (lib/ai-actions.ts) are encrypted too.
     setAiGroups(loadAiGroups());
@@ -3784,7 +3785,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   }, [loaded, secret, me]);
 
   // A friend's notice that they moved to a new key (only from a contact, and only when both keys signed it).
-  const [moves, setMoves] = useState<Record<string, { to: string; at: number }>>(() => load(k('moves'), {}));
+  const [moves, setMoves] = useState<Record<string, { to: string; at: number }>>({});
   const movesRef = useRef(moves);
   movesRef.current = moves;
   moveRumorRef.current = (rumor) => {

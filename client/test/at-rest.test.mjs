@@ -241,5 +241,32 @@ test('the own TURN server and the AI switches are kept encrypted, and plain copi
   A.closeAtRest(true);
 });
 
+test('records that name friends by key are encrypted per account, plain copies move in, and a closed account reads as empty', async () => {
+  const A_KEY = 'a'.repeat(64);
+  const B_KEY = 'b'.repeat(64);
+  const main = { moves: { [A_KEY]: { to: B_KEY, at: 1 } }, 'ai.allowSent': { [A_KEY]: { sig: B_KEY, at: 2 } }, 'ai.stopTold': { [A_KEY]: 3 } };
+  const other = { moves: { [B_KEY]: { to: A_KEY, at: 4 } } };
+  for (const [name, v] of Object.entries(main)) store.set(`tegami.${name}`, JSON.stringify(v));
+  store.set('tegami@ab12cd34.moves', JSON.stringify(other.moves));
+  await A.openAtRest('main', new Uint8Array(32).fill(13));
+  for (const [name, v] of Object.entries(main)) {
+    assert.deepEqual(load(`tegami.${name}`, null), v, `${name}: migrated value reads back`);
+    assert.ok(!store.has(`tegami.${name}`), `${name}: plain copy removed`);
+  }
+  assert.ok(store.has('tegami@ab12cd34.moves'), 'the other account waits for its own key');
+  await A.flushAtRest();
+  A.closeAtRest();
+  assert.equal(load('tegami.moves', 'closed'), 'closed');
+  await A.openAtRest('ab12cd34', new Uint8Array(32).fill(14));
+  assert.deepEqual(load('tegami@ab12cd34.moves', null), other.moves);
+  assert.equal(load('tegami.moves', 'closed'), 'closed', 'another account’s record is not readable');
+  assert.ok(!store.has('tegami@ab12cd34.moves'));
+  await A.flushAtRest();
+  A.closeAtRest();
+  await A.openAtRest('main', new Uint8Array(32).fill(13));
+  assert.deepEqual(load('tegami.moves', null), main.moves, 'round trip');
+  A.closeAtRest(true);
+});
+
 await chain;
 console.log(`${n} passed`);
