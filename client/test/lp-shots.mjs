@@ -66,9 +66,20 @@ async function person(name) {
     options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: false },
   });
   await page.goto(ORIGIN + '/');
-  await button(page, 'はじめる').click();
+  await button(page, 'アカウントを作成').click();
   await button(page, 'パスキーを使わずに始める').click();
-  await page.waitForSelector('[aria-label="友だち追加"], [role="tab"]', { timeout: 15000 });
+  // A new account is asked for a name (and may be shown its recovery code) before the app opens.
+  const kept = button(page, '保管しました');
+  const profile = page.getByRole('heading', { name: 'プロフィールを設定' });
+  const open = page.locator('[aria-label="友だち追加"], [role="tab"]').first();
+  for (const end = Date.now() + 15000; ; await page.waitForTimeout(100)) {
+    if (await kept.isVisible()) await kept.click();
+    else if (await profile.isVisible()) {
+      await page.getByPlaceholder('名前', { exact: true }).fill(name);
+      await button(page, '次へ').click();
+    } else if (await open.isVisible()) break;
+    if (Date.now() > end) throw new Error(`account did not open (page: ${(await text(page)).slice(0, 160)})`);
+  }
   await page.goto(ORIGIN + '/add');
   await waitText(page, 'マイQRコード');
   await page.getByPlaceholder('自分の名前').fill(name);
@@ -91,12 +102,12 @@ async function befriendMyAi(u, link) {
   await u.page.getByRole('switch', { name: '自分の友だちAI', exact: true }).click();
   await waitText(u.page, 'を自分の友だちAIにしますか？');
   await button(u.page, '自分の友だちAIにする').click();
-  await u.page.waitForFunction((h) => JSON.parse(localStorage.getItem('tegami.contacts') || '[]').some((c) => c.pubkey === h && c.mine), hex, { timeout: 10000 });
+  await u.page.waitForFunction((h) => JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').some((c) => c.pubkey === h && c.mine), hex, { timeout: 10000 });
 }
 async function say(u, s) {
   await u.page.getByPlaceholder('メッセージ').fill(s);
   await button(u.page, '送る').click();
-  await u.page.waitForFunction((t) => JSON.parse(localStorage.getItem('tegami.messages') || '[]').some((m) => m.text === t && !m.pending), s, { timeout: 15000 });
+  await u.page.waitForFunction((t) => JSON.parse(__tegamiStore.getItem('tegami.messages') || '[]').some((m) => m.text === t && !m.pending), s, { timeout: 15000 });
 }
 const devTrust = (secret) => fetch(`http://localhost:${RELAY_PORT}/_trust`, { method: 'POST', body: JSON.stringify({ pubkey: getPublicKey(secret) }) });
 async function relaySend(secret, event) {
@@ -121,12 +132,12 @@ async function relaySend(secret, event) {
 const wrapTo = (secret, to, rumor) => nip59.createWrap(nip59.createSeal(rumor, secret, to), to);
 const setPerms = (page, update) =>
   page.evaluate((u) => {
-    const s = JSON.parse(localStorage.getItem('tegami.ai.permissions') || '{"all":{},"models":{},"ais":{},"friends":{},"peerAis":{}}');
+    const s = JSON.parse(__tegamiStore.getItem('tegami.ai.permissions') || '{"all":{},"models":{},"ais":{},"friends":{},"peerAis":{}}');
     for (const [layer, v] of Object.entries(u)) {
       if (layer === 'all') Object.assign(s.all, v);
       else for (const [id, sw] of Object.entries(v)) s[layer][id] = { ...s[layer][id], ...sw };
     }
-    localStorage.setItem('tegami.ai.permissions', JSON.stringify(s));
+    __tegamiStore.setItem('tegami.ai.permissions', JSON.stringify(s));
   }, update);
 
 /** A stand-in AI: its own key. `write` puts a plain sentence in the owner's chat; `ask` asks the owner's app to send one. */
