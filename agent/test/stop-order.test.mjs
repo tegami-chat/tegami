@@ -51,25 +51,33 @@ async function make() {
     return nip59.createWrap(nip59.createSeal(rumor, key, agent.pubkey), agent.pubkey);
   };
   const calls = join(dir, 'calls.txt');
+  const log = join(dir, 'watch.log');
+  // Each envelope is opened once: the counts are asked again and again while waiting.
+  const opened = new Map();
+  const open = (w) => opened.get(w.id) ?? opened.set(w.id, nip17.unwrapEvent(w, key)).get(w.id);
   return {
     agent,
     message: (ago) => wrap('ぶん', 14, now() - ago),
     ask: (ago) => wrap(JSON.stringify({ v: 1, friend: 'テストB', me: 'テストA', messages: [{ mine: false, text: 'もと' }] }), 25060, now() - ago),
     word: (stop, ago) => wrap(JSON.stringify({ v: 1, stop, at: now() - ago }), STOP_KIND, now() - ago),
     calls: () => (existsSync(calls) ? readFileSync(calls, 'utf8').length : 0),
-    watch: (ms = 0) => createGateway(agent).watch({ command: `node "${script}" "${calls}" ${ms}`, logTo: join(dir, 'watch.log') }),
+    log: () => (existsSync(log) ? readFileSync(log, 'utf8') : ''),
+    watch: (ms = 0) => createGateway(agent).watch({ command: `node "${script}" "${calls}" ${ms}`, logTo: log }),
     /** How many replies (14) or drafts (25061) with the AI's words reached the relay. */
     sent: (kind) =>
       R.got.filter((w) => {
         if (!w.tags.some((t) => t[0] === 'p' && t[1] === owner)) return false;
-        const r = nip17.unwrapEvent(w, key);
+        const r = open(w);
         return r.kind === kind && r.content.includes('へんじ');
       }).length,
   };
 }
-async function waitFor(pred, ms = 20_000) {
-  for (const end = Date.now() + ms; !pred() && Date.now() < end; ) await sleep(50);
+/** Waits for what should come, however busy this computer is. */
+async function waitFor(pred, ms = 60_000) {
+  for (const end = Date.now() + ms; !pred() && Date.now() < end; ) await sleep(200);
 }
+/** Then a little more, for what should not come. */
+const andNoMore = () => sleep(3000);
 
 const ORDERS = [
   ['text', 'stop', 'resume'],
@@ -87,27 +95,35 @@ const KINDS = [
   ['a message written before the stop', 'message', 40, 14, 0],
   ['a draft asked for before the stop', 'ask', 40, 25061, 0],
 ];
+// Two orders at a time: all 30 at once, each given all their envelopes, kept the event loop busy for seconds.
 for (const delay of [0, 3000, 11_000]) {
   R.opt.delay = delay;
-  const cases = [];
-  for (const [kind, what, ago, sends, expected] of KINDS)
-    for (const order of ORDERS) {
-      const c = await make();
-      const events = { text: c[what](ago), stop: c.word(true, 30), resume: c.word(false, 10) };
-      R.events.push(...order.map((o) => events[o]));
-      cases.push({ kind, order, c, sends, expected });
-    }
-  const watching = cases.map(({ c }) => c.watch());
-  await Promise.all(watching);
-  await sleep(Math.max(0, delay - 8000) + 7000);
-  for (const [kind] of KINDS) {
-    const these = cases.filter((x) => x.kind === kind);
-    const wrong = these.filter((x) => x.c.sent(x.sends) !== x.expected).map((x) => `${x.order.join(' ')}: ${x.c.sent(x.sends)}`);
-    check(`read after ${delay / 1000} s, ${kind}: ${these[0].expected} goes, in all 6 orders`, !wrong.length, wrong.join('; '));
+  const all = [];
+  for (let i = 0; i < ORDERS.length; i += 2) {
+    R.events.length = 0;
+    const cases = [];
+    for (const [kind, what, ago, sends, expected] of KINDS)
+      for (const order of ORDERS.slice(i, i + 2)) {
+        const c = await make();
+        const events = { text: c[what](ago), stop: c.word(true, 30), resume: c.word(false, 10) };
+        R.events.push(...order.map((o) => events[o]));
+        cases.push({ kind, order, c, sends, expected });
+      }
+    await Promise.all(cases.map(({ c }) => c.watch()));
+    // Every one has read the relay and what should go has gone: only then is what should not counted.
+    await waitFor(() => cases.every((x) => !x.c.agent.caughtUp && x.c.sent(x.sends) >= x.expected));
+    await andNoMore();
+    for (const x of cases) all.push({ ...x, count: x.c.sent(x.sends) });
+    for (const { c } of cases) c.agent.close();
   }
-  for (const { c } of cases) c.agent.close();
+  for (const [kind] of KINDS) {
+    const these = all.filter((x) => x.kind === kind);
+    const wrong = these.filter((x) => x.count !== x.expected).map((x) => `${x.order.join(' ')}: ${x.count}`);
+    check(`read after ${delay / 1000} s, ${kind}: ${these[0].expected} goes, in all 6 orders`, these.length === 6 && !wrong.length, wrong.join('; '));
+  }
 }
 R.opt.delay = 0;
+R.events.length = 0;
 
 // A stop and resume of before, heard only when subscribed again, while the AI writes.
 {
@@ -121,7 +137,8 @@ R.opt.delay = 0;
   await waitFor(() => cases.every((x) => x.c.calls() === 1));
   for (const { c } of cases) R.events.push(c.word(true, 30), c.word(false, 10));
   R.cut();
-  await sleep(14_000);
+  await waitFor(() => cases.every((x) => x.c.calls() === 2 && x.c.sent(x.sends) >= 1));
+  await andNoMore();
   for (const { what, sends, c } of cases) check(`an old stop heard late: the ${what} is still answered, once`, c.sent(sends) === 1 && c.calls() === 2, `${c.sent(sends)} sent, AI asked ${c.calls()} times`);
   for (const { c } of cases) c.agent.close();
 }
@@ -140,7 +157,9 @@ for (const ago of [2, -5]) {
   for (const { c } of cases) c.agent.setStopped(true, now(), 'this computer');
   await sleep(300);
   for (const { c } of cases) c.agent.setStopped(false, now(), 'this computer');
-  await sleep(5000);
+  // The log says when what was written has been dropped.
+  await waitFor(() => cases.every((x) => /could not (reply|make a reply draft)/.test(x.c.log()) || x.c.sent(x.sends)));
+  await andNoMore();
   for (const { what, sends, c } of cases) check(`stopped and resumed within a second while writing for a ${what}${ago < 0 ? ' from a clock ahead' : ''}: nothing goes`, c.sent(sends) === 0, `${c.sent(sends)}`);
   for (const { c } of cases) c.agent.close();
 }
