@@ -108,15 +108,18 @@ export async function disablePush(secret: Uint8Array): Promise<PushState> {
   const here = openScope();
   const endpoint = load<string | null>(k('push'), null);
   remove(k('push'));
+  let told = true;
+  if (endpoint) await tellRelay('DELETE', endpoint, secret).catch(() => (told = false));
   try {
     const reg = await navigator.serviceWorker.getRegistration('/sw.js');
     const sub = await reg?.pushManager.getSubscription();
-    if (endpoint) await tellRelay('DELETE', endpoint, secret);
-    // Another account on this browser still uses the same subscription: keep it.
-    // After a switch of account "other" means something else: the subscription is kept.
-    if (here.alive() && !otherAccountsHave('push')) await sub?.unsubscribe();
+    // Another account on this browser still uses the same subscription: keep it. Unless the relay could not
+    // be told (offline): then only stopping the address ends the notifications, and the relay forgets it when
+    // the push service says it is gone. The other accounts register a new one when they are next opened.
+    // After a switch of account "other" means something else: the subscription is then kept too.
+    if (!told || (here.alive() && !otherAccountsHave('push'))) await sub?.unsubscribe();
   } catch {
-    // Already gone; the relay also forgets addresses the push service reports as gone.
+    // Already gone.
   }
   return pushState();
 }

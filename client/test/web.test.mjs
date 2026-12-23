@@ -3822,6 +3822,41 @@ async function main() {
       await u.context.close();
     });
 
+    await test('Notifications turned off without a connection: the browser subscription is stopped, so nothing more arrives', async () => {
+      const u = await newUser(browser, { prf: false });
+      await u.context.grantPermissions(['notifications'], { origin: ORIGIN });
+      await u.page.addInitScript(() => {
+        window.__unsubscribed = 0;
+        const sub = {
+          endpoint: 'https://fcm.googleapis.com/fcm/send/offline-device',
+          toJSON: () => ({ endpoint: 'https://fcm.googleapis.com/fcm/send/offline-device', keys: { p256dh: 'BTESTp256dh', auth: 'TESTauth' } }),
+          unsubscribe: async () => {
+            window.__unsubscribed++;
+            return true;
+          },
+        };
+        PushManager.prototype.subscribe = async () => sub;
+        PushManager.prototype.getSubscription = async () => sub;
+      });
+      await u.page.reload();
+      await button(u.page, 'アカウントを作成').click();
+      await button(u.page, 'パスキーを使わずに始める').click();
+      await waitOpen(u.page);
+      const registered = async () => (await (await fetch(`http://localhost:${RELAY_PORT}/_push`)).json()).some((d) => d.endpoint.endsWith('/offline-device'));
+      await openItem(u.page, '通知');
+      const sw = u.page.getByRole('switch', { name: '通知', exact: true });
+      await sw.click();
+      for (let i = 0; i < 30 && !(await registered()); i++) await u.page.waitForTimeout(100);
+      assert(await registered(), 'not registered');
+      await u.context.route(`http://localhost:${RELAY_PORT}/push`, (route) => route.abort());
+      await sw.click();
+      await u.page.waitForFunction(() => window.__unsubscribed === 1, null, { timeout: 5000 }).catch(() => {
+        throw new Error('the subscription was kept: notifications would still arrive');
+      });
+      assert(!(await sw.isChecked()), 'the switch is still on');
+      await u.context.close();
+    });
+
     await test('Accounts: a notification says which account it is for, marks it in the list, and opens it', async () => {
       const u = await newUser(browser, { prf: false, askName: true });
       await u.context.grantPermissions(['notifications'], { origin: ORIGIN });
