@@ -86,6 +86,38 @@ export function pidIn(file) {
   }
 }
 
+/** What the lock file is now (its number and when it was written), or null when there is none. */
+function lockStamp(file) {
+  try {
+    const at = statSync(file).mtimeMs;
+    return { at, text: readFileSync(file, 'utf8') };
+  } catch (e) {
+    if (e.code === 'ENOENT') return null;
+    throw e;
+  }
+}
+
+/** Writes the lock file when no watcher holds it. False when one does, also one that starts right now. */
+function claim(file) {
+  const found = lockStamp(file);
+  // Just made and not yet written: its maker is taking it.
+  if (found && found.text === '' && Date.now() - found.at < 10_000) return false;
+  if (found && pidIn(file)) return false;
+  // Looking takes a moment: a left-over lock goes only while it is still the one that was looked at.
+  const now = found && lockStamp(file);
+  if (now) {
+    if (now.at !== found.at || now.text !== found.text) return false;
+    rmSync(file, { force: true });
+  }
+  try {
+    writeFileSync(file, String(process.pid), { flag: 'wx' });
+    return true;
+  } catch (e) {
+    if (e.code === 'EEXIST') return false;
+    throw e;
+  }
+}
+
 /**
  * The gateway of one Agent (lib.mjs): log, lock files, the function that writes replies, the
  * AI check, the pairing answer, and watch.
@@ -123,8 +155,7 @@ export function createGateway(agent) {
 
   /** `onSignal`: runs once on SIGINT/SIGTERM/SIGBREAK before the process exits. */
   function takeLock(file = lockFile(), onSignal = async () => {}) {
-    if (runningPid(file)) return false;
-    writeFileSync(file, String(process.pid));
+    if (!claim(file)) return false;
     const release = () => {
       try {
         if (readFileSync(file, 'utf8') === String(process.pid)) rmSync(file);
