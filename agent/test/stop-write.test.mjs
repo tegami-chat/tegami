@@ -153,4 +153,26 @@ const forget = (a) => rmSync(join(a.dir, 'stop.json'), { force: true });
   agent.close();
   await R.stop();
 }
+{
+  // The line was gone for days (a sleeping computer): a "stop" said early in that time is read.
+  const R = await fakeRelay(PORT);
+  const agent = newAgent('d');
+  forget(agent);
+  await agent.connect();
+  const real = Date.now;
+  let ahead = 1;
+  Date.now = () => real() + ahead * 86400_000;
+  // Said a day after the line was read, noticed gone four days later.
+  R.events.push(stopFromOwner(agent));
+  ahead = 5;
+  R.cut();
+  await sleep(3000);
+  await agent.connect();
+  check('a stop said days before the line was back is read', agent.stopped, JSON.stringify(R.filters.at(-1)));
+  const out = await outcome(agent.send(owner, 'after it'));
+  check('and nothing is sent', /Stopped by your owner/.test(out), out);
+  Date.now = real;
+  agent.close();
+  await R.stop();
+}
 finish();

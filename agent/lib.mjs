@@ -1126,8 +1126,8 @@ export class Agent {
     this.pool.idleTimeout = 0;
     this.subs = new Map();
     this.retries = new Map();
-    // Relays that have given all they stored, once at least.
-    const readThrough = new Set();
+    // Per relay that has given all it stored: when the last such subscription was asked for.
+    const readThrough = new Map();
     // Per relay: null until it has answered, true while it is being read, false once lost.
     const read = new Map(RELAYS.map((url) => [url, null]));
     const behind = () => (this.synced = new Promise((r) => (this.caughtUp = r)));
@@ -1142,14 +1142,16 @@ export class Agent {
       } else if (!this.caughtUp) behind();
     };
     // Subscribe again whenever a subscription ends. Envelopes carry a random time up to
-    // 2 days back, so a new subscription looks 3 days back; known messages are skipped.
+    // 2 days back, so a new subscription looks 3 days back from when the relay was last read
+    // through (not from now: the line may have been gone for days); known messages are skipped.
     // Not before the relay was read through once: an older "stop" may not have come yet.
     // Asked on the relay itself, not through the pool: the pool ends its wait for the stored
     // messages by itself, and counts that as having read them.
     const open = async (url) => {
       if (!this.pool) return;
       const filter = { kinds: [1059], '#p': [this.pubkey] };
-      if (readThrough.has(url)) filter.since = Math.floor(Date.now() / 1000) - 3 * 86400;
+      // Never ahead of now, should the clock be set back.
+      if (readThrough.has(url)) filter.since = Math.min(readThrough.get(url), Math.floor(Date.now() / 1000)) - 3 * 86400;
       const mine = {};
       this.subs.set(url, mine);
       const current = () => this.subs?.get(url) === mine;
@@ -1171,11 +1173,12 @@ export class Agent {
       const subscribe = (loggedIn) => {
         if (!current()) return;
         if (!relay.connected) return again();
+        const asked = Math.floor(Date.now() / 1000);
         mine.sub = relay.subscribe([filter], {
           oneose: () => {
             clearTimeout(mine.silent);
             if (!current()) return;
-            readThrough.add(url);
+            readThrough.set(url, asked);
             mark(url, true);
           },
           // Opening an envelope takes a signature check and a key agreement: not done twice.
