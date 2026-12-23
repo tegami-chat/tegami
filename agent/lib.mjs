@@ -550,6 +550,8 @@ export class Agent {
     this.pairListeners = new Set();
     // Told when the owner's app stops (true) or resumes (false) this AI.
     this.stopListeners = new Set();
+    this.unsavedStops = []; // the app's words stop.json could not take yet
+    this.failed = new Set(); // ids of the owner's envelopes that failed once
     // What the listeners last knew: stop.json may be changed first by another program of this AI.
     this.toldStopped = this.stopped;
     // Only a running `watch` answers the owner's "are you there?" (mcp, status, pair do not reply to messages).
@@ -778,7 +780,7 @@ export class Agent {
 
   get stopped() {
     const r = this.stopRecord();
-    return !!(r.app.stopped || r.pc.stopped);
+    return !!(this.unsavedStops?.some((w) => w[0]) || r.app.stopped || r.pc.stopped);
   }
 
   /** Stopped because stop.json is there and cannot be read (for the log). */
@@ -788,7 +790,7 @@ export class Agent {
 
   /** The owner's app stopped it: this computer's resume does not end that. */
   get stoppedByApp() {
-    return !!this.stopRecord().app.stopped;
+    return !!(this.unsavedStops?.some((w) => w[0]) || this.stopRecord().app.stopped);
   }
 
   /**
@@ -1163,8 +1165,23 @@ export class Agent {
           // Opening an envelope takes a signature check and a key agreement: not done twice.
           alreadyHaveEvent: (id) => this.opened.has(id),
           onevent: (wrap) => {
-            // Not marked: what could not be used as things stand is taken again.
-            if (this.receive(wrap) === false) return;
+            try {
+              // Not marked: what could not be used as things stand is taken again.
+              if (this.receive(wrap) === false) return;
+            } catch (e) {
+              console.error(`Could not take in a message: ${e.message}`);
+              // Anyone can send one that fails: only the owner's holds up what is said (a "stop" may
+              // follow it), and only until it has failed twice.
+              if (!this.#fromOwner(wrap)) return;
+              if (!this.failed.has(wrap.id)) {
+                this.failed.add(wrap.id);
+                if (!current()) return;
+                again();
+                this.subs.set(url, {});
+                mine.sub.close();
+                return;
+              }
+            }
             // Only once it went through: one that failed midway is taken again.
             this.opened.add(wrap.id);
             if (this.opened.size > OPENED_MAX) this.opened.delete(this.opened.values().next().value);
@@ -1201,6 +1218,39 @@ export class Agent {
   #notOwner(pubkey) {
     const now = this.ownerKey();
     return !!now && now !== pubkey && !existsSync(join(this.dir, 'pair.json'));
+  }
+
+  /**
+   * Takes the app's stop or resume. One that cannot be written (a full disk) is kept, a stop among
+   * them counting at once, and written when it can be.
+   */
+  #stopWord(word) {
+    const before = this.stopped;
+    if (word) this.unsavedStops.push(word);
+    clearTimeout(this.unsavedTimer);
+    try {
+      while (this.unsavedStops.length) {
+        this.setStopped(...this.unsavedStops[0]);
+        this.unsavedStops.shift();
+      }
+    } catch (e) {
+      console.error(`Could not write what the owner's app said (stop or resume): ${e.message}`);
+      this.unsavedTimer = setTimeout(() => this.#stopWord(), 2000);
+      this.unsavedTimer.unref();
+    }
+    const after = this.stopped;
+    if (after !== before || after !== this.toldStopped) {
+      this.toldStopped = after;
+      for (const l of this.stopListeners) l(after);
+    }
+  }
+
+  #fromOwner(wrap) {
+    try {
+      return this.isOwner(nip17.unwrapEvent(wrap, this.secret).pubkey);
+    } catch {
+      return false;
+    }
   }
 
   /** false: nothing was done with it, but it may be of use once something has changed. */
@@ -1284,13 +1334,7 @@ export class Agent {
       // The app says when ({"v":1,"stop":true,"at":unix}); the rumor's own time is the fallback. That
       // device's clock may be ahead: it counts from now at the latest.
       const said = Number.isInteger(s.at) && s.at > 0 ? s.at : Math.floor(Number(rumor.created_at) || 0);
-      const before = this.stopped;
-      this.setStopped(stop, pastTime(said), 'owner', said > 0 ? said : pastTime(said), wrap.id);
-      const after = this.stopped;
-      if (after !== before || after !== this.toldStopped) {
-        this.toldStopped = after;
-        for (const l of this.stopListeners) l(after);
-      }
+      this.#stopWord([stop, pastTime(said), 'owner', said > 0 ? said : pastTime(said), wrap.id]);
       return;
     }
     if (rumor.kind === ALIVE_ASK_KIND) {
