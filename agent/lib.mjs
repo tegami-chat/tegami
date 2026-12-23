@@ -606,12 +606,15 @@ export class Agent {
 
   /** Anyone can invite with the owner's key in the list: of what waits for a yes, the newest stay. */
   #dropPendingGroups(owner) {
+    this.reloadContacts();
     const perInviter = new Map();
     let all = 0;
     const newestFirst = Object.entries(this.state.groups).reverse().sort((a, b) => b[1].at - a[1].at);
     for (const [room, g] of newestFirst) {
       if (this.#allYes(room, owner)) continue;
       const by = g.by ?? Object.keys(g.answers)[0];
+      // The caps are for strangers: what the owner answered, or the owner or a contact invited to, stays.
+      if (g.answers[owner] || by === owner || this.contacts.some((c) => c.pubkey === by)) continue;
       const n = perInviter.get(by) ?? 0;
       if (n >= PENDING_GROUPS_PER_INVITER || all >= PENDING_GROUPS) delete this.state.groups[room];
       else {

@@ -72,6 +72,24 @@ try {
   ai.applyGroup(yes);
   ai.applyGroup(inv);
   check('nor when the earlier words arrive again', !ai.groupApproved(roomOf(ahead)));
+
+  // What the owner answered, or a contact invited to, is not pushed out by strangers.
+  const [pal, third] = [key(), key()];
+  ai.addContact({ pubkey: pal, name: 'テストB' });
+  const byPal = [owner, pal];
+  const byOwner = [owner, third];
+  const said = [owner, key()];
+  ai.applyGroup(invite(pal, byPal, now() - 500));
+  ai.applyGroup(invite(owner, byOwner, now() - 500));
+  ai.applyGroup(invite(said[1], said, now() - 500));
+  ai.applyGroup(answer(owner, said, false, now() - 400));
+  for (let i = 0; i < 60; i++) {
+    const k = key();
+    ai.applyGroup(invite(k, [k, owner]));
+  }
+  for (const [what, members] of [['a contact invited to', byPal], ['the owner invited to', byOwner], ['the owner answered', said]])
+    check(`a group ${what} stays after 60 invitations from strangers`, !!ai.state.groups[roomOf(members)]);
+
 } finally {
   rmSync(HOME, { recursive: true, force: true });
 }
