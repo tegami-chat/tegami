@@ -593,7 +593,7 @@ export class Agent {
     const before = this.ownerKey();
     if (before && before !== pubkey) {
       for (const f of ['owner-card.json', 'allowed.json']) rmSync(join(this.dir, f), { force: true });
-      this.refreshState();
+      this.refreshState(true);
       this.state.peerAis = {};
       this.saveState();
       this.ownerFriends = [];
@@ -1217,11 +1217,10 @@ export class Agent {
         this.ownerFriends = data.friends.filter((f) => f && HEX.test(f.pubkey ?? '')).map((f) => ({ pubkey: f.pubkey, name: String(f.name ?? '').slice(0, 60) }));
       if (rumor.kind === PEER_RESULT_KIND && data.peer === '*' && !(Number(data.until) > 0)) {
         // Every other AI's permission taken back at once (the app's すべてオフにする).
-        this.refreshState();
-        this.state.peerAis = {};
-        this.#takenBack('*', rumor.created_at);
+        this.refreshState(true);
+        this.#revoke('*', Object.keys(this.state.peerAis), rumor);
         this.saveState();
-        this.peerWaiting.clear();
+        for (const p of [...this.peerWaiting.keys()]) if (!this.peerGrant(p)) this.peerWaiting.delete(p);
       }
       if (rumor.kind === PEER_RESULT_KIND && HEX.test(data.peer ?? '')) {
         // A grant, or (until 0) the owner took it back.
@@ -1233,12 +1232,12 @@ export class Agent {
           if (!seen.includes(rumor.id) && !this.#takenBackSince(data.peer, rumor.created_at)) {
             this.state.peerGrantSeen = { ...this.state.peerGrantSeen, [data.peer]: [...seen, rumor.id].slice(-20) };
             const known = this.state.peerAis[data.peer] ?? {};
-            this.state.peerAis[data.peer] = { ...known, until: Number(data.until), limit: Number(data.limit) || PEER_DAILY_LIMIT };
+            const at = pastTime(rumor.created_at);
+            // From the backlog, an older grant does not replace a newer one.
+            if (!(this.caughtUp && known.at > at))
+              this.state.peerAis[data.peer] = { ...known, until: Number(data.until), limit: Number(data.limit) || PEER_DAILY_LIMIT, at, grant: rumor.id };
           }
-        } else {
-          delete this.state.peerAis[data.peer];
-          this.#takenBack(data.peer, rumor.created_at);
-        }
+        } else this.#revoke(data.peer, [data.peer], rumor);
         this.saveState();
         const waiting = this.peerWaiting.get(data.peer) ?? [];
         this.peerWaiting.delete(data.peer);
@@ -1700,6 +1699,26 @@ export class Agent {
   }
 
   /**
+   * Takes these permissions back. The relay holds a revocation for weeks and hands it over at every
+   * start, also after the owner allowed again: one heard before takes nothing, and neither does one
+   * from the backlog that is older than the grant. In doubt it takes.
+   */
+  #revoke(key, peers, rumor) {
+    const heard = this.state.peerRevokeSeen?.[key] ?? [];
+    if (!heard.includes(rumor.id)) {
+      const at = pastTime(rumor.created_at);
+      for (const p of peers) {
+        const g = this.state.peerAis[p];
+        // caughtUp unset: said now (also with no connection, where there is no backlog to tell apart).
+        // No g.at: a grant saved by an earlier version.
+        if (g && (!g.at || at >= g.at || !this.caughtUp)) delete this.state.peerAis[p];
+      }
+      this.state.peerRevokeSeen = { ...this.state.peerRevokeSeen, [key]: [...heard, rumor.id].slice(-50) };
+    }
+    this.#takenBack(key, rumor.created_at);
+  }
+
+  /**
    * Remembers when a permission (or all of them, '*') was taken back: the relay hands the newest
    * envelope over first and keeps both for a while, so the earlier grant arrives after it.
    */
@@ -1719,7 +1738,10 @@ export class Agent {
 
   /** Asks the owner's app whether this AI may talk to another person's AI. */
   async askPeer(peer, ms) {
+    // Saved at once: an unsaved change here would later be written over the other program's grant.
+    this.refreshState(true);
     this.state.peerAis[peer.pubkey] = { ...(this.state.peerAis[peer.pubkey] ?? { until: 0 }), name: peer.name, model: peer.model };
+    this.saveState();
     const r = await this.askOwner(PEER_ASK_KIND, { peer }, ms);
     return !!r && Number(r.until) > Math.floor(Date.now() / 1000);
   }

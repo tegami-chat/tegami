@@ -52,8 +52,9 @@ try {
     check(`${what}, delivered again: still not allowed`, !ai.peerGrant(other));
     ai.receive(grant(t));
     check(`${what}: a grant given after it counts`, !!ai.peerGrant(other));
-    ai.receive(revoke(t - 30, peer));
-    check(`${what}: a revocation is applied whenever it arrives`, !ai.peerGrant(other));
+    // Another one (the same one again takes nothing: peer-regrant.test.mjs).
+    ai.receive(revoke(t - 31, peer));
+    check(`${what}: a revocation not heard before, said now, is applied whatever its date`, !ai.peerGrant(other));
   }
   {
     const { ai, grant, revoke } = setup();
