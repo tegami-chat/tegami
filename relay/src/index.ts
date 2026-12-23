@@ -19,9 +19,11 @@
 //   app asks again with `until` to read the rest. Each key and each address has a budget of rows (REQ_ROWS)
 //   and of bytes (REQ_BYTES).
 // - Each envelope is marked when the recipient had not written to its sender that day (one bit, not who
-//   the sender is); at most MAX_STRANGER_BOX such envelopes wait for one person, so people the person
-//   does not know cannot take the whole mailbox. Bytes saved per sending key and per invite tree are
-//   counted per day (memory only).
+//   the sender is). Once MAX_STRANGER_BOX such envelopes wait for one person, each branch of the invite tree
+//   (Members.branch) may add only STRANGER_BRANCH_PER_DAY a day (counted in memory only), so people the person
+//   does not know cannot take the whole mailbox, nor keep everyone else out of it. Envelopes from keys
+//   registered without an invite have their own cap (MAX_OPEN_MAILBOX) and are not counted here. Bytes saved
+//   per sending key and per invite tree are counted per day (memory only).
 //
 // Files (Blossom, BUD-01/02): PUT /upload stores an already-encrypted file, GET /<sha256>
 // returns it. Uploads need a signed kind 24242 event; files are deleted after 30 days.
@@ -88,6 +90,7 @@ type TestOpts = {
   budget?: number; // a key's row budget (burst)
   readBytes?: number; // a key's budget of bytes read (burst, filled again in 4 seconds)
   strangerBox?: number; // MAX_STRANGER_BOX
+  strangerBranch?: number; // STRANGER_BRANCH_PER_DAY
   senderBytes?: number; // ENVELOPE_BYTES_PER_KEY_PER_DAY
   treeBytes?: number; // ENVELOPE_BYTES_PER_TREE_PER_DAY
   dbSize?: number; // DB_NEARLY_FULL_BYTES
@@ -173,6 +176,8 @@ const MAX_STRANGER_MAILBOX = 3;
 // one bit): the rest of the mailbox stays for people they have. Keys cost nothing, so without this a handful
 // of invited keys can fill a mailbox and lock out a person's friends.
 const MAX_STRANGER_BOX = 1000;
+// Past MAX_STRANGER_BOX, how many more of them one branch of the invite tree may add for one person in a day.
+const STRANGER_BRANCH_PER_DAY = 100;
 // Bytes of envelopes one key may save in a day, and all the keys of one invite tree together (memory only).
 // A tree is the same people: invites made by hand can give a person hundreds of keys.
 const ENVELOPE_BYTES_PER_KEY_PER_DAY = 50e6;
@@ -274,7 +279,7 @@ const INFO = {
   // relay cannot read them or find one without the recovery code.
   keeps: {
     envelopes:
-      'Gift-wrapped messages (kind 1059), deleted 30 days after they arrive. Each has one mark: whether the recipient had written to its sender that day (not who the sender is).',
+      'Gift-wrapped messages (kind 1059), deleted 30 days after they arrive. Each has one mark: whether the recipient had written to its sender that day (not who the sender is). Once more than 1,000 envelopes from senders the recipient has not written to that day are waiting, up to 100 a day are accepted from each group of senders, grouped by following who invited whom. Envelopes from accounts registered without an invite are accepted up to 200 waiting per recipient.',
     files: 'Encrypted photos and files, deleted after 30 days. Nothing about the uploader.',
     members:
       'Registered keys: the key, whether it registered with an invite or without one, when, and whether it is stopped. Who invited whom is forgotten after 90 days; a mark that the key joined with an invite stays. Each inviting key has one invite code.',
@@ -284,7 +289,7 @@ const INFO = {
     wraps:
       'Wrapped recovery codes: an id derived from a passkey, the recovery code encrypted with a key only that passkey can make (the relay cannot read it), the same signing key as the backup it belongs to, and when it was last uploaded. At most 10 per backup. Deleted together with the backup.',
     limits:
-      'In memory only, for at most a day: how many bytes of envelopes each key and each invite tree saved today, how many new backups each invite tree made and how many new keys joined it today, how many times each network address (and its /48 and /32 block for IPv6) asked for something, how many envelopes each key and address read, and which keys the person wrote to today.',
+      'In memory only, for at most a day: how many bytes of envelopes each key and each invite tree saved today, how many new backups each invite tree made and how many new keys joined it today, how many times each network address (and its /48 and /32 block for IPv6) asked for something, how many envelopes each key and address read, which keys the person wrote to today, and how many envelopes each such group of senders added for a person past 1,000.',
     turn: 'Nothing. Short-lived call relay (TURN) credentials are made per request and not kept.',
     ai: "AI keys that registered as an AI: the AI's key, its owner's key (from the owner's signed card) and when, and how many envelopes each AI key and each owner sent per day (kept two days).",
     deleted:
@@ -451,6 +456,7 @@ export class Relay extends DurableObject<Env> {
   // Memory only on purpose: the site promises the relay does not keep who sent to whom.
   pairDay = new DayCounter();
   strangerDay = new DayCounter();
+  strangerBranchDay = new DayCounter();
   backupNewDay = new IpDayCounter();
   uploadDay = new DayCounter();
   stats: Stats;
@@ -461,7 +467,7 @@ export class Relay extends DurableObject<Env> {
       this.ipRate, this.keyRate, this.reqIp, this.reqKey, this.rowsKey, this.rowsIp, this.readKey, this.readIp,
       this.fanKey, this.fanIp, this.extraKey, this.extraIp, this.replaceKey,
       this.senderBytesDay, this.treeBytesDay, this.backupTreeDay, this.joinTreeDay,
-      this.friendPair, this.friendHour, this.pairDay, this.strangerDay, this.backupNewDay, this.uploadDay,
+      this.friendPair, this.friendHour, this.pairDay, this.strangerDay, this.strangerBranchDay, this.backupNewDay, this.uploadDay,
       this.aiMinute, this.openJoinRate, this.registerRate, this.adminRate, this.reportRate,
       this.turnKeyRate, this.turnIpRate, this.deleteRate, this.ipBytes, this.keyBytes, this.stampDeleteIp, this.stampDeleteKey, this.crashRate,
       this.backupWriteRate, this.backupReadRate, this.wrapWriteRate, this.wrapReadRate, this.pushRate,
@@ -1721,13 +1727,22 @@ export class Relay extends DurableObject<Env> {
     // Written to by no one the recipient wrote to today: such envelopes may take only part of the mailbox, so
     // keys made in bulk cannot lock out the recipient's friends. Only a bit is kept, never the sender.
     const stranger = p !== att.pubkey && this.pairDay.peek(p + att.pubkey) === 0;
-    if (stranger) {
-      const waiting = this.sql.exec('SELECT COUNT(*) AS n FROM events WHERE p = ? AND stranger = 1', p).one().n as number;
-      if (waiting >= (att.t?.strangerBox ?? MAX_STRANGER_BOX)) return reply(false, 'rate-limited: the recipient has too many waiting messages from people they have not written to');
+    // Past the box's size, such envelopes are counted per branch of the invite tree. Keys registered without an
+    // invite have their own cap above, and take no part.
+    let branch = '';
+    const perBranch = att.t?.strangerBranch ?? STRANGER_BRANCH_PER_DAY;
+    if (stranger && !open) {
+      const waiting = this.sql.exec('SELECT COUNT(*) AS n FROM events WHERE p = ? AND stranger = 1 AND open = 0', p).one().n as number;
+      if (waiting >= (att.t?.strangerBox ?? MAX_STRANGER_BOX)) {
+        branch = p + this.members.branch(att.pubkey, p);
+        if (this.strangerBranchDay.peek(branch) >= perBranch) return reply(false, 'rate-limited: the recipient has too many waiting messages from people they have not written to');
+      }
     }
     // Bytes saved per key, and per invite tree (the top of its tree counts for all the keys below).
     if (!this.senderBytesDay.take(att.pubkey, att.t?.senderBytes ?? ENVELOPE_BYTES_PER_KEY_PER_DAY, raw.length)) return reply(false, 'rate-limited: too much saved today from this key');
     if (!this.treeBytesDay.take(this.members.root(att.pubkey), att.t?.treeBytes ?? ENVELOPE_BYTES_PER_TREE_PER_DAY, raw.length)) return reply(false, 'rate-limited: too much saved today from this invite');
+    // Counted only here, so an envelope refused by a check above takes nothing from its branch.
+    if (branch) this.strangerBranchDay.take(branch, perBranch);
     const exp = Number(ev.tags.find((t) => t[0] === 'expiration')?.[1]);
     const res = this.sql.exec(
       'INSERT OR IGNORE INTO events (id, kind, created_at, received_at, p, raw, open, expires_at, stranger) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',

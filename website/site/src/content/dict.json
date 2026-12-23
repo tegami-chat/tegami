@@ -1256,8 +1256,8 @@
   "ja": "メッセージの封筒"
  },
  "pv.k.2.1": {
-  "en": "The encrypted message (an \"envelope\": each message makes one for every recipient and one copy for the sender), the recipient's public key, the arrival time, and the data size. Envelopes sent by an account that registered without an invite also get a mark so that the app shows them only when the sender is already a friend (the sender's public key is not stored). When saving an envelope, if the recipient has not written to the sender that day (UTC), the relay adds a separate mark for counting the limit. The relay keeps at most 1,000 envelopes with this mark per recipient and does not accept any beyond that",
-  "ja": "暗号化されたメッセージ（以下「封筒」といいます。メッセージ1通につき、受信者ごとに1つと、送信者の控えに1つ作られます）、宛先の公開鍵、受信日時、データサイズ。招待なしで登録したアカウントが送った封筒には、友だち以外のときは表示しないための印を付けて保存します（送信者の公開鍵は保存しません）。また、封筒を保存する時、受信者がその日（協定世界時、UTC）に送信者へメッセージを送っていなければ、上限を数えるための別の印を付けて保存します。この印の付いた封筒は、受信者1人あたり1,000通までしか保存せず、超えた分は受け付けません"
+  "en": "The encrypted message (an \"envelope\": each message makes one for every recipient and one copy for the sender), the recipient's public key, the arrival time, and the data size. Envelopes sent by an account that registered without an invite also get a mark so that the app shows them only when the sender is already a friend (the sender's public key is not stored). When saving an envelope, if the recipient has not written to the sender that day (UTC), the relay adds a separate mark for counting the limit. Once more than 1,000 envelopes from senders the recipient has not written to that day are waiting, the relay accepts up to 100 a day from each group of senders, grouped by following who invited whom (the number for each group is kept in memory only, for at most a day). Envelopes from accounts registered without an invite are accepted up to 200 waiting per recipient",
+  "ja": "暗号化されたメッセージ（以下「封筒」といいます。メッセージ1通につき、受信者ごとに1つと、送信者の控えに1つ作られます）、宛先の公開鍵、受信日時、データサイズ。招待なしで登録したアカウントが送った封筒には、友だち以外のときは表示しないための印を付けて保存します（送信者の公開鍵は保存しません）。また、封筒を保存する時、受信者がその日（協定世界時、UTC）に送信者へメッセージを送っていなければ、上限を数えるための別の印を付けて保存します。受信者がその日に送っていない相手からの封筒が1,000通を超えた後は、招待した人をたどってまとめたグループごとに、1日100通まで受け付けます（グループの数はメモリに最長1日だけ置きます）。招待なしで登録したアカウントからの封筒は、受信者1人あたり200通までです"
  },
  "pv.k.2.2": {
   "en": "To deliver messages later when a device is off or offline",
@@ -1452,8 +1452,8 @@
   "ja": "どの送信者がどの宛先に送ったか、公開鍵ごとの送信量と招待のつながり（招待をさかのぼった最初の公開鍵）ごとの送信量、公開鍵ごとまたは接続元のネットワークごとに読み出した封筒の数、招待のつながりごとに新しく作った復旧用バックアップの数と新しく登録した公開鍵の数"
  },
  "pv.k.lim.2": {
-  "en": "To keep the daily (UTC) limits on messages to the same recipient, bytes sent, envelopes read, new recovery backups and new accounts, to keep envelopes from senders the recipient has not written to that day (UTC) to 1,000 per recipient, and to limit notifications from people you have not replied to",
-  "ja": "1日（UTC）に同じ相手へ送れる数、送信量、封筒の読み出し数、復旧用バックアップの作成数、アカウントの登録数の上限を守るため。受信者がその日（UTC）にメッセージを送っていない相手からの封筒を、1人あたり1,000通までにするため。返事をしたことのない相手からの通知を減らすため"
+  "en": "To keep the daily (UTC) limits on messages to the same recipient, bytes sent, envelopes read, new recovery backups and new accounts, to limit envelopes from senders the recipient has not written to that day (UTC) once more than 1,000 of them are waiting for one recipient, and to limit notifications from people you have not replied to",
+  "ja": "1日（UTC）に同じ相手へ送れる数、送信量、封筒の読み出し数、復旧用バックアップの作成数、アカウントの登録数の上限を守るため。受信者がその日（UTC）にメッセージを送っていない相手からの封筒が1,000通を超えた後の数を制限するため。返事をしたことのない相手からの通知を減らすため"
  },
  "pv.k.lim.3": {
   "en": "Held in memory only, for up to a day, and never saved to disk",

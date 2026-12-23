@@ -342,8 +342,8 @@ const eventsOf = (c, id) => c.inbox.filter((m) => m[0] === 'EVENT' && m[1] === i
   const s2 = generateSecretKey();
   for (const k of [r, s1, s2]) await trust(k);
   const rp = getPublicKey(r);
-  const c1 = await connect(optsH({ strangerBox: 3 }));
-  const c2 = await connect(optsH({ strangerBox: 3 }));
+  const c1 = await connect(optsH({ strangerBox: 3, strangerBranch: 0 }));
+  const c2 = await connect(optsH({ strangerBox: 3, strangerBranch: 0 }));
   await login(c1, s1);
   await login(c2, s2);
   const res = [];
