@@ -176,7 +176,7 @@ test('a mailbox that keeps filling stops the move after ten rounds, and the old 
 });
 
 /** A relay with these envelopes that asks for a login and hands out `most` per request, newest first. */
-function fakeRelay(events, { most = 2, eose = true, refuse = 0, reason = 'rate-limited: slow down', late = null } = {}) {
+function fakeRelay(events, { most = 2, eose = true, refuse = 0, reason = 'rate-limited: slow down', late = null, untilId = true } = {}) {
   const asked = [];
   const subs = [];
   const closed = new Set();
@@ -196,7 +196,7 @@ function fakeRelay(events, { most = 2, eose = true, refuse = 0, reason = 'rate-l
         if (late && asked.length === 2 && !closed.has(subs[0])) say('EVENT', subs[0], late);
         // Newest first; with until_id, those of the second `until` come from after that envelope on.
         const sorted = [...events].sort((x, y) => y.created_at - x.created_at);
-        const from = sorted.findIndex((e) => e.id === filter.until_id);
+        const from = untilId ? sorted.findIndex((e) => e.id === filter.until_id) : -1;
         const match = (e, i) => e.created_at <= (filter.until ?? Infinity) && !(e.created_at === filter.until && i <= from);
         for (const e of sorted.filter(match).slice(0, most)) say('EVENT', a, e);
         if (eose) say('EOSE', a);
@@ -217,6 +217,15 @@ test('more envelopes of one second than one answer holds are all read', async ()
   const relay = fakeRelay(all, { most: 500 });
   const got = await M.readMailbox('wss://relay.test', key, { open: relay.open });
   assert.equal(got.length, 601);
+});
+
+test('a relay without until_id that keeps answering with the same second is not taken as read to the end', async () => {
+  const same = Array.from({ length: 600 }, (_, i) => ({ id: `s${String(i).padStart(3, '0')}`, created_at: 5 }));
+  const relay = fakeRelay([...same, { id: 'older', created_at: 4 }], { most: 500, untilId: false });
+  await assert.rejects(M.readMailbox('wss://relay.test', key, { open: relay.open }), /not read to the end/);
+  // A small mailbox is read to its end there too.
+  const small = await M.readMailbox('wss://relay.test', key, { open: fakeRelay(envelopes, { untilId: false }).open });
+  assert.equal(small.length, 5);
 });
 
 test("a friend's notice of a move is taken from the old mailbox too", () => {

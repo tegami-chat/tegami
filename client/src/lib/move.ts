@@ -229,6 +229,12 @@ export async function deleteMailbox(ids: Iterable<string>, send: (body: string) 
 /** What is taken from the old mailbox: messages, group states, and a friend's notice of their own move. */
 export const readFromOldMailbox = (kind: number) => [14, 15, GROUP_KIND, MOVE_KIND].includes(kind);
 
+/**
+ * An answer this large that brings nothing new is not the end: a relay that does not read `until_id` repeats
+ * one second for ever when that second holds more than one answer does.
+ */
+const REPEATED_ANSWER = 500;
+
 /** How long the relay may stay silent while the old mailbox is read. */
 const SILENCE_MS = 20_000;
 
@@ -308,6 +314,7 @@ export async function readMailbox(url: string, secret: Uint8Array, opts: { open?
         page = { id: `move${++pages}`, events: [], closed: null, ended: false };
         ws.send(JSON.stringify(['REQ', page.id, { kinds: [1059], '#p': [me], ...(before === Infinity ? {} : { until: before, ...(lastId ? { until_id: lastId } : {}) }) }]));
         await until(() => page.ended);
+        if (page.events.length >= REPEATED_ANSWER && page.events.every((ev) => found.has(ev.id))) throw new Error('not read to the end');
         for (const ev of page.events) found.set(ev.id, ev);
         refused = page.closed;
         if (refused === null) lastId = page.events.at(-1)?.id ?? lastId;
