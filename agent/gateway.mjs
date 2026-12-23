@@ -5,7 +5,7 @@
 import { appendFileSync, existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { uptime } from 'node:os';
 import { join } from 'node:path';
-import { loadBackend, makeResponder, commandSpec, ownerFileNote } from './backends.mjs';
+import { loadBackend, makeResponder, commandSpec, endPrograms, ownerFileNote, stopLeftovers } from './backends.mjs';
 import { CHECK_SYSTEM, heldNotice, modelCheck } from './check.mjs';
 import { buildSystem, systemFor } from './instructions.mjs';
 import { DRAFT_DETAIL, DRAFT_TTL, parseAsk, shortId } from './lib.mjs';
@@ -116,6 +116,7 @@ export function createGateway(agent) {
       process.on(s, () => {
         if (leaving) return;
         leaving = true;
+        endPrograms();
         onSignal().then(() => process.exit(0), () => process.exit(0));
       });
     return true;
@@ -164,7 +165,21 @@ export function createGateway(agent) {
    */
   async function watch({ command, logTo, onFatal } = {}) {
     if (typeof logTo === 'string') logFile = logTo;
-    const reply = responder(typeof command === 'string' ? command : undefined);
+    const write = responder(typeof command === 'string' ? command : undefined);
+    // The replies, drafts and checks being written now: the owner's stop ends their programs and requests.
+    const writing = new Set();
+    const reply = async (prompt, opts) => {
+      const halt = new AbortController();
+      writing.add(halt);
+      // `tegami-agent stop` is another process writing stop.json: nothing tells this one, so it looks.
+      const look = setInterval(() => agent.stopped && halt.abort(), 1000);
+      try {
+        return await write(prompt, { ...opts, signal: halt.signal });
+      } finally {
+        clearInterval(look);
+        writing.delete(halt);
+      }
+    };
     const check = checker(() => reply);
     // On SIGINT/SIGTERM/SIGBREAK, tell the owner's app "offline" first (3 s at most), then exit.
     if (!takeLock(lockFile(), () => tellAlive(false))) {
@@ -173,8 +188,11 @@ export function createGateway(agent) {
     }
     process.on('uncaughtException', (e) => {
       log(`stopped: ${e.stack ?? e.message}`);
+      endPrograms();
       (onFatal ?? (() => process.exit(1)))(e);
     });
+    // A watcher that was killed could not stop the programs it ran.
+    stopLeftovers(agent.dir);
     // The records' notes (message text kept in memory only, a locked store) go to the log.
     agent.vault.say = log;
     // Answer what arrived while the watcher was off (the PC was shut down), up to a day back.
@@ -224,6 +242,7 @@ export function createGateway(agent) {
       await agent.send(m.from, NOT_READ_NOTICE, { notice: true }).catch((e) => log(`could not tell the owner: ${e.message}`));
     };
     agent.stopListeners.add((stop) => {
+      if (stop) for (const halt of writing) halt.abort();
       log(stop ? 'stopped by the owner: no replies and nothing sent until resumed' : 'resumed by the owner');
       void agent.announceAlive(!stop).catch(() => {});
     });
@@ -253,9 +272,12 @@ export function createGateway(agent) {
       // The log names people by a short id, not by name (the log file is not encrypted).
       const name = shortId(a.from);
       drafting = drafting.then(async () => {
+        // It may have waited its turn: the owner may have pressed stop since.
+        if (agent.stopped) return log(`did not make a reply draft for ${name}: stopped by the owner`);
         const prompt = draftPrompt(ask);
         try {
           const text = await reply(prompt, { draft: true });
+          if (agent.stopped) throw new Error('stopped by the owner');
           if (text.trim()) await agent.sendDraft(a.from, a.id, text.trim());
           log(`made a reply draft for ${name}`);
         } catch (e) {
