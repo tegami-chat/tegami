@@ -188,6 +188,11 @@ export async function getWrap(slotId: string): Promise<string | null> {
   return res.text();
 }
 
+/** The relay was not reached, or could not answer for now: says nothing about the code or the passkey. */
+export function isUnreachable(e: unknown) {
+  return /^(network|relay said (429|5\d\d)\b)/.test(String((e as Error)?.message));
+}
+
 // How long the backup may take to arrive, body included (the same wait as for the inbox read).
 const RESTORE_WAIT_MS = 20_000;
 

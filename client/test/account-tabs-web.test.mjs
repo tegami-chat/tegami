@@ -1013,6 +1013,36 @@ async function restorePressedTwice(browser) {
 
 // ----- 16. 復旧コードの確認が返らない時 -----
 
+async function relayTroubleIsNotAWrongCode(browser) {
+  const u = await newUser(browser, { prf: true });
+  const p = u.page;
+  await button(p, 'アカウントを作成').click();
+  const shown = p.getByTestId('recovery-code');
+  await shown.waitFor();
+  const code = (await shown.innerText()).trim();
+  await waitOpen(p);
+  await p.waitForTimeout(5000);
+  await p.goto(ORIGIN + '/');
+  await p.getByRole('button', { name: 'パスキーを使えない時は復旧コードで戻す', exact: true }).click();
+  const answers = [
+    ['つながらない', (route) => route.abort(), '通信できませんでした'],
+    ['500', (route) => route.fulfill({ status: 500, headers: { 'access-control-allow-origin': '*' } }), '通信できませんでした'],
+    ['429', (route) => route.fulfill({ status: 429, headers: { 'access-control-allow-origin': '*' } }), '通信できませんでした'],
+    ['404', (route) => route.fulfill({ status: 404, headers: { 'access-control-allow-origin': '*' } }), 'コードが正しくありません'],
+  ];
+  const problems = [];
+  for (const [name, answer, words] of answers) {
+    await p.route('**/backup/*', answer);
+    await p.getByPlaceholder('復旧コード', { exact: true }).fill('');
+    await p.getByPlaceholder('復旧コード', { exact: true }).fill(code);
+    await button(p, '復旧する').click();
+    await p.waitForFunction(() => /通信できませんでした|コードが正しくありません/.test(document.body.innerText), null, { timeout: 15_000 });
+    if (!(await p.evaluate((w) => document.body.innerText.includes(w), words))) problems.push(`${name}：「${words}」が出ない`);
+    await p.unroute('**/backup/*');
+  }
+  assert(!problems.length, problems.join('\n'));
+}
+
 async function restoreNeverAnswers(browser) {
   const u = await newUser(browser, { prf: true });
   const p = u.page;
@@ -1034,7 +1064,7 @@ async function restoreNeverAnswers(browser) {
   await button(p, '確認中').waitFor();
   assert(await button(p, 'ロックを解除').isDisabled(), '確認中なのに「ロックを解除」が押せる見た目のまま');
   const creates = await p.evaluate(() => window.__creates || 0);
-  await waitText(p, 'コードが正しくありません', 24_000);
+  await waitText(p, '通信できませんでした', 24_000);
   assert(!(await button(p, 'ロックを解除').isDisabled()), '時間切れの後も「ロックを解除」が押せない');
   assert(!(await button(p, '復旧する').isDisabled()), '時間切れの後も「復旧する」が押せない');
   // 遅れて届く答えは、何も変えない。
@@ -1140,6 +1170,7 @@ async function main() {
     await test('13', '新しいアカウントの保存をやり直しても、前の形の記録が読める', () => plainThenRetry(browser));
     await test('10', '片方のタブだけにある受信済みの文は、そのタブの送信の後も残る', () => onlyOneTabHasIt(browser));
     await test('16', '復旧コードの確認が返らなければ時間切れで失敗になり、ボタンが戻る', () => restoreNeverAnswers(browser));
+    await test('18', '復旧で通信に失敗した時は、コードの誤りと言わない', () => relayTroubleIsNotAWrongCode(browser));
     await test('9', '「パスキーを使わずに始める」を2回押しても、1回だけ始まる', () => pressedTwice(browser));
     await test('14', 'パスキーのログインに失敗した画面で別のアカウントを受け取っても、戻した鍵の控えは変わらない', () => restoredKeysStay(browser));
     await test('15', 'ロック画面の「復旧する」を2回押しても、パスキーは1回だけ作る', () => restorePressedTwice(browser));

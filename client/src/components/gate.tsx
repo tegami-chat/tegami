@@ -15,7 +15,7 @@ import { RELAYS } from '@/lib/relays';
 import { openScope, storageAccount } from '@/lib/storage';
 import { StorageUnreadable } from '@/lib/store-names';
 import { useTegami } from '@/lib/tegami';
-import { dropRestoredKeys, restoreFromCode, setRestoredKeys } from '@/lib/recovery';
+import { dropRestoredKeys, isUnreachable, restoreFromCode, setRestoredKeys } from '@/lib/recovery';
 import { restoreWithPasskey } from '@/lib/passkey-login';
 import { arrival, bundleSecret, receiveTransfer, takeLinkKey, transferKey, type Bundle } from '@/lib/transfer';
 import { type Ceremony, PasskeyUnsupportedError, evaluateBoth, passkeysAvailable } from '@/lib/vault';
@@ -66,7 +66,7 @@ export function Gate({ locked }: { locked: boolean }) {
     setMoving({ state: 'fetching' });
   }
   // Restoring with a recovery code after losing every device.
-  const [restoring, setRestoring] = useState<null | 'input' | 'checking' | 'failed' | 'other' | 'passkey' | 'unreadable'>(null);
+  const [restoring, setRestoring] = useState<null | 'input' | 'checking' | 'failed' | 'network' | 'other' | 'passkey' | 'unreadable'>(null);
   const [code, setCode] = useState('');
   // The lock screen's way out: this device forgets the account (the key is not open, so no recovery code can be shown).
   const [loggingOut, setLoggingOut] = useState(false);
@@ -102,8 +102,8 @@ export function Gate({ locked }: { locked: boolean }) {
       setCode('');
       setRestoring(null);
       setMoving({ state: 'ready', bundle });
-    } catch {
-      setRestoring('failed');
+    } catch (e) {
+      setRestoring(isUnreachable(e) ? 'network' : 'failed');
     } finally {
       starting.current = false;
       setBusy(false);
@@ -335,6 +335,7 @@ export function Gate({ locked }: { locked: boolean }) {
                   <Text style={s.secondaryText}>{restoring === 'checking' ? '確認中' : '復旧する'}</Text>
                 </Pressable>
                 {restoring === 'failed' && <Text style={s.notice}>コードが正しくありません。もう一度確認してください。</Text>}
+                {restoring === 'network' && <Text style={s.notice}>通信できませんでした。通信を確認して、もう一度試してください。</Text>}
                 {restoring === 'other' && <Text style={s.notice}>この復旧コードは、このアカウントのものではありません。</Text>}
                 {restoring === 'unreadable' && <Text style={s.notice}>{UNREADABLE}</Text>}
                 {restoring === 'passkey' && <Text style={s.notice}>{'パスキーを作れませんでした。\nもう一度押してください。'}</Text>}
@@ -404,6 +405,7 @@ export function Gate({ locked }: { locked: boolean }) {
               <Text style={s.secondaryText}>{restoring === 'checking' ? '確認中' : '復旧する'}</Text>
             </Pressable>
             {restoring === 'failed' && <Text style={s.notice}>コードが正しくありません。もう一度確認してください。</Text>}
+            {restoring === 'network' && <Text style={s.notice}>通信できませんでした。通信を確認して、もう一度試してください。</Text>}
           </View>
         ) : (
           <>
