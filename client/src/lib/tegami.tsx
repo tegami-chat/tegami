@@ -72,7 +72,7 @@ import {
   type AiGroups,
   type AiProposal,
 } from './ai-actions';
-import { aiMarkWanted, getAiMark, markedBy, rememberMarked } from './ai-mark';
+import { aiMarkWanted, getAiMark, markedBy, rememberMarked, replaceAiMark, useAiMark } from './ai-mark';
 import {
   AI_HOLD_RESULT_KIND,
   HOLD_TTL,
@@ -103,6 +103,7 @@ import {
   chatReadFromLedger,
   cleanEntries,
   ledgerForBundle,
+  aiMarkFromLedger,
   materialize,
   merge,
   readSyncPart,
@@ -709,6 +710,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const [blocked, setBlocked] = useState<string[]>([]);
   // What AI friends may do: moves with the account, and a change rewrites the recovery backup.
   const aiPermissions = useAiPermissions();
+  const aiMark = useAiMark();
   const [messages, setMessages] = useState<Message[]>([]);
   const [myName, setMyNameState] = useState('');
   const myNameRef = useRef('');
@@ -1288,9 +1290,27 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
           // Written by an AI in the sender's name (not an AI writing as itself).
           const byAi = rumor.kind === 14 ? aiOf(rumor.tags) : undefined;
           // My own message sent without the mark is still marked on this device (lib/ai-mark.ts).
-          const writtenByAi = byAi && byAi.pubkey !== rumor.pubkey ? byAi : rumor.pubkey === me && rumor.kind === 14 ? markedBy(rumor.id) : undefined;
+          let writtenByAi = byAi && byAi.pubkey !== rumor.pubkey ? byAi : rumor.pubkey === me && rumor.kind === 14 ? markedBy(rumor.id) : undefined;
           // An AI friend writing as itself: its owner's card, or none (concern 4).
           if (byAi && byAi.pubkey === rumor.pubkey && rumor.pubkey !== me) takeOwnerRef.current(rumor.pubkey, rumor.tags, rumor.created_at);
+          // My other device already sent what my AI asked: the same waiting message here goes. A copy
+          // without the mark names no AI, so the same words at the time the AI asked are the same send.
+          if (rumor.pubkey === me && rumor.kind === 14 && aiProposalsRef.current.length) {
+            const sent = (x: AiProposal) =>
+              x.to === peer && x.text === rumor.content && (writtenByAi ? x.ai === writtenByAi.pubkey : x.askAt === rumor.created_at);
+            const gone = aiProposalsRef.current.find(sent);
+            if (gone) {
+              if (!writtenByAi) {
+                const ai = contactsRef.current.find((c) => c.pubkey === gone.ai);
+                writtenByAi = { pubkey: gone.ai, ...(ai?.model ? { model: ai.model } : {}), ...(ai?.name ? { name: ai.name } : {}) };
+                rememberMarked(rumor.id, writtenByAi);
+              }
+              const left = aiProposalsRef.current.filter((x) => !sent(x));
+              aiProposalsRef.current = left;
+              saveProposals(left);
+              setAiProposals(left);
+            }
+          }
           if (isGroup(peer) && !gidOf(peer)) {
             const subject = rumor.tags.find((t) => t[0] === 'subject')?.[1]?.slice(0, 60);
             rememberGroup(peer, subject, rumor.pubkey);
@@ -1309,15 +1329,6 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
             ...(allowedForAi(rumor.tags) ? { aiok: true as const } : {}),
           };
           if (rumor.pubkey !== me) m.got = Date.now();
-          // My other device already sent what my AI asked: the same waiting message here goes.
-          if (rumor.pubkey === me && writtenByAi && aiProposalsRef.current.length) {
-            const left = aiProposalsRef.current.filter((x) => !(x.ai === writtenByAi.pubkey && x.to === peer && x.text === rumor.content));
-            if (left.length !== aiProposalsRef.current.length) {
-              aiProposalsRef.current = left;
-              saveProposals(left);
-              setAiProposals(left);
-            }
-          }
           addMessage(m);
           // Next time this envelope can be skipped. One from an AI also says which AI runs, so it is read every time.
           if (!byAi) {
@@ -1552,6 +1563,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     ledgerRef.current = moved.sync ? cleanEntries(moved.sync) : null;
     // My「自分のメッセージを相手のAIに読ませない」comes along in the ledger (lib/ai-optout.ts).
     replaceChatReadTable(chatReadFromLedger(ledgerRef.current));
+    replaceAiMark(aiMarkFromLedger(ledgerRef.current));
     const movedNoAi = ledgerRef.current?.['p:noai']?.v === 1;
     saveMyNoAi(movedNoAi);
     myNoAiRef.current = movedNoAi;
@@ -3219,6 +3231,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       noai: myNoAiRef.current,
       stopped: load<boolean>(k('ai.stopped'), false) === true,
       noaiChats: chatReadTable(),
+      aiMark: getAiMark(),
     }),
     [],
   );
@@ -3266,6 +3279,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => stampSection('g', { ...listsNow(), groups }), [groups, stampSection, listsNow]);
   useEffect(() => stampSection('b', { ...listsNow(), blocked }), [blocked, stampSection, listsNow]);
   useEffect(() => stampSection('a', { ...listsNow(), ai: aiPermissions }), [aiPermissions, stampSection, listsNow]);
+  useEffect(() => stampSection('m', { ...listsNow(), aiMark }), [aiMark, stampSection, listsNow]);
   useEffect(() => stampSection('p', { ...listsNow(), noai: myNoAiState, stopped: aiStoppedState }), [myNoAiState, aiStoppedState, stampSection, listsNow]);
   // A chat's own answer to 「相手のAIに読ませない」 changed on this device (a screen wrote it).
   useEffect(() => onChatReadChanged(() => stampSection('p', listsNow())), [stampSection, listsNow]);
@@ -3343,6 +3357,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         setBlocked(next.blocked);
       }
       if (changed.has('a')) replaceAiPermissions(next.ai);
+      if (changed.has('m')) replaceAiMark(next.aiMark);
       // My other device let AIs do more (a switch, a limit, or a new "my AI"): one line on the
       // list until I open the AI screen (懸念の6番).
       const newMine = next.contacts.some((c) => isMyAi(c) && !current.contacts.some((o) => o.pubkey === c.pubkey && isMyAi(o)));

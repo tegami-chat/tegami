@@ -261,6 +261,21 @@ test('"my AI" mark: set on one device, reaches the other; taken off, goes there 
   assert.deepEqual(S.cleanEntries({ [`c:${Z}`]: [5, { n: 'x', y: 1 }] })[`c:${Z}`].v, { n: 'x', y: 1 });
 });
 
+test('the AI mark setting goes to my other device; turning it back on goes too; an older version keeps the entries', () => {
+  const on = { all: true, ais: {}, friends: {} };
+  const off = { all: false, ais: { [Z]: true }, friends: { [X]: false } };
+  const a0 = all(null, lists({ aiMark: on }), 1000);
+  const b0 = all(null, lists({ aiMark: on }), 1000);
+  const a1 = S.stamp(a0, 'm', lists({ aiMark: off }), 2000).ledger;
+  let got = deliver(a1, b0, lists({ aiMark: on }), 2100);
+  assert(got.changed.has('m'));
+  assert.deepEqual(got.lists.aiMark, off);
+  const a2 = S.stamp(a1, 'm', lists({ aiMark: on }), 3000).ledger;
+  got = deliver(a2, got.ledger, got.lists, 3100);
+  assert.deepEqual(got.lists.aiMark, on);
+  assert.deepEqual(S.cleanEntries({ 'm:all': [5, 1], 'm:f:nobody': [5, 1], [`m:a:${Z}`]: [5, true], 'm:all ': [5] }), { 'm:all ': { at: 5 } });
+});
+
 test('limits on AI sending reach my other device, kept in range', () => {
   const a = S.stamp(null, 'a', lists({ ai: { ...EMPTY_AI, limits: { minute: 3 } } }), 1000).ledger;
   const b = S.stamp(a, 'a', lists({ ai: { ...EMPTY_AI, limits: { minute: 2, day: 40 } } }), 2000).ledger;

@@ -77,6 +77,11 @@ export function setAiMarkAll(on: boolean) {
   put({ ...getAiMark(), all: on });
 }
 
+/** Replaces the whole setting at once (my other device changed it, or the account moved here). */
+export function replaceAiMark(next: unknown) {
+  put(cleanAiMark(next));
+}
+
 /** Sets one AI or one friend; 'follow' takes its own setting away. */
 export function setAiMarkChoice(layer: 'ai' | 'friend', id: string, choice: AiMarkChoice) {
   const m = getAiMark();

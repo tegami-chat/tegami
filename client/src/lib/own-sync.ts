@@ -1,5 +1,5 @@
-// Keeps my own devices in step: friends (and the names I gave them), groups, blocks and
-// what AI friends may do.
+// Keeps my own devices in step: friends (and the names I gave them), groups, blocks,
+// what AI friends may do and whether what they write shows the AI mark.
 //
 // Each device keeps a ledger: one entry per item ("c:<pubkey>" a friend, "g:<id>" a group,
 // "b:<pubkey>" a block, "a:<path>" one AI switch), each with the time it last changed on any
@@ -31,8 +31,14 @@
 //
 // Whether I stopped my AIs (すべての友だちAIを止める) is one entry, "p:stopped" (value 1 while stopped), so
 // every device of mine agrees, and only the stop button ends it (not turning a switch on again).
+//
+// The AI mark setting (lib/ai-mark.ts) is "m:all" (value 0 while off for every AI), "m:a:<AI>" and
+// "m:f:<friend>" (1 show, 0 do not show). The devices have to agree: the mark is part of the message,
+// so two devices answering the same AI request with different settings send two different messages.
+// Its own section, so that a device on an older version ignores these entries and does not remove them.
 
 import { AI_ACTIONS, AI_LIMIT_KEYS, clampLimit, cleanAiPermissions, type AiLimits, type AiPermissions } from './ai-permissions';
+import type { AiMark } from './ai-mark';
 import type { Contact, Group } from './tegami';
 
 /** Rumor kind for my ledger, sent to my own key (Tegami's own kind, like 10100 and 10101). */
@@ -52,7 +58,7 @@ export const BASELINE_AT = 1;
 
 export type Entry = { at: number; v?: unknown; local?: true };
 export type Ledger = Record<string, Entry>;
-export type Section = 'c' | 'g' | 'b' | 'a' | 'p' | 'r';
+export type Section = 'c' | 'g' | 'b' | 'a' | 'm' | 'p' | 'r';
 /**
  * noai: my「自分のメッセージを相手のAIに読ませない」(lib/ai-optout.ts).
  * stopped: I pressed すべての友だちAIを止める and have not resumed (lib/tegami.tsx, one entry "p:stopped").
@@ -62,7 +68,7 @@ export type Section = 'c' | 'g' | 'b' | 'a' | 'p' | 'r';
  * delete the backup when the account is deleted. It is only ever in the ledger that goes to my own
  * key and into the link to another device, both encrypted to me.
  */
-export type AccountLists = { contacts: Contact[]; groups: Group[]; blocked: string[]; ai: AiPermissions; noai?: boolean; stopped?: boolean; noaiChats?: Record<string, boolean>; code?: string };
+export type AccountLists = { contacts: Contact[]; groups: Group[]; blocked: string[]; ai: AiPermissions; noai?: boolean; stopped?: boolean; noaiChats?: Record<string, boolean>; code?: string; aiMark?: AiMark };
 const CODE = /^[2-9A-HJ-NP-Z]{28}$/;
 
 const HEX = /^[0-9a-f]{64}$/;
@@ -85,6 +91,11 @@ export function flatten(section: Section, lists: AccountLists): Record<string, u
   if (section === 'p' && lists.stopped) out['p:stopped'] = 1;
   if (section === 'p') for (const [id, v] of Object.entries(lists.noaiChats ?? {})) if (validChatId(id)) out[`p:nc:${id}`] = v ? 1 : 0;
   if (section === 'r' && lists.code) out['r:code'] = lists.code;
+  if (section === 'm' && lists.aiMark) {
+    if (!lists.aiMark.all) out['m:all'] = 0;
+    for (const [id, v] of Object.entries(lists.aiMark.ais)) out[`m:a:${id}`] = v ? 1 : 0;
+    for (const [id, v] of Object.entries(lists.aiMark.friends)) out[`m:f:${id}`] = v ? 1 : 0;
+  }
   if (section === 'a') {
     const ai = lists.ai;
     for (const [a, v] of Object.entries(ai.all)) out[`a:${JSON.stringify(['all', a])}`] = v;
@@ -133,7 +144,7 @@ export function stamp(ledger: Ledger | null, section: Section, lists: AccountLis
  */
 export function stampAll(ledger: Ledger | null, lists: AccountLists, at: number): Ledger {
   let next = ledger;
-  for (const s of ['c', 'g', 'b', 'a', 'p'] as const) next = stamp(next, s, lists, at).ledger;
+  for (const s of ['c', 'g', 'b', 'a', 'm', 'p'] as const) next = stamp(next, s, lists, at).ledger;
   return next ?? {};
 }
 
@@ -233,7 +244,7 @@ export function materialize(ledger: Ledger, current: AccountLists): AccountLists
   }
   const noaiChats: Record<string, boolean> = {};
   for (const [key, e] of live('p:nc:')) noaiChats[key.slice(5)] = e.v === 1;
-  return { contacts, groups, blocked, ai: cleanAiPermissions(raw), noai: ledger['p:noai']?.v === 1, stopped: ledger['p:stopped']?.v === 1, noaiChats };
+  return { contacts, groups, blocked, aiMark: aiMarkFromLedger(ledger), ai: cleanAiPermissions(raw), noai: ledger['p:noai']?.v === 1, stopped: ledger['p:stopped']?.v === 1, noaiChats };
 }
 
 /** Checks entries that came from another device (or a bundle). Unknown or broken entries are dropped. */
@@ -244,7 +255,7 @@ export function cleanEntries(raw: unknown): Ledger {
     if (!Array.isArray(val) || typeof val[0] !== 'number' || !Number.isFinite(val[0]) || val[0] < 0) continue;
     const at = Math.floor(val[0]);
     if (val.length < 2) {
-      if (/^[cbapr]:/.test(key) && key.length <= 400) out[key] = { at };
+      if (/^[cbampr]:/.test(key) && key.length <= 400) out[key] = { at };
       continue;
     }
     const v = cleanValue(key, val[1]);
@@ -270,6 +281,8 @@ function cleanValue(key: string, v: unknown): unknown {
   if (key.startsWith('b:')) return HEX.test(id) && v === 1 ? 1 : undefined;
   if (key === 'p:noai' || key === 'p:stopped') return v === 1 ? 1 : undefined;
   if (key.startsWith('p:nc:')) return validChatId(key.slice(5)) && (v === 1 || v === 0) ? v : undefined;
+  if (key === 'm:all') return v === 0 ? 0 : undefined;
+  if (key.startsWith('m:')) return /^m:[af]:[0-9a-f]{64}$/.test(key) && (v === 1 || v === 0) ? v : undefined;
   if (key === 'r:code') return typeof v === 'string' && CODE.test(v) ? v : undefined;
   if (key.startsWith('a:') && key.length <= 400) {
     let path: unknown;
@@ -349,6 +362,18 @@ export function readSyncPart(content: string): Ledger | null {
 /** Ledger entries for a bundle (the link to another device, the recovery backup). */
 export function ledgerForBundle(ledger: Ledger | null): Record<string, [number] | [number, unknown]> | undefined {
   return ledger ? shareable(ledger) : undefined;
+}
+
+/** The AI mark setting that a ledger carries (marked for everyone when it says nothing). */
+export function aiMarkFromLedger(ledger: Ledger | null): AiMark {
+  const out: AiMark = { all: true, ais: {}, friends: {} };
+  for (const [key, e] of Object.entries(ledger ?? {})) {
+    if (!key.startsWith('m:') || e.v === undefined) continue;
+    if (key === 'm:all') out.all = false;
+    else if (key.startsWith('m:a:')) out.ais[key.slice(4)] = e.v === 1;
+    else if (key.startsWith('m:f:')) out.friends[key.slice(4)] = e.v === 1;
+  }
+  return out;
 }
 
 /** The chats' answers that a ledger carries, as the table the app keeps (lib/ai-optout.ts chatReadTable). */

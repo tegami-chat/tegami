@@ -5055,6 +5055,16 @@ async function main() {
       await waitText(b.page, '二台で一通');
       await b.page.waitForTimeout(3000);
       assert((await storedTexts(b.page)).filter((t) => t === '二台で一通').length === 1, 'the same AI ask reached テストB twice');
+      // The AI mark turned off on one device only (it goes to the other): the same ask still arrives once.
+      await a.page.goto(ORIGIN + '/ai');
+      await a.page.getByRole('switch', { name: 'AIが書いたと表示する' }).click();
+      await a2.page.waitForFunction(() => JSON.parse(__tegamiStore.getItem('tegami.ai.mark') || 'null')?.all === false, null, { timeout: 8000 }).catch(() => {});
+      await a.page.goto(ORIGIN + '/');
+      await ai.ask(25062, { to: b.hex, text: '印を外した端末がある' });
+      await waitText(b.page, '印を外した端末がある');
+      await b.page.waitForTimeout(3000);
+      assert((await storedTexts(b.page)).filter((t) => t === '印を外した端末がある').length === 1, 'two devices with different AI mark settings sent テストB two messages');
+      assert(await a2.page.evaluate(() => JSON.parse(__tegamiStore.getItem('tegami.ai.mark') || 'null')?.all === false), 'the AI mark setting did not reach the other device');
       // Sending after checking: pressing 送る on one device takes the waiting message off the other.
       for (const u of [a, a2]) await setPerms(u.page, { all: { autosend: false }, friends: { [b.hex]: { autosend: false } } });
       await ai.ask(25062, { to: b.hex, text: '片方で送る' });
