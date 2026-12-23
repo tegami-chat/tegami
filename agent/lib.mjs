@@ -1094,28 +1094,50 @@ export class Agent {
         this.caughtUp = null;
       } else if (!this.caughtUp) behind();
     };
-    // Subscribe again whenever a subscription ends (the pool logs in first). Envelopes
-    // carry a random time up to 2 days back, so a new subscription looks 3 days back;
-    // known messages are skipped.
-    const open = (url) => {
+    // Subscribe again whenever a subscription ends. Envelopes carry a random time up to
+    // 2 days back, so a new subscription looks 3 days back; known messages are skipped.
+    // Asked on the relay itself, not through the pool: the pool ends its wait for the stored
+    // messages by itself, and counts that as having read them.
+    const open = async (url) => {
       if (!this.pool) return;
       const filter = { kinds: [1059], '#p': [this.pubkey] };
       if (this.subs.has(url)) filter.since = Math.floor(Date.now() / 1000) - 3 * 86400;
-      let closed = false;
-      const sub = this.pool.subscribe([url], filter, {
-        onauth,
-        // The library says "end of stored messages" for a connection that failed too, right
-        // before onclose.
-        oneose: () => queueMicrotask(() => !closed && this.subs?.get(url) === sub && mark(url, true)),
-        onevent: (wrap) => this.receive(wrap),
-        onclose: () => {
-          closed = true;
-          if (this.subs?.get(url) !== sub || !this.pool) return;
-          mark(url, false);
-          this.retries.set(url, setTimeout(open, 2000, url));
-        },
-      });
-      this.subs.set(url, sub);
+      const mine = {};
+      this.subs.set(url, mine);
+      const current = () => this.subs?.get(url) === mine;
+      // A relay that stays silent does not hold up what another has given. A stop may be on it
+      // too, but the owner's app tells every relay.
+      mine.silent = setTimeout(mark, 6000, url, false);
+      const again = () => {
+        clearTimeout(mine.silent);
+        if (!current()) return;
+        mark(url, false);
+        this.retries.set(url, setTimeout(open, 2000, url));
+      };
+      let relay;
+      try {
+        relay = await this.pool.ensureRelay(url, { connectionTimeout: 3000 });
+      } catch {
+        return again();
+      }
+      const subscribe = (loggedIn) => {
+        if (!current()) return;
+        if (!relay.connected) return again();
+        mine.sub = relay.subscribe([filter], {
+          oneose: () => {
+            clearTimeout(mine.silent);
+            if (current()) mark(url, true);
+          },
+          onevent: (wrap) => this.receive(wrap),
+          onclose: (reason) => {
+            if (!loggedIn && reason.startsWith('auth-required: ')) relay.auth(onauth).then(() => subscribe(true), again);
+            else again();
+          },
+        });
+        // Only the relay's own "end of stored messages" counts, however long it takes.
+        clearTimeout(mine.sub.eoseTimeoutHandle);
+      };
+      subscribe(false);
     };
     for (const url of RELAYS) open(url);
     // An AI with a card from an earlier run says so to the relay once per run.
@@ -1753,7 +1775,10 @@ export class Agent {
     for (const timer of this.retries?.values() ?? []) clearTimeout(timer);
     const subs = this.subs;
     this.subs = null;
-    for (const sub of subs?.values() ?? []) sub.close();
+    for (const { sub, silent } of subs?.values() ?? []) {
+      clearTimeout(silent);
+      sub?.close();
+    }
     this.pool?.destroy();
     this.pool = null;
     // Nobody is left waiting.
