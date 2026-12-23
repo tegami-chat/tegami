@@ -145,6 +145,7 @@ export async function startMcp(agent, { check = async () => ({ verdict: 'ASK_OWN
         if (agent.stopped) return text('Stopped by your owner. Nothing is sent until they resume you.');
         // The list of people may have changed on the relay since the last run.
         await agent.connect();
+        if (agent.stopped) return text('Stopped by your owner. Nothing is sent until they resume you.');
         if (!c.pubkey.includes(',') && agent.needsOwner(c.pubkey) && !agent.mayReply(c.pubkey))
           return text("Not sent: your owner has not allowed you to answer this person (or your owner's card ran out). If this is another person's AI, ask for permission with tegami_talk_to_ai first.");
         // The owner's app sends it in the owner's name, or not (press 送る); this AI's key does not.
@@ -155,6 +156,7 @@ export async function startMcp(agent, { check = async () => ({ verdict: 'ASK_OWN
         }
         const kind = c.pubkey.includes(',') ? 'group' : agent.isTrusted(c.pubkey) ? 'trusted' : agent.contacts.some((x) => x.pubkey === c.pubkey) ? 'contact' : 'peerAi';
         const v = await check({ text: body, context: contextFor(c.pubkey), to: kind });
+        if (agent.stopped) return text('Stopped by your owner. Nothing is sent until they resume you.');
         if (v.verdict !== 'SAFE') return text(await askOwner(c, body, 'CHECK', v.reason, `Not sent: the AI check (AIの検査) held it for your owner (${v.reason}).`));
         if (hold === 'DRAFT') return text(await askOwner(c, body, 'DRAFT', '', 'Not sent: a message to a person waits for your owner.'));
       }
@@ -198,6 +200,7 @@ export async function startMcp(agent, { check = async () => ({ verdict: 'ASK_OWN
       if (!f) return text(`Unknown friend: ${to}. Call tegami_owner_friends first.`);
       // The app shows it to the owner anyway after others' words were read; else the check decides.
       const v = readOthers ? null : await check({ text: body, context: contextFor(agent.owner?.pubkey ?? ''), to: 'ownerFriend' });
+      if (agent.stopped) return text("Stopped by your owner. Nothing is sent until they resume you.");
       const status = await agent.sendAsOwner(f.pubkey, body, 60_000, { readOthers, check: v }).catch((e) => e.message);
       const said = {
         sent: `Sent to ${f.name} in your owner's name.`,
