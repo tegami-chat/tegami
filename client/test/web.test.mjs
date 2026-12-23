@@ -383,7 +383,10 @@ async function waitOpen(page) {
   const isOpen = () =>
     page.evaluate(() => {
       const t = document.body.innerText;
-      return !!document.querySelector('[aria-label="友だち追加"], [role="tab"]') && !t.includes('アカウントを作成') && !t.includes('ロックを解除');
+      // The recovery code and the name screen lie over the chat list: looked at in the same go, since either can
+      // appear between the checks above and this one.
+      const covered = ['アカウントを作成', 'ロックを解除', 'プロフィールを設定', '保管しました'].some((w) => t.includes(w));
+      return !!document.querySelector('[aria-label="友だち追加"], [role="tab"]') && !covered;
     });
   const kept = page.getByRole('button', { name: '保管しました', exact: true });
   for (const end = Date.now() + 15000; Date.now() < end; ) {
