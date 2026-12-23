@@ -75,7 +75,12 @@ export function Gate({ locked }: { locked: boolean }) {
   // (cancelling an added account): then it changes nothing.
   const [scope] = useState(openScope);
 
+  // A second press before the screen has been drawn again must not start a second run, whichever button it was.
+  const starting = useRef(false);
+
   async function restore() {
+    if (starting.current) return;
+    starting.current = true;
     setRestoring('checking');
     try {
       const { bundle, keys } = await restoreFromCode(code);
@@ -97,6 +102,8 @@ export function Gate({ locked }: { locked: boolean }) {
       setMoving({ state: 'ready', bundle });
     } catch {
       setRestoring('failed');
+    } finally {
+      starting.current = false;
     }
   }
   const moved = moving?.state === 'ready' ? moving.bundle : undefined;
@@ -136,9 +143,6 @@ export function Gate({ locked }: { locked: boolean }) {
     arrival.moved = false;
     return true;
   }
-
-  // A second press before the screen has been drawn again must not start a second run, whichever button it was.
-  const starting = useRef(false);
 
   async function login() {
     if (starting.current) return;

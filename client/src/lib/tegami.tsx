@@ -1805,6 +1805,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       const v = await seal(sk as Uint8Array<ArrayBuffer>, c.prf1, c.credentialId, c.userId, c.aaguid);
       keySlot.check();
       // What was kept on this device stays: it is read as an unlock reads it, and the backup is not adopted over it.
+      const savedBefore = keysSaved.current;
       try {
         await loadPrivate(sk);
         let wrap: { id: string; body: string } | undefined;
@@ -1819,11 +1820,12 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         await saveLocal(sk, { keys, stale: [], pending: true, ...(wrap ? { wrap } : {}) }, scope);
         keySlot.check();
         saveKeyRecord(scope, 'vault', v);
+        keysSaved.current++;
         setRecoveryOn(true);
         setVault(v);
         setSecret(sk);
       } catch (e) {
-        if (scope.alive()) closeAtRest();
+        if (scope.alive() && keysSaved.current === savedBefore) closeAtRest();
         throw e;
       }
       void renamePasskey(v.userId, restored.myName || myNameRef.current);
