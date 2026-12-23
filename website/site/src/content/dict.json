@@ -432,8 +432,8 @@
   "ja": "知らない人（友だちではない人）からのメッセージは、「知らない人から」の欄に分けて届きます。ただし、招待なしで登録した人からのメッセージは、友だちに追加するまで、この欄にも出ず、通知も鳴りません。どの相手もブロックや通報ができます。通報にメッセージを添えた時は、添えたメッセージだけを運営者が読みます。"
  },
  "sec.ai.1": {
-  "en": "Your AI runs on your own computer, not on our servers. If you use an AI company's service, whatever you let your AI read also goes to that company. Everything an AI can do starts switched off, and it only does what you allow. \"Turn everything off\" under \"AI\" in Settings stops it all at once.",
-  "ja": "AIは、Tegamiのサーバーではなく、あなたのパソコンで動きます。AIの会社のサービスを使う時は、AIに読ませたメッセージがその会社にも送られます。AIにできることは最初はすべてオフで、あなたが許可した機能だけが動きます。設定の「AI」にある「すべてオフにする」で、いつでも一度に止められます。"
+  "en": "Your AI runs on your own computer, not on our servers. If you use an AI company's service, whatever you let your AI read also goes to that company. Everything an AI can do starts switched off, and it only does what you allow. \"Stop all AI friends\" (「すべての友だちAIを止める」) on the AI screen stops them all at once.",
+  "ja": "AIは、Tegamiのサーバーではなく、あなたのパソコンで動きます。AIの会社のサービスを使う時は、AIに読ませたメッセージがその会社にも送られます。AIにできることは最初はすべてオフで、あなたが許可した機能だけが動きます。友だちAIは、「AI」の画面にある「すべての友だちAIを止める」で、いつでも一度に止められます。"
  },
  "sec.ai.2": {
   "en": "You and the people you chat with can each choose not to let other people's AIs read what you write.",
@@ -636,8 +636,8 @@
   "ja": "迷惑なメッセージを受け取った時"
  },
  "sup.4.p": {
-  "en": "Long-press the message, or open the chat info screen, and choose 「通報」 (Report). You can also block the person from the chat info screen. Messages from people you block are not delivered.",
-  "ja": "メッセージを長押しするか、トークの情報の画面を開いて、「通報」を選びます。ブロックもトークの情報の画面からできます。ブロックした相手からのメッセージは届きません。"
+  "en": "Long-press the message, or open the chat info screen, and choose 「通報」 (Report). You can also block the person from the chat info screen. Messages from people you block are not shown, but you may still get a notification.",
+  "ja": "メッセージを長押しするか、トークの情報の画面を開いて、「通報」を選びます。ブロックもトークの情報の画面からできます。ブロックした相手からのメッセージは、アプリには表示しませんが、通知が届くことがあります。"
  },
  "sup.5.h": {
   "en": "In case you lose your phone",
@@ -1256,8 +1256,8 @@
   "ja": "メッセージの封筒"
  },
  "pv.k.2.1": {
-  "en": "The encrypted message (an \"envelope\": each message makes one for every recipient and one copy for the sender), the recipient's public key, the arrival time, and the data size. Envelopes sent by an account that registered without an invite also get a mark so that the app shows them only when the sender is already a friend (the sender's public key is not stored). When saving an envelope, if the recipient has not written to the sender that day (UTC), the relay adds a separate mark for counting the limit. The relay keeps at most 1,000 envelopes with this mark per recipient and does not accept any beyond that",
-  "ja": "暗号化されたメッセージ（以下「封筒」といいます。メッセージ1通につき、受信者ごとに1つと、送信者の控えに1つ作られます）、宛先の公開鍵、受信日時、データサイズ。招待なしで登録したアカウントが送った封筒には、友だち以外のときは表示しないための印を付けて保存します（送信者の公開鍵は保存しません）。また、封筒を保存する時、受信者がその日（協定世界時、UTC）に送信者へメッセージを送っていなければ、上限を数えるための別の印を付けて保存します。この印の付いた封筒は、受信者1人あたり1,000通までしか保存せず、超えた分は受け付けません"
+  "en": "The encrypted message (an \"envelope\": each message makes one for every recipient and one copy for the sender), the recipient's public key, the arrival time, and the data size. Envelopes sent by an account that registered without an invite also get a mark so that the app shows them only when the sender is already a friend (the sender's public key is not stored). When saving an envelope, if the recipient has not written to the sender that day (UTC), the relay adds a separate mark for counting the limit. The relay keeps at most 1,000 envelopes with this mark per recipient and does not accept any beyond that. The outside of an envelope may carry marks for a deadline, a call ring, or a no-notification signal. The relay can read these marks",
+  "ja": "暗号化されたメッセージ（以下「封筒」といいます。メッセージ1通につき、受信者ごとに1つと、送信者の控えに1つ作られます）、宛先の公開鍵、受信日時、データサイズ。招待なしで登録したアカウントが送った封筒には、友だち以外のときは表示しないための印を付けて保存します（送信者の公開鍵は保存しません）。また、封筒を保存する時、受信者がその日（協定世界時、UTC）に送信者へメッセージを送っていなければ、上限を数えるための別の印を付けて保存します。この印の付いた封筒は、受信者1人あたり1,000通までしか保存せず、超えた分は受け付けません。封筒の外側には、期限の印、通話の呼び出しの印、通知を出さない知らせの印が付くことがあります。これらの印はリレーが読めます"
  },
  "pv.k.2.2": {
   "en": "To deliver messages later when a device is off or offline",
@@ -1384,8 +1384,8 @@
   "ja": "復旧用バックアップ"
  },
  "pv.k.7.1": {
-  "en": "A backup of your account encrypted with your recovery code, the backup's ID, a signing public key made from the recovery code (not your account's public key), and when it was created and last updated. The stored records do not show which account a backup belongs to. When a new backup is created, the relay receives a signature made with your account key to check that the account is registered, and stores neither the signature nor the account's public key",
-  "ja": "復旧コードで暗号化したアカウントのバックアップ、バックアップの識別子、復旧コードから作った署名用の公開鍵（アカウントの公開鍵とは別のもの）、作成日時と更新日時。保存した記録からは、どのアカウントのものかは分かりません。バックアップを新しく作る時だけ、登録済みのアカウントかを確かめるために、アカウントの鍵で作った署名を受け取りますが、署名もアカウントの公開鍵も保存しません"
+  "en": "A backup of your account encrypted with your recovery code, the backup's ID, a signing public key made from the recovery code (not your account's public key), and when it was created and last updated. The stored records do not show which account a backup belongs to. When a new backup is created, the relay receives a signature made with your account key to check that the account is registered, and stores neither the signature nor the account's public key. If you use passkey login, the relay also keeps your recovery code encrypted with a key made from the passkey, and the ID of where it is stored. The operator cannot read the recovery code",
+  "ja": "復旧コードで暗号化したアカウントのバックアップ、バックアップの識別子、復旧コードから作った署名用の公開鍵（アカウントの公開鍵とは別のもの）、作成日時と更新日時。保存した記録からは、どのアカウントのものかは分かりません。バックアップを新しく作る時だけ、登録済みのアカウントかを確かめるために、アカウントの鍵で作った署名を受け取りますが、署名もアカウントの公開鍵も保存しません。パスキーでのログインを使う場合は、パスキーから作った鍵で暗号化した復旧コードと、その保存場所の識別子も保存します。運営者は、復旧コードを読めません"
  },
  "pv.k.7.2": {
   "en": "To restore your account if you lose your device",
@@ -1583,9 +1583,25 @@
   "en": "Each time the iPhone app starts, it sends your IP address, a random number created for each installation of the app, the type of operating system, and the IDs of the app and its updates. If the app fails to start or crashes within 10 seconds after its screen appears, the next update check also sends the error text (up to 1,024 characters) and the IDs of the updates that failed. All of this is sent whether or not error reports are turned on in settings",
   "ja": "iPhone版のアプリを起動するたびに、IPアドレス、アプリのインストールごとに作るランダムな番号、OSの種類、アプリと更新の識別番号を送信します。アプリを起動できなかった場合や、画面が表示されてから10秒以内に異常終了した場合は、次に更新を確認する時に、エラーの文（1,024文字まで）と、起動に失敗した更新の識別番号も送信します。いずれも、「不具合が起きた時に報告を送る」の設定にかかわらず送信します"
  },
+ "pv.c.6.t": {
+  "en": "GitHub, Inc.",
+  "ja": "GitHub, Inc."
+ },
+ "pv.c.6.1": {
+  "en": "United States",
+  "ja": "アメリカ"
+ },
+ "pv.c.6.2": {
+  "en": "Delivers updates to the desktop app",
+  "ja": "デスクトップ版の更新の配信"
+ },
+ "pv.c.6.3": {
+  "en": "The desktop app asks GitHub for a newer version when it starts and every 4 hours, and downloads it. GitHub receives your IP address and the usual details of the request",
+  "ja": "デスクトップ版は、起動した時と4時間ごとに、新しいバージョンがあるかをGitHubに確認し、あれば自動でダウンロードします。GitHubには、IPアドレスなど、接続に伴う情報が伝わります"
+ },
  "pv.co.us": {
-  "en": "Cloudflare, the companies that deliver notifications (Apple, Google, Mozilla and Microsoft), and 650 Industries (Expo), which delivers updates to the iPhone app, are based in the United States. Cloudflare's servers are located in the United States and other countries. The United States has no comprehensive federal privacy law like Japan's, and some US laws allow the government to order companies to hand over data. Japan's Personal Information Protection Commission publishes <a href=\"https://www.ppc.go.jp/personalinfo/legal/kaiseihogohou/#gaikoku\">an overview of the US legal system</a>.",
-  "ja": "Cloudflare、通知の配信を担う会社（Apple、Google、Mozilla、Microsoft）、iPhone版のアプリの更新を配信する650 Industries（Expo）は、アメリカの会社です。Cloudflareのサーバーは、アメリカとほかの国にあります。アメリカには日本の個人情報保護法のような包括的な連邦法がなく、政府が会社に情報の提出を命じることができる法律があります。アメリカの制度は、<a href=\"https://www.ppc.go.jp/personalinfo/legal/kaiseihogohou/#gaikoku\">個人情報保護委員会がまとめています</a>。"
+  "en": "Cloudflare, the companies that deliver notifications (Apple, Google, Mozilla and Microsoft), 650 Industries (Expo), which delivers updates to the iPhone app, and GitHub, which delivers updates to the desktop app, are based in the United States. Cloudflare's servers are located in the United States and other countries. The United States has no comprehensive federal privacy law like Japan's, and some US laws allow the government to order companies to hand over data. Japan's Personal Information Protection Commission publishes <a href=\"https://www.ppc.go.jp/personalinfo/legal/kaiseihogohou/#gaikoku\">an overview of the US legal system</a>.",
+  "ja": "Cloudflare、通知の配信を担う会社（Apple、Google、Mozilla、Microsoft）、iPhone版のアプリの更新を配信する650 Industries（Expo）、デスクトップ版の更新を配信するGitHubは、アメリカの会社です。Cloudflareのサーバーは、アメリカとほかの国にあります。アメリカには日本の個人情報保護法のような包括的な連邦法がなく、政府が会社に情報の提出を命じることができる法律があります。アメリカの制度は、<a href=\"https://www.ppc.go.jp/personalinfo/legal/kaiseihogohou/#gaikoku\">個人情報保護委員会がまとめています</a>。"
  },
  "pv.co.safe": {
   "en": "Cloudflare's terms include a data processing agreement. In it, Cloudflare commits to follow its customers' instructions for the personal data it handles on their behalf, to keep that data secure, and to tell them if it learns of a data breach. We send the companies that deliver notifications only what they need to deliver them. 650 Industries states that it keeps the random number and IP address in its request logs and deletes error text after 3 days. It does not state how long it keeps the number and IP address. If you would like to know about the safeguards these companies take, please contact us.",
@@ -1620,8 +1636,8 @@
   "ja": "7. 友だちAIとAIの会社へ渡す情報"
  },
  "pv.ai.p1": {
-  "en": "A desktop AI friend runs on your own computer. Messages with it also pass through the relay in encrypted envelopes.",
-  "ja": "デスクトップ版の友だちAIは、利用者のパソコンで動きます。この友だちAIとのメッセージも、暗号化された封筒としてリレーを経由します。"
+  "en": "A desktop AI friend runs on your own computer. Messages with it also pass through the relay in encrypted envelopes. If you have set a name or photo, your AI friend receives them as any friend does.",
+  "ja": "デスクトップ版の友だちAIは、利用者のパソコンで動きます。この友だちAIとのメッセージも、暗号化された封筒としてリレーを経由します。利用者が名前や写真を設定している場合、その名前や写真は、ほかの友だちと同じように、この友だちAIにも届きます。"
  },
  "pv.ai.p2": {
   "en": "The official Tegami app passes the following to your desktop AI friend only when you allow it in the setting for what the AI may do. By default, it may do nothing.",
@@ -1652,8 +1668,8 @@
   "ja": "友だちではない人からのメッセージ"
  },
  "pv.ai.n2": {
-  "en": "Messages from people who have chosen not to let other people's AIs read what they write",
-  "ja": "「自分の文を相手のAIに読ませない」を選んでいる人のメッセージ"
+  "en": "Messages sent in a chat where the sender had chosen not to let the other person's AI read them. Turning on \"Don't let the other person's AI read new chats\" in settings applies to new chats; existing chats are set in the chat info screen",
+  "ja": "送った人が、そのトークを「相手のAIに読ませない」にして送ったメッセージ。設定の「新しいトークで相手のAIに読ませない」をオンにすると、新しいトークがそうなります。今あるトークは、トークの情報で決めます"
  },
  "pv.ai.n3": {
   "en": "Messages marked \"Don't let AI read\"",
@@ -1664,8 +1680,8 @@
   "ja": "デスクトップ版の友だちAIが受け取った情報は、利用者のパソコンに保存され、利用者が選んだAIサービス（Anthropic、OpenAI、Googleなど）に送信されることがあります。送信された情報は、利用者とAIサービスとの間の契約と、AIサービスのプライバシーポリシーに従って取り扱われます。利用者のパソコンで動くモデルを使う場合は、パソコンの外へ送信されません。運営者は、利用者のパソコンの中での情報の管理と、AIサービスでの情報の取扱いに関与しません。AIサービスへ送信した後のメッセージは、本サービスの暗号化では保護されません。"
  },
  "pv.ai.p6": {
-  "en": "Apps modified from Tegami's code may not follow the rules in this section. If the other person uses a modified app, your messages may reach their AI friend even if you have chosen not to let other people's AIs read what you write. Nothing can stop a recipient from copying a message by hand.",
-  "ja": "本サービスのコードを改造したアプリは、本節の定めに従わないことがあります。相手が改造したアプリを使っている場合、「自分の文を相手のAIに読ませない」を選んでいても、利用者のメッセージが相手の友だちAIへ渡ることがあります。また、受信者が手作業でメッセージを書き写すことは防げません。"
+  "en": "Apps modified from Tegami's code may not follow the rules in this section. If the other person uses a modified app, your messages may reach their AI friend even if you have set the chat not to let their AI read it. Nothing can stop a recipient from copying a message by hand.",
+  "ja": "本サービスのコードを改造したアプリは、本節の定めに従わないことがあります。相手が改造したアプリを使っている場合、利用者がそのトークを「相手のAIに読ませない」にして送ったメッセージでも、相手の友だちAIへ渡ることがあります。また、受信者が手作業でメッセージを書き写すことは防げません。"
  },
  "pv.ai.phone.p1": {
   "en": "Apart from desktop AI friends, you can enter an API key from an AI company you signed up with yourself under \"Add with API key\" in the AI tab, and use it as an API key AI friend. In that case, the official app sends information directly from your device to the AI company you chose, only in the two cases below. You choose which company's AI to use.",
@@ -1680,8 +1696,8 @@
   "ja": "APIキーの友だちAIとのトーク：利用者が書いたメッセージと、そのトークのこれまでのメッセージ（50通まで）を送ります。初めてトークする時も、AIの会社ごとに、送り先の会社の名前を示して確認の画面を出します"
  },
  "pv.ai.phone.p2": {
-  "en": "Photos, videos, files, voice messages and calls are not sent to the AI company. Nor are messages from people who chose not to let other people's AIs read what they write, messages marked \"Don't let AI read\", or text that looks like a secret key.",
-  "ja": "写真、動画、ファイル、音声メッセージ、通話は、AIの会社へ送りません。「自分の文を相手のAIに読ませない」を選んでいる人のメッセージ、「AIに読ませない」の印が付いたメッセージ、秘密鍵のように見える文も送りません。"
+  "en": "Photos, videos, files, voice messages and calls are not sent to the AI company. Nor are messages sent in a chat where the sender chose not to let the other person's AI read them, messages marked \"Don't let AI read\", or text that looks like a secret key.",
+  "ja": "写真、動画、ファイル、音声メッセージ、通話は、AIの会社へ送りません。送った人がそのトークを「相手のAIに読ませない」にしているメッセージ、「AIに読ませない」の印が付いたメッセージ、秘密鍵のように見える文も送りません。"
  },
  "pv.ai.phone.p3": {
   "en": "The operator does not receive what is sent to the AI company, or your API key. Your API key is kept on your device only, encrypted in the same way as your messages, and is not included when you move your account to another device or in the recovery code. What you send is handled under your agreement with the AI company and its privacy policy, and is no longer protected by Tegami's encryption.",
@@ -1776,12 +1792,12 @@
   "ja": "ほかの端末で作った復旧用バックアップ（その端末で「復旧コードを削除」を押すと削除できます）"
  },
  "pv.del.a.6.6": {
-  "en": "The data on your other devices (deleted when you tap \"Remove from this device\" on each)",
-  "ja": "ほかの端末のデータ（それぞれの端末で「この端末から削除」を押すと削除できます）"
+  "en": "The data on your other devices (deleted when you select \"Log out\" on each)",
+  "ja": "ほかの端末のデータ（それぞれの端末で「ログアウト」を押すと削除できます）"
  },
  "pv.del.a.7": {
-  "en": "\"Remove from this device\" in settings deletes the data on that device. If notifications are on, it also deletes that device's notification address from the relay. It deletes nothing else on the relay",
-  "ja": "設定の「この端末から削除」は、その端末のデータを削除します。通知をオンにしている場合は、リレーにあるその端末の通知の宛先も削除します。リレーのそれ以外の情報は削除しません"
+  "en": "\"Log out\" in settings deletes that account's data on that device. If notifications are on, it also deletes that device's notification address from the relay. If you log out while offline, the address may stay on the relay. It deletes nothing else on the relay",
+  "ja": "設定の「ログアウト」は、その端末にある、そのアカウントのデータを削除します。通知をオンにしている場合は、リレーにあるその端末の通知の宛先も削除します。通信できない時にログアウトすると、宛先がリレーに残ることがあります。リレーのそれ以外の情報は削除しません"
  },
  "pv.del.ask": {
   "en": "To ask for the purpose of use of information linked to your public key (such as registration, invite and report records, notification addresses, or stickers), or to request its disclosure, correction, addition, deletion, suspension of use, or cessation of sharing with third parties, email <a href=\"mailto:hello@tegami.chat\">hello@tegami.chat</a> with your account's public key. We disclose information by email.",
@@ -2044,8 +2060,8 @@
   "ja": "4. 通報とブロック"
  },
  "tm.4.1": {
-  "en": "If the user receives an offensive message, they can report or block its sender. Reporting and blocking are available by long-pressing a message or from the chat information screen. Messages from a blocked sender do not reach the user. Messages from people who are not the user's friends are placed in a separate list.",
-  "ja": "利用者は、不快なメッセージを受け取った場合、その送信者を通報し、またはブロックできます。通報とブロックは、メッセージの長押しまたはトークの情報の画面から行えます。ブロックした相手からのメッセージは届きません。また、友だちではない人からのメッセージは、別の一覧に分かれます。"
+  "en": "If the user receives an offensive message, they can report or block its sender. Reporting and blocking are available by long-pressing a message or from the chat information screen. Messages from a blocked sender are not shown, although the user may still get a notification. Messages from people who are not the user's friends are placed in a separate list.",
+  "ja": "利用者は、不快なメッセージを受け取った場合、その送信者を通報し、またはブロックできます。通報とブロックは、メッセージの長押しまたはトークの情報の画面から行えます。ブロックした相手からのメッセージは、アプリには表示しませんが、通知が届くことがあります。また、友だちではない人からのメッセージは、別の一覧に分かれます。"
  },
  "tm.4.2": {
   "en": "When the operator receives a report, the operator promptly reviews its content (including any message the reporter chose to attach), and if the operator determines that it violates these terms, takes the action in Section 5.",
@@ -2108,8 +2124,8 @@
   "ja": "8. アカウントの削除"
  },
  "tm.leave.1": {
-  "en": "The user can delete their account at any time from \"Delete account\" in the settings. When an account is deleted, all chat history, friends, stickers and recovery codes are deleted and cannot be restored.",
-  "ja": "利用者は、設定の「アカウントを削除」から、いつでもアカウントを削除できます。アカウントを削除すると、トーク履歴、友だち、スタンプ、復旧コードはすべて消え、元に戻せません。"
+  "en": "The user can delete their account at any time from \"Delete account\" in the settings. When an account is deleted, the chat history and friends on the device used, the stickers on the relay, and the backup made with the recovery code on that device are deleted and cannot be restored. The Privacy Policy lists what remains, such as messages already sent to others.",
+  "ja": "利用者は、設定の「アカウントを削除」から、いつでもアカウントを削除できます。アカウントを削除すると、操作した端末のトーク履歴と友だち、リレーのスタンプ、その端末の復旧コードで作ったバックアップが削除され、元に戻せません。相手に送ったメッセージなど、削除の後も残る情報は、プライバシーポリシーに記載しています。"
  },
  "tm.leave.2": {
   "en": "Even if an account is deleted, messages that have already reached the other person's device are not deleted.",
