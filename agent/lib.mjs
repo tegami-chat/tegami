@@ -1637,6 +1637,8 @@ export class Agent {
     const owner = this.owner?.pubkey;
     if (!owner || !members.includes(owner)) return;
     const room = members.join(',');
+    // Another program of this AI may have saved a later word: all groups are written back together.
+    this.refreshState(true);
     const cur = this.state.groups[room];
     const now = Math.floor(Date.now() / 1000);
     // A word dated ahead counts from now, so it is remembered by id: arriving again it would

@@ -97,6 +97,14 @@ try {
     check(`an invitation dated ${JSON.stringify(bad)} is dropped`, !ai.state.groups[roomOf(members)]);
   }
 
+  // Two programs of this AI (the gateway and its MCP tools) both hear the app.
+  const two = [owner, key()];
+  ai.applyGroup(invite(two[1], two, now() - 30));
+  ai.applyGroup(answer(owner, two, true, now() - 20));
+  const other = new Agent('x');
+  ai.applyGroup(answer(owner, two, false, now() - 10));
+  other.applyGroup(invite(owner, [owner, key()]));
+  check('a no is not undone by another program saving what it had read before', !new Agent('x').groupApproved(roomOf(two)));
 } finally {
   rmSync(HOME, { recursive: true, force: true });
 }
