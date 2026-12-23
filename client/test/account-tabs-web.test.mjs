@@ -716,6 +716,34 @@ async function unreadableWithoutPasskey(browser) {
   await waitOpen(p);
 }
 
+// ----- 保存先を開く間に、別のタブがアカウントを作った時 -----
+
+async function madeElsewhereWhileOpening(browser) {
+  const u = await newUser(browser);
+  const p = u.page;
+  await button(p, 'アカウントを作成').click();
+  await button(p, 'パスキーを使わずに始める').waitFor();
+  const theirs = JSON.stringify({ secretHex: '11'.repeat(32) });
+  await p.evaluate((record) => {
+    const derive = crypto.subtle.deriveKey.bind(crypto.subtle);
+    crypto.subtle.deriveKey = (algorithm, ...rest) => {
+      // 端末の記録を開く鍵を作る所で、別のタブの鍵の記録が入る。
+      if (algorithm.name === 'HKDF' && !window.__made) {
+        window.__made = true;
+        localStorage.setItem('tegami.account', record);
+        localStorage.setItem('tegami.setupAt', '123');
+      }
+      return derive(algorithm, ...rest);
+    };
+  }, theirs);
+  await button(p, 'パスキーを使わずに始める').click();
+  await p.waitForTimeout(5000);
+  assert(await p.evaluate(() => window.__made), '準備：別のタブの分を入れられていない');
+  const kept = await p.evaluate(() => ({ account: localStorage.getItem('tegami.account'), device: localStorage.getItem('tegami.device'), setupAt: localStorage.getItem('tegami.setupAt') }));
+  assert(kept.setupAt === '123', '別のタブのアカウントの値を書き換えた');
+  assert(kept.account === theirs && kept.device === null, `別のタブのアカウントがある所に、鍵を書いた（device ${kept.device === null ? 'なし' : 'あり'}、account ${kept.account === theirs ? 'そのまま' : '変わった'}）`);
+}
+
 // ----- 8. パスキーが通るまで、保存済みの記録に触らない -----
 
 /** 暗号化の前の形で残っている記録。 */
@@ -1188,6 +1216,7 @@ async function main() {
     await test('16', '復旧コードの確認が返らなければ時間切れで失敗になり、ボタンが戻る', () => restoreNeverAnswers(browser));
     await test('18', '復旧で通信に失敗した時は、コードの誤りと言わない', () => relayTroubleIsNotAWrongCode(browser));
     await test('19', 'パスキーのログインで答えが返らなければ時間切れになり、ボタンが戻る', () => wrapNeverAnswers(browser));
+    await test('20', '保存先を開く間に別のタブがアカウントを作ったら、「パスキーを使わずに始める」は何も書かない', () => madeElsewhereWhileOpening(browser));
     await test('9', '「パスキーを使わずに始める」を2回押しても、1回だけ始まる', () => pressedTwice(browser));
     await test('14', 'パスキーのログインに失敗した画面で別のアカウントを受け取っても、戻した鍵の控えは変わらない', () => restoredKeysStay(browser));
     await test('15', 'ロック画面の「復旧する」を2回押しても、パスキーは1回だけ作る', () => restorePressedTwice(browser));

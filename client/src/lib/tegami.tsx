@@ -1812,7 +1812,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       await openAtRest(scope.id, sk);
       let restored: RecoveryKeys | null = null;
       try {
-        scope.check();
+        // As start() does: nothing is written once another tab has made an account here.
+        keySlot.check();
         let recovery = false;
         let same = false;
         if (moved) {
