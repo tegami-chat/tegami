@@ -38,7 +38,7 @@ await R.stop();
 // What could not be used as things stood is not marked opened: it is taken again.
 const now = Math.floor(Date.now() / 1000);
 const from = (sk, to, kind, content, tags = [['p', to.pubkey]]) =>
-  nip59.createWrap(nip59.createSeal(nip59.createRumor({ kind, content, tags, created_at: now }, sk), sk, to.pubkey), to.pubkey);
+  nip59.createWrap(nip59.createSeal(nip59.createRumor({ kind, content, tags, created_at: Math.floor(Date.now() / 1000) }, sk), sk, to.pubkey), to.pubkey);
 {
   // A member's answer that comes before the invitation.
   const G = await fakeRelay(PORT);
@@ -46,8 +46,10 @@ const from = (sk, to, kind, content, tags = [['p', to.pubkey]]) =>
   const members = [owner, getPublicKey(other)].sort();
   const ai = newAgent('a');
   const tags = [['p', ai.pubkey]];
+  // Made first: an answer dated before its invitation would be no answer to it.
+  const invite = fromOwner(ai, JSON.stringify({ t: 'invite', ai: ai.pubkey, members }), AI_GROUP_KIND);
   G.events.push(from(other, ai, AI_GROUP_KIND, JSON.stringify({ t: 'answer', ai: ai.pubkey, members, yes: true }), tags));
-  G.events.push(fromOwner(ai, JSON.stringify({ t: 'invite', ai: ai.pubkey, members }), AI_GROUP_KIND));
+  G.events.push(invite);
   await ai.connect();
   G.cut();
   await sleep(2500);
