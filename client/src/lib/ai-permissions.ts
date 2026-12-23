@@ -284,7 +284,7 @@ export function aiWidened(prev: AiPermissions, next: AiPermissions, at = now()):
     // A chat's ban taken away: the chat follows the account again (except sending without asking,
     // which is off until picked).
     for (const id of ids) for (const act of AI_ACTIONS) {
-      const follows = field !== 'friends' || (act !== 'autosend' && prev.friends[id]?.[act] === false);
+      const follows = field !== 'friends' || (act !== 'autosend' && prev.friends[id]?.[act] === false && level(next.all[act], at) > 0);
       if (more(prev[field][id]?.[act], next[field][id]?.[act], follows)) return true;
     }
   }

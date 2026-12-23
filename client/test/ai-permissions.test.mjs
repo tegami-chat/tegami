@@ -418,6 +418,8 @@ test('a chat no longer off (from my other device) is told as more', () => {
   const empty = { all: { read: true, draft: true, send: true }, ais: {}, friends: {}, peerAis: {} };
   const off = { ...empty, friends: { [TEST_B]: { read: false } } };
   assert.equal(P.aiWidened(off, empty), true);
+  // Off for the whole account too: lifting the chat's ban gives nothing.
+  assert.equal(P.aiWidened({ ...off, all: {} }, { ...empty, all: {} }), false);
   // Sending without asking has no default: no entry is off.
   assert.equal(P.aiWidened(empty, { ...empty, friends: { [TEST_B]: { autosend: false } } }), false);
 });
