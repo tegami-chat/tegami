@@ -11,7 +11,7 @@ const HOME = mkdtempSync(join(tmpdir(), 'tegami-line-'));
 Object.assign(process.env, { TEGAMI_AGENT_HOME: HOME, TEGAMI_SECRET_STORE: 'plain' });
 process.on('exit', () => rmSync(HOME, { recursive: true, force: true }));
 
-export const { Agent, RELAYS, STOP_KIND } = await import('../lib.mjs');
+export const { Agent, RELAYS, STOP_KIND, lineCheck } = await import('../lib.mjs');
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const portOf = (url) => Number(url.split(':')[2]);
 
@@ -20,7 +20,7 @@ export const portOf = (url) => Number(url.split(':')[2]);
  * closed (every subscription is refused with this reason; publishing still works).
  */
 export async function fakeRelay(port, opt = {}) {
-  const R = { opt, events: [], got: [], opened: 0, live: new Set() };
+  const R = { opt, events: [], got: [], opened: 0, reqs: 0, live: new Set() };
   const subs = new Map();
   let wss;
   R.start = () =>
@@ -32,6 +32,7 @@ export async function fakeRelay(port, opt = {}) {
         subs.set(ws, new Map());
         let loggedIn = !R.opt.auth;
         ws.on('error', () => {});
+        ws.on('ping', () => R.onping?.());
         ws.on('close', () => {
           R.live.delete(ws);
           subs.delete(ws);
@@ -43,6 +44,7 @@ export async function fakeRelay(port, opt = {}) {
           if (type === 'AUTH') setTimeout(() => tell(['OK', a.id, (loggedIn = true), '']), R.opt.authDelay ?? 0);
           if (type === 'CLOSE') subs.get(ws)?.delete(a);
           if (type === 'REQ') {
+            R.reqs++;
             if (!loggedIn) return tell(['CLOSED', a, 'auth-required: log in']);
             if (R.opt.closed) return tell(['CLOSED', a, R.opt.closed]);
             subs.get(ws).set(a, filter);

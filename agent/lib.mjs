@@ -22,6 +22,9 @@ import { finalizeEvent, generateSecretKey, getPublicKey, verifyEvent } from 'nos
 import { bytesToHex, hexToBytes } from 'nostr-tools/utils';
 import WebSocket from 'ws';
 
+/** How often a line to a relay is asked whether it is still there (shorter in tests). */
+export const lineCheck = { everyMs: 30_000 };
+
 /**
  * The pool gives up on a connection still being made by closing it and then taking its own error
  * handler off, so the error `ws` reports for that close would end the program. This one stays on.
@@ -30,6 +33,30 @@ class RelaySocket extends WebSocket {
   constructor(...args) {
     super(...args);
     this.on('error', () => {});
+    // A line can die without a word (a sleeping PC, a network that forgets it): nothing closes it
+    // and a "stop" never arrives. One that gives nothing for a whole round is cut, and asked again.
+    // Ping frames: the relay's runtime answers them without waking or counting anything.
+    let heard = true;
+    const hear = () => (heard = true);
+    this.on('pong', hear);
+    this.on('message', hear);
+    this.once('open', () => {
+      this.check = setInterval(() => {
+        // Not before what has arrived is read: after a busy spell, timers run first.
+        setImmediate(() => {
+          if (this.readyState !== WebSocket.OPEN) return;
+          if (!heard) return this.terminate();
+          heard = false;
+          this.ping();
+        });
+      }, lineCheck.everyMs).unref();
+    });
+    this.once('close', () => clearInterval(this.check));
+  }
+
+  close(...args) {
+    clearInterval(this.check);
+    super.close(...args);
   }
 }
 useWebSocketImplementation(RelaySocket);
