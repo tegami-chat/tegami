@@ -12,7 +12,7 @@ delete process.env.TEGAMI_AGENT_HOME;
 const { DEFAULT_INSTRUCTIONS, SAFETY, buildSystem, loadInstructions, permissions } = await import('../instructions.mjs');
 const { createFriend, friendDetail, resetFriendInstructions, setFriendInstructions, setFriendSettings } = await import('../friends.mjs');
 const { Agent, loadSettings } = await import('../lib.mjs');
-const { createGateway, DRAFT_SYSTEM } = await import('../gateway.mjs');
+const { createGateway, DRAFT_SYSTEM, draftPrompt } = await import('../gateway.mjs');
 
 let failures = 0;
 const check = (name, ok) => {
@@ -66,6 +66,9 @@ try {
 
   // ---- the draft keeps its own instructions
   const draft = await reply('下書き', { draft: true });
+  const chat = (...mine) => draftPrompt({ me: 'A', friend: 'B', messages: mine.map((x, i) => ({ mine: x, text: `m${i}` })) });
+  check('a draft prompt says which side each line is on', chat(true, false) === '持ち主（A）: m0\n相手（B）: m1');
+  check('a draft prompt says so when the owner wrote last', chat(false, true).startsWith('相手（B）: m0\n持ち主（A）: m1\n') && chat(false, true).includes('相手の返事はまだ来ていません'));
   check('a reply draft uses the draft instructions, not the owner\'s part', draft.includes(DRAFT_SYSTEM) && !draft.includes(DEFAULT_INSTRUCTIONS));
 
   // ---- settings from the screen

@@ -17,6 +17,7 @@ import { SimplePool, useWebSocketImplementation } from 'nostr-tools/pool';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import WebSocket from 'ws';
 import { onDisk, records } from './records.mjs';
+import { draftPrompt } from '../gateway.mjs';
 import { shortId } from '../lib.mjs';
 
 useWebSocketImplementation(WebSocket);
@@ -194,7 +195,7 @@ try {
   };
   const draft = await waitDraft(owner, 10000);
   const body = draft ? JSON.parse(draft.content) : {};
-  const drafted = 'echo: ともだち: あした映画いく？\nテストA: いいね';
+  const drafted = `echo: ${draftPrompt({ me: 'テストA', friend: 'ともだち', messages: [{ mine: false, text: 'あした映画いく？' }, { mine: true, text: 'いいね' }] })}`;
   check("the AI answers its owner's ask with a draft for that ask", body.re === askId);
   check('the draft is made from the chat it was given', body.text === drafted);
   check('the draft expires on the relay (NIP-40)', !!draft?.wrapTags.some((t) => t[0] === 'expiration'));
