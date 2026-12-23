@@ -522,6 +522,9 @@ export function createGateway(agent) {
         writing.delete(halt);
       }
     };
+    // A reply and a draft can fail at once: while one tells, the other does not. Declared here, not
+    // beside tellOwnerBroken: a reply can fail while connect() below is still waited for.
+    let tellingBroken = false;
     // The notices waiting for the relay: the same words are not kept twice.
     const waitingNotices = new Set();
     const tellOwner = async (text) => {
@@ -728,8 +731,6 @@ export function createGateway(agent) {
       }
       return true;
     }
-    // A reply and a draft can fail at once: while one tells, the other does not.
-    let tellingBroken = false;
     /** Once a day: tells the owner that the AI's setting cannot be read. The notice carries none of any message. */
     async function tellOwnerBroken() {
       const day = new Date().toISOString().slice(0, 10);
