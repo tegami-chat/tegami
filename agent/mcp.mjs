@@ -192,6 +192,8 @@ export async function startMcp(agent, { check = async () => ({ verdict: 'ASK_OWN
       inputSchema: { to: z.string().describe("A friend's name from tegami_owner_friends."), text: z.string().min(1).max(2000) },
     },
     async ({ to, text: body }) => {
+      // Before the check: stopped, the words do not even go to the model.
+      if (agent.stopped) return text("Stopped by your owner. Nothing is sent until they resume you.");
       const f = agent.ownerFriends.find((x) => x.name === to || x.pubkey === to);
       if (!f) return text(`Unknown friend: ${to}. Call tegami_owner_friends first.`);
       // The app shows it to the owner anyway after others' words were read; else the check decides.
