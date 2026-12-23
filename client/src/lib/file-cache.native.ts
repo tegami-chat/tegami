@@ -11,7 +11,7 @@
 
 import { Directory, File, Paths } from 'expo-file-system';
 
-import { atRestAccount, openBytes, sealBytes, sealHeld, type Held, type SealedRecord } from './at-rest';
+import { atRestAccount, openBytes, sealBytes, sealHeld, type Held, type SealedRecord, openBytesWith } from './at-rest';
 import { downloadPlain, sha256Hex } from './file-download';
 import type { FileRef } from './files';
 
@@ -201,6 +201,26 @@ export async function keepSentHeld(held: Held, id: string, bytes: Uint8Array<Arr
 export async function keptFile(id: string): Promise<Blob | undefined> {
   const hit = await kept(id).catch(() => undefined);
   return hit ? blobOf(hit.type, hit.body).catch(() => undefined) : undefined;
+}
+
+/**
+ * Copies a file kept for another account into account `to` (the open one), sealed with its key, and reads it
+ * back. False when there is nothing to copy; throws when it could not be copied.
+ */
+export async function copyKept(id: string, from: { account: string; secret: Uint8Array }, to: string): Promise<boolean> {
+  const old = await placeOf(id, from.account);
+  if (!old || !old.file.exists) return false;
+  const raw = await old.file.bytes();
+  if (raw.length < 13) return false;
+  const bytes = await openBytesWith(from.secret, old.aad, { v: 1, iv: raw.slice(0, 12), ct: raw.slice(12) });
+  const content = bytes && unpack(bytes);
+  if (!content) return false;
+  await keep(to, id, content.type, content.body);
+  const place = await placeOf(id, to);
+  if (!place?.file.exists) throw new Error('not copied');
+  const back = await place.file.bytes();
+  if ((await openBytes(place.aad, { v: 1, iv: back.slice(0, 12), ct: back.slice(12) }))?.length !== bytes.length) throw new Error('not copied');
+  return true;
 }
 
 /** Removes a file kept on this phone (a photo that was never sent). */

@@ -353,9 +353,12 @@ export function switchAccount(id: string) {
   }
 }
 
+export function newAccountId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(4)), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 /** Starts adding an account: the app remounts on an empty one, which shows the first screen. */
-export function addAccount() {
-  const id = Array.from(crypto.getRandomValues(new Uint8Array(4)), (b) => b.toString(16).padStart(2, '0')).join('');
+export function addAccount(id = newAccountId()) {
   const back = index.current;
   const d = shell();
   if (d?.showAccount) {

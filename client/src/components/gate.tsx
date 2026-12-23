@@ -11,7 +11,7 @@ import { getPendingMove } from '@/lib/move';
 import { accounts, accountWithKey, adding, cancelAdd, readyAccounts } from '@/lib/accounts';
 import { useInsets } from '@/lib/insets';
 import { RELAYS } from '@/lib/relays';
-import { openScope } from '@/lib/storage';
+import { openScope, storageAccount } from '@/lib/storage';
 import { useTegami } from '@/lib/tegami';
 import { restoreFromCode, setRestoredKeys, takeRestoredKeys } from '@/lib/recovery';
 import { restoreWithPasskey } from '@/lib/passkey-login';
@@ -34,7 +34,7 @@ export function Gate({ locked }: { locked: boolean }) {
   const [key, setKey] = useState(() => (locked ? null : takeLinkKey()));
   // A move to a new key (lib/move.ts) arrives here like an account received from another device.
   const [moving, setMoving] = useState<Moving | null>(() => {
-    const p = getPendingMove();
+    const p = getPendingMove(storageAccount());
     return p ? { state: 'ready', bundle: p.bundle } : key ? { state: 'fetching' } : null;
   });
   // Pasting the link by hand: an iPhone Home Screen app keeps its own storage, and a
@@ -219,7 +219,7 @@ export function Gate({ locked }: { locked: boolean }) {
       <Icon />
       {moved ? (
         <Text style={s.promise}>
-          {getPendingMove()
+          {getPendingMove(storageAccount())
             ? '新しいアカウントに引っ越します'
             : moved.myName
               ? `${moved.myName}さんのアカウントを受け取りました`

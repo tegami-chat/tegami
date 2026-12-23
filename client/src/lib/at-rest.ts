@@ -323,6 +323,28 @@ export function flushAtRest(): Promise<void> {
   return cur ? flush(cur) : Promise.resolve();
 }
 
+/**
+ * The text of a name of the open account as it is stored now: written first, then read back and decrypted
+ * (not the copy in memory). Throws when it could not be written or cannot be read.
+ */
+export async function readStored(key: string): Promise<string | null> {
+  const s = cur;
+  if (!s || !s.cache.has(key)) throw new ScopeClosed();
+  await flush(s);
+  if (s.dirty.has(key)) throw new Error('not written');
+  const record = await getRecord(key);
+  return record ? dec.decode(await decryptWith(s.key, key, record)) : null;
+}
+
+/** Decrypts bytes sealed under another account's secret key (a move copies its files). Null when unreadable. */
+export async function openBytesWith(secret: Uint8Array, aad: string, rec: unknown): Promise<Uint8Array | null> {
+  try {
+    return await decryptWith(await deriveKey(secret), aad, rec as SealedRecord);
+  } catch {
+    return null;
+  }
+}
+
 // A page being hidden or closed may not run a timer again: start the writes at once, so a
 // message just sent or received is not lost with the tab.
 globalThis.addEventListener?.('pagehide', () => void flushAtRest());

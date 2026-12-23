@@ -12,6 +12,7 @@ import { CodeScreen } from '@/components/code-screen';
 import { AddingShell, DesktopShell, LockedShell } from '@/components/desktop-shell';
 import { Gate } from '@/components/gate';
 import { InAppBanner, useFront } from '@/components/in-app-banner';
+import { MoveNotice } from '@/components/move-notice';
 import { NameGate, useNameAsked } from '@/components/name-gate';
 import { NotificationOpener } from '@/components/notification-opener';
 import { RegisterGate } from '@/components/register-gate';
@@ -180,7 +181,10 @@ function Shell() {
   );
   return (
     <CallProvider>
-      {wide ? <DesktopShell>{stack}</DesktopShell> : stack}
+      <View style={{ flex: 1 }}>
+        <View style={{ flex: 1 }}>{wide ? <DesktopShell>{stack}</DesktopShell> : stack}</View>
+        <MoveNotice />
+      </View>
       {askName && (
         <View style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }}>
           <NameGate onDone={markNameAsked} />

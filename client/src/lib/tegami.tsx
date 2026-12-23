@@ -9,9 +9,9 @@ import { bytesToHex, hexToBytes } from 'nostr-tools/utils';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, Platform } from 'react-native';
 
-import { accounts, addAccount, describeAccount, readyAccounts, removeAccountHere } from './accounts';
+import { accounts, addAccount, describeAccount, newAccountId, readyAccounts, removeAccountHere } from './accounts';
 import { passkeyStoreName } from './passkey-stores';
-import { MOVE_KIND, MOVE_MAX_AGE_SECONDS, clearPendingMove, getPendingMove, readMove, setPendingMove, signMove } from './move';
+import { MOVE_KIND, MOVE_MAX_AGE_SECONDS, UnsentError, clearPendingMove, discardMoveFrom, getPendingMove, mergeMoved, missingMoved, movedHistory, readMove, runMove, setPendingMove, signMove, type MoveSteps } from './move';
 import { FEEDBACK_NAME, FEEDBACK_PUBKEY } from './feedback';
 import { AI_DRAFT_ASK_KIND, AI_DRAFT_KIND, draftAsk, parseDraft, wrapExpiring } from './ai-draft';
 import { pairWrap } from './ai-pair';
@@ -89,10 +89,10 @@ import {
 import { clearNewMark } from './sw-store';
 import { createDeviceVault, deviceVaultAvailable, openDeviceVault, type DeviceVault } from './device-vault';
 import { setCrashReports } from './crash';
-import { MAX_FILE_BYTES, deleteStampFile, encryptAndUpload, fileFromRumor, fileTags, forgetFile, isKeptStamp, isStampRumor, keepSent, keepSentHeld, keptFile, openFile, sealLegacyFiles, shrinkAvatar, shrinkImage, shrinkStamp, uploadStamp, validFileName, validFileRef, type FileRef } from './files';
+import { MAX_FILE_BYTES, deleteStampFile, encryptAndUpload, fileFromRumor, fileTags, forgetFile, isKeptStamp, isStampRumor, keepSent, keepSentHeld, keptFile, openFile, sealLegacyFiles, shrinkAvatar, shrinkImage, shrinkStamp, uploadStamp, validFileName, validFileRef, type FileRef, copyKept } from './files';
 import { backoff, leaveSend, loadOutbox, publishOne, readyToSend, receiveLateSends, saveOutbox, type Outgoing } from './outbox';
 import { isScopeClosed, keyFor, load, openScope, save as saveDeviceWide, watchKeySlot, type Scope } from './storage';
-import { flushAtRest, heldText, holdAtRest, openAtRest, type Held } from './at-rest';
+import { flushAtRest, heldText, holdAtRest, openAtRest, type Held, readStored } from './at-rest';
 import { replaceAiPermissions, useAiPermissions } from './ai-permissions';
 import { adoptChatDefaults, chatDefaultsDone, freezeBeforeAccountChange, migrateChatDefaults } from './ai-chat-defaults';
 import { chatReadTable, onChatReadChanged, replaceChatReadTable } from './ai-optout';
@@ -532,6 +532,9 @@ type TegamiState = {
    * first screen for it. Nothing is sent or deleted until the new account is open here.
    */
   startMove: () => Promise<void>;
+  /** A move to a new key that did not finish here ('running' while it is tried again). */
+  moveUnfinished: null | 'failed' | 'running';
+  retryMove: () => void;
   /** Friends who told me they moved to a new key, by their old key (the contact is not changed until I accept). */
   moves: Record<string, { to: string; at: number }>;
   /** Switches the contact to the new key and keeps the chat; returns the new key. */
@@ -2489,6 +2492,17 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     [secret, sendGroupChange],
   );
 
+  // Sends begun here and not ended yet: one still being prepared is in no list, so a move waits for it.
+  const starting = useRef(0);
+  const counted = useCallback(async (run: () => Promise<void>) => {
+    starting.current += 1;
+    try {
+      await run();
+    } finally {
+      starting.current -= 1;
+    }
+  }, []);
+
   /** Taken when a send starts, before anything it waits for: the time and the chat's switch as the person sees it. */
   const beginSend = useCallback((peer: string) => ({ at: Math.floor(Date.now() / 1000), choice: choiceOf(peer) }), [choiceOf]);
 
@@ -2612,45 +2626,48 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   );
 
   const sendPhoto = useCallback(
-    async (peer: string, photo: Blob, replyTo?: string) => {
-      if (!secret || !me) throw new Error('not open');
-      const from = beginSend(peer);
-      if (photo.type.startsWith('video/')) {
-        if (photo.size > MAX_FILE_BYTES) throw new Error('video too large');
-        const bytes = new Uint8Array(await photo.arrayBuffer());
-        await uploadAndSend(peer, bytes, photo.type, from, { replyTo });
-        return;
-      }
-      const small = await shrinkImage(photo);
-      await uploadAndSend(peer, small.bytes, small.type, from, { dim: `${small.width}x${small.height}`, replyTo });
-    },
+    async (peer: string, photo: Blob, replyTo?: string) =>
+      counted(async () => {
+        if (!secret || !me) throw new Error('not open');
+        const from = beginSend(peer);
+        if (photo.type.startsWith('video/')) {
+          if (photo.size > MAX_FILE_BYTES) throw new Error('video too large');
+          const bytes = new Uint8Array(await photo.arrayBuffer());
+          await uploadAndSend(peer, bytes, photo.type, from, { replyTo });
+          return;
+        }
+        const small = await shrinkImage(photo);
+        await uploadAndSend(peer, small.bytes, small.type, from, { dim: `${small.width}x${small.height}`, replyTo });
+      }),
     [secret, me, beginSend, uploadAndSend],
   );
 
   const sendFile = useCallback(
-    async (peer: string, file: Blob, name: string, replyTo?: string) => {
-      if (!secret || !me) throw new Error('not open');
-      const from = beginSend(peer);
-      if (file.size > MAX_FILE_BYTES) throw new Error('file too large');
-      const base = name.split(/[/\\]/).pop()?.slice(0, 200) ?? '';
-      const cleanName = validFileName(base) ?? 'file';
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      await uploadAndSend(peer, bytes, file.type || 'application/octet-stream', from, { name: cleanName, replyTo });
-    },
+    async (peer: string, file: Blob, name: string, replyTo?: string) =>
+      counted(async () => {
+        if (!secret || !me) throw new Error('not open');
+        const from = beginSend(peer);
+        if (file.size > MAX_FILE_BYTES) throw new Error('file too large');
+        const base = name.split(/[/\\]/).pop()?.slice(0, 200) ?? '';
+        const cleanName = validFileName(base) ?? 'file';
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        await uploadAndSend(peer, bytes, file.type || 'application/octet-stream', from, { name: cleanName, replyTo });
+      }),
     [secret, me, beginSend, uploadAndSend],
   );
 
   const sendVoice = useCallback(
-    async (peer: string, audio: Blob, duration: number, replyTo?: string) => {
-      if (!secret || !me) throw new Error('not open');
-      const from = beginSend(peer);
-      if (audio.size > MAX_FILE_BYTES) throw new Error('voice too large');
-      const bytes = new Uint8Array(await audio.arrayBuffer());
-      await uploadAndSend(peer, bytes, audio.type || 'audio/webm', from, {
-        duration: Math.max(0, Math.round(duration)),
-        replyTo,
-      });
-    },
+    async (peer: string, audio: Blob, duration: number, replyTo?: string) =>
+      counted(async () => {
+        if (!secret || !me) throw new Error('not open');
+        const from = beginSend(peer);
+        if (audio.size > MAX_FILE_BYTES) throw new Error('voice too large');
+        const bytes = new Uint8Array(await audio.arrayBuffer());
+        await uploadAndSend(peer, bytes, audio.type || 'audio/webm', from, {
+          duration: Math.max(0, Math.round(duration)),
+          replyTo,
+        });
+      }),
     [secret, me, beginSend, uploadAndSend],
   );
 
@@ -2802,40 +2819,41 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   );
 
   const sendStamp = useCallback(
-    async (peer: string, stamp: Stamp, replyTo?: string) => {
-      if (!secret || !me) throw new Error('not open');
-      if (!isGroup(peer) && blockedRef.current.includes(peer)) return;
-      const now = Math.floor(Date.now() / 1000);
-      const { uploadedAt: _, ...file }: Stamp = await keepStamp(stamp).catch((e) => {
-        if (scope.alive()) throw e;
-        return stamp; // switched: it goes from where it is now
-      });
-      setStampsUsed((prev) => {
-        const next = { ...prev, [file.sha256]: Date.now() };
-        save(k('stampsUsed'), next);
-        return next;
-      });
-      const reply = replyTo ? replyTag(15, replyTo) : [];
-      const { rumor, wraps } = build(peer, 15, file.url, [...fileTags(file, true), ...reply], now);
-      const kept = await keptFile(`stamp:${file.sha256}`);
-      if (kept) await keepSent(rumor.id, new Uint8Array(await kept.arrayBuffer()), file.type);
-      const item: Outgoing = { id: rumor.id, peer, at: now, wraps, done: [] };
-      const message: Message = {
-        id: rumor.id,
-        from: me,
-        peer,
-        text: '',
-        at: now,
-        file,
-        stamp: true,
-        pending: 'sending',
-        ...(replyTo ? { replyTo } : {}),
-      };
-      if (!scope.alive()) return leave(item, message);
-      saveBox([...outbox.current, item]);
-      addMessage(message);
-      void flush();
-    },
+    async (peer: string, stamp: Stamp, replyTo?: string) =>
+      counted(async () => {
+        if (!secret || !me) throw new Error('not open');
+        if (!isGroup(peer) && blockedRef.current.includes(peer)) return;
+        const now = Math.floor(Date.now() / 1000);
+        const { uploadedAt: _, ...file }: Stamp = await keepStamp(stamp).catch((e) => {
+          if (scope.alive()) throw e;
+          return stamp; // switched: it goes from where it is now
+        });
+        setStampsUsed((prev) => {
+          const next = { ...prev, [file.sha256]: Date.now() };
+          save(k('stampsUsed'), next);
+          return next;
+        });
+        const reply = replyTo ? replyTag(15, replyTo) : [];
+        const { rumor, wraps } = build(peer, 15, file.url, [...fileTags(file, true), ...reply], now);
+        const kept = await keptFile(`stamp:${file.sha256}`);
+        if (kept) await keepSent(rumor.id, new Uint8Array(await kept.arrayBuffer()), file.type);
+        const item: Outgoing = { id: rumor.id, peer, at: now, wraps, done: [] };
+        const message: Message = {
+          id: rumor.id,
+          from: me,
+          peer,
+          text: '',
+          at: now,
+          file,
+          stamp: true,
+          pending: 'sending',
+          ...(replyTo ? { replyTo } : {}),
+        };
+        if (!scope.alive()) return leave(item, message);
+        saveBox([...outbox.current, item]);
+        addMessage(message);
+        void flush();
+      }),
     [secret, me, build, saveBox, addMessage, flush, keepStamp, leave],
   );
 
@@ -3924,71 +3942,172 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   }, [secret, turnOffRecovery, removeFromDevice]);
 
   // ---------- moving to a new key (lib/move.ts) ----------
-  /** Part one, in the open (old) account: the new key and what goes into the new account. */
+  /** Part one, in the open (old) account: the new key and what goes into the new account. Nothing is removed here. */
   const startMove = useCallback(async () => {
     if (!secret || !me) throw new Error('not open');
-    // The recovery backup is tied to the old key: it goes now, and the new account starts without a code.
-    if (recoveryOn) await turnOffRecovery();
-    scope.check();
+    const unsent = () => starting.current > 0 || outbox.current.length > 0 || messagesRef.current.some((m) => m.pending);
+    if (unsent()) throw new UnsentError();
     const sk = generateSecretKey();
     const newPub = getPublicKey(sk);
     const fresh = await keepStampsRef.current();
-    // My own messages are written as mine under the new key. Files are uploaded under the old key (it is the one the file server knows).
-    const history = await uploadHistory(
-      { messages: messagesRef.current.map((m) => (m.from === me ? { ...m, from: newPub } : m)), cleared: clearedRef.current, deleted: [...deletedRef.current] },
-      secret,
-    ).catch(() => []);
     scope.check(); // setPendingMove and addAccount below act on the account that is open now
+    // No await from here to addAccount: what is taken below is all there is.
+    if (unsent()) throw new UnsentError();
     const { 'r:code': _code, ...sync } = ledgerForBundle(ledgerRef.current) ?? {};
     const bundle: Bundle = {
       v: 1,
       secretHex: bytesToHex(sk),
       myName,
-      contacts,
-      groups,
-      blocked,
+      contacts: contactsRef.current,
+      groups: groupsRef.current,
+      blocked: blockedRef.current,
       ai: aiPermissions,
       ...(chatDefaultsDone() ? { chatDefaults: true as const } : {}),
       stamps: fresh,
       ...(ledgerRef.current ? { sync } : {}),
-      ...(history.length ? { history } : {}),
     };
+    const newId = newAccountId();
     setPendingMove({
       oldSecret: secret,
       oldId: scope.id,
+      newId,
       bundle,
       newPub,
-      friends: contacts.filter((c) => isPerson(c)).map((c) => c.pubkey),
+      friends: contactsRef.current.filter((c) => isPerson(c)).map((c) => c.pubkey),
+      history: movedHistory({ messages: messagesRef.current, cleared: clearedRef.current, deleted: [...deletedRef.current] }, me, newPub),
     });
-    addAccount();
-  }, [secret, me, recoveryOn, turnOffRecovery, myName, contacts, groups, blocked, aiPermissions]);
+    addAccount(newId);
+  }, [secret, me, myName, aiPermissions]);
 
-  // Part two, once the new account is open here: tell the friends from the old key, delete the old account, forget it here.
-  useEffect(() => {
-    const job = getPendingMove();
-    if (!loaded || !secret || !me || !job || job.newPub !== me) return;
-    clearPendingMove();
-    void (async () => {
-      const at = Math.floor(Date.now() / 1000);
-      const content = signMove(job.oldSecret, secret, at);
-      const onauth = async (t: EventTemplate) => finalizeEvent(t, job.oldSecret);
-      const p = new SimplePool({ enableReconnect: false });
-      p.automaticallyAuth = () => onauth;
-      try {
-        for (const friend of job.friends) {
-          const rumor = nip59.createRumor({ kind: MOVE_KIND, content, tags: [['p', friend]], created_at: at }, job.oldSecret);
-          await publishOne(p, RELAYS, wrapQuiet(rumor, job.oldSecret, friend), onauth);
+  // Part two, once the new account is open here (lib/move.ts runMove).
+  const [moveUnfinished, setMoveUnfinished] = useState<null | 'failed' | 'running'>(null);
+  const registrationRef = useRef(registration);
+  registrationRef.current = registration;
+  const continueMove = useCallback(async () => {
+    const job = getPendingMove(scope.id);
+    if (!job || !secret || !me || job.newPub !== me) return;
+    setMoveUnfinished(job.failed ? 'running' : null);
+    // A run begun before a switch away and back may still be ending.
+    while (job.running) await job.running;
+    if (getPendingMove(scope.id) !== job || !scope.alive()) return;
+    const onauth = async (t: EventTemplate) => finalizeEvent(t, job.oldSecret);
+    const p = new SimplePool({ enableReconnect: false });
+    p.automaticallyAuth = () => onauth;
+    const stored = async <T,>(name: string, none: T): Promise<T> => {
+      const raw = await readStored(k(name));
+      return raw ? (JSON.parse(raw) as T) : none;
+    };
+    const old = { ...scope, k: (name: string) => keyFor(job.oldId, name) };
+    const steps: MoveSteps = {
+      copy: async () => {
+        for (const [room, at] of Object.entries(job.history.cleared)) clearedRef.current[room] = Math.max(clearedRef.current[room] ?? 0, at);
+        save(k('cleared'), clearedRef.current);
+        const deleted = [...new Set([...job.history.deleted, ...deletedRef.current])].slice(-MAX_DELETED_IDS);
+        deletedRef.current = new Set(deleted);
+        save(k('deleted'), deleted);
+        await new Promise<void>((done, fail) => {
+          const late = setTimeout(() => fail(new Error('not written')), 10_000);
+          setMessages((prev) => {
+            const next = mergeMoved(prev, job.history, { deleted: deletedRef.current, cleared: clearedRef.current });
+            messagesRef.current = next;
+            save(k('messages'), next);
+            clearTimeout(late);
+            done();
+            return next;
+          });
+        });
+      },
+      verify: async () => {
+        const back = { messages: await stored<Message[]>('messages', []), cleared: await stored<Record<string, number>>('cleared', {}), deleted: await stored<string[]>('deleted', []) };
+        scope.check();
+        if (missingMoved(job.history, back).length) throw new Error('history not stored');
+      },
+      files: async () => {
+        const ids = new Set<string>();
+        for (const m of job.history.messages) {
+          if (!m.file) continue;
+          ids.add(m.id);
+          if (m.stamp) ids.add(`stamp:${m.file.sha256}`);
         }
-      } catch {
-        // A friend not reached stays with the old key until they hear from me another way.
-      } finally {
-        p.close(RELAYS);
-      }
+        for (const st of job.bundle.stamps ?? []) ids.add(`stamp:${st.sha256}`);
+        for (const x of [...job.bundle.contacts, ...job.bundle.groups]) if (x.avatar?.sha256) ids.add(`avatar:${x.avatar.sha256}`);
+        for (const id of ids) {
+          scope.check();
+          await copyKept(id, { account: job.oldId, secret: job.oldSecret }, scope.id);
+        }
+      },
+      ready: async () => {
+        // The new key must be registered before it can upload, and before the old account goes. While the
+        // registration screen is up this waits for the person.
+        for (let checking = 0; registrationRef.current !== 'ok'; ) {
+          scope.check();
+          const state = registrationRef.current;
+          if (state === 'blocked' || state === 'deleted' || (state === 'checking' && ++checking > 60)) throw new Error('not registered');
+          await new Promise((res) => setTimeout(res, 500));
+        }
+      },
+      stamps: async () => {
+        // Deleting the old account removes the stamp files it uploaded: mine are uploaded again as the new key's.
+        for (const st of [...stampsRef.current]) {
+          scope.check();
+          let bytes: Uint8Array<ArrayBuffer>;
+          try {
+            const blob = (await keptFile(`stamp:${st.sha256}`)) ?? (await openFile(`stamp:${st.sha256}`, st));
+            bytes = new Uint8Array(await blob.arrayBuffer());
+          } catch (e) {
+            if ((e as Error)?.message === 'gone') continue; // already gone everywhere: nothing to save
+            throw e;
+          }
+          const kept: Stamp = await uploadStamp(bytes, st.type, secret, st.dim);
+          scope.check();
+          if (kept.sha256 === st.sha256) continue;
+          await keepSent(`stamp:${kept.sha256}`, bytes, kept.type);
+          scope.check();
+          commitStamps(stampsRef.current.map((x) => (x.sha256 === st.sha256 ? kept : x)));
+        }
+      },
+      tell: async (friend) => {
+        job.at ??= Math.floor(Date.now() / 1000);
+        const content = signMove(job.oldSecret, secret, job.at);
+        const rumor = nip59.createRumor({ kind: MOVE_KIND, content, tags: [['p', friend]], created_at: job.at }, job.oldSecret);
+        // A friend the relay does not know can never be told: that must not hold the move back for good.
+        const sent = Promise.any(p.publish(RELAYS, wrapQuiet(rumor, job.oldSecret, friend), { onauth })).then(
+          () => true,
+          (e: AggregateError) => String(e.errors?.[0]).includes('recipient is not registered'),
+        );
+        return Promise.race([sent, new Promise<boolean>((res) => setTimeout(res, 15_000, false))]);
+      },
       // The old key stops working on the relay: whoever holds it can no longer reach it or its mailbox.
-      const res = await signedFetch('DELETE', '/account', JSON.stringify({ delete: 'account' }), job.oldSecret).catch(() => null);
-      const out = res?.ok ? ((await res.json().catch(() => ({}))) as { deleted?: boolean }) : {};
-      if (out.deleted) await removeAccountHere(job.oldId);
-    })();
+      // Asking again after it is gone answers the same way (deleted: true).
+      deleteRelay: async () => {
+        const res = await signedFetch('DELETE', '/account', JSON.stringify({ delete: 'account' }), job.oldSecret);
+        const out = res.ok ? ((await res.json().catch(() => ({}))) as { deleted?: boolean }) : {};
+        return out.deleted === true;
+      },
+      // The old account's recovery backup, known from its record on this device.
+      deleteBackups: async () => {
+        const rec = await loadLocal(job.oldSecret, old);
+        for (const ref of rec ? [rec.keys, ...rec.stale] : []) await deleteBackup(ref);
+      },
+      removeHere: () => removeAccountHere(job.oldId),
+    };
+    const run = runMove(job, steps, scope.alive).finally(() => {
+      job.running = undefined;
+      p.close(RELAYS);
+    });
+    job.running = run;
+    const result = await run;
+    if (result === 'done') clearPendingMove();
+    if (result === 'failed') job.failed = true;
+    if (result !== 'stopped') setMoveUnfinished(result === 'failed' ? 'failed' : null);
+  }, [secret, me, commitStamps]);
+  const continueMoveRef = useRef(continueMove);
+  continueMoveRef.current = continueMove;
+  const retryMove = useCallback(() => void continueMoveRef.current(), []);
+  useEffect(() => {
+    if (!loaded || !secret || !me) return;
+    discardMoveFrom(scope.id);
+    void continueMoveRef.current();
   }, [loaded, secret, me]);
 
   // A friend's notice that they moved to a new key (only from a contact, and only when both keys signed it).
@@ -4104,6 +4223,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     removeFromDevice,
     deleteAccount,
     startMove,
+    moveUnfinished,
+    retryMove,
     moves,
     acceptMove,
     dismissMove,
