@@ -3992,7 +3992,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
 
   // My own AI that I blocked is told to stop (its computer would go on writing replies), and told
   // to go on when unblocked, unless all are stopped. The ones told are kept with ai.stopTold (which is
-  // encrypted on this device) as { 'block:<ai>': at }.
+  // encrypted on this device) as { 'block:<ai>': at }, with -at until the stop has arrived. Going on is only
+  // said after the envelopes waiting on the relay were read (syncedAt), so that a newer stop is known.
   useEffect(() => {
     if (!secret) return;
     const told = () => load<Record<string, number>>(k('ai.stopTold'), {});
@@ -4003,13 +4004,17 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     for (const c of contacts) {
       if (!isMyAi(c)) continue;
       const before = told()[`block:${c.pubkey}`];
-      const at = Math.max(Math.floor(Date.now() / 1000), (before ?? 0) + 1);
+      const at = Math.max(Math.floor(Date.now() / 1000), Math.abs(before ?? 0) + 1);
       if (blocked.includes(c.pubkey)) {
-        if (before === undefined) void tellStop(c.pubkey, true, at).then((ok) => ok && keep(c.pubkey, at));
+        // Kept before it is sent: unblocking while it is on the way still says to go on.
+        if (before !== undefined && before > 0) continue;
+        keep(c.pubkey, -at);
+        void tellStop(c.pubkey, true, at).then((ok) => ok && told()[`block:${c.pubkey}`] === -at && keep(c.pubkey, at));
       } else if (before !== undefined) {
         setAiStopUnreached((now) => (now.includes(c.pubkey) && !aiStoppedState ? now.filter((x) => x !== c.pubkey) : now));
         if (load<boolean>(k('ai.stopped'), false) === true) keep(c.pubkey);
-        else void tellStop(c.pubkey, false, at).then((ok) => ok && keep(c.pubkey));
+        else if (syncedAt)
+          void tellStop(c.pubkey, false, at).then((ok) => (ok ? keep(c.pubkey) : setTimeout(() => setAiStopRetry((n) => n + 1), 30_000)));
       }
     }
   }, [secret, blocked, contacts, aiStoppedState, tellStop, syncedAt, aiStopRetry]);

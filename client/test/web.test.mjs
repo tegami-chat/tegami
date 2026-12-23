@@ -5304,6 +5304,37 @@ async function main() {
       await a.context.close();
     });
 
+    await test('友だちAI: blocked and unblocked while the stop could not arrive, the AI is still told to go on', async () => {
+      const a = await person(browser, 'あおい');
+      const ai = await fakeAi(a);
+      // The relay takes nothing from this device until the connection is cut and made again.
+      let deaf = false;
+      const open = [];
+      await a.context.routeWebSocket(new RegExp(`localhost:${RELAY_PORT}`), (ws) => {
+        const server = ws.connectToServer();
+        open.push(ws);
+        ws.onMessage((msg) => {
+          if (!deaf || !String(msg).startsWith('["EVENT"')) server.send(msg);
+        });
+      });
+      const p = a.page;
+      await p.goto(`${ORIGIN}/chat/${ai.hex}`);
+      await waitOpen(p);
+      deaf = true;
+      await button(p, 'メニュー').click();
+      await button(p, 'ブロック').click();
+      await waitText(p, 'ブロックしますか？');
+      await button(p, 'ブロック').click();
+      await p.waitForTimeout(500);
+      await button(p, 'ブロック解除').first().click();
+      await p.getByTestId('dialog').getByRole('button', { name: 'ブロック解除', exact: true }).click();
+      deaf = false;
+      for (const ws of open.splice(0)) await ws.close();
+      await inboxOf(ai.sk, (rs) => lastStop(rs)?.stop === false);
+      assert(lastStop(await inboxOf(ai.sk))?.stop === false, 'the AI was not told to go on');
+      await a.context.close();
+    });
+
     await test('Limits on sending without asking: over the limit the message waits for 送る; the list marks what an AI sent', async () => {
       const a = await person(browser, 'あおい');
       const b = await person(browser, 'テストB');
