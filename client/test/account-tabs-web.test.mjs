@@ -853,6 +853,23 @@ async function restoreRetriedWithoutPasskey(browser) {
   assert(await recoveryKept(p), 'やり直した後、復旧の設定が無い');
 }
 
+// ----- 12. 「アカウントを作成」の二度押し -----
+
+async function createdTwice(browser) {
+  const u = await newUser(browser, { prf: true });
+  const p = u.page;
+  await button(p, 'アカウントを作成').waitFor();
+  // 同じ描画の中で2回押す。
+  await button(p, 'アカウントを作成').evaluate((el) => {
+    el.click();
+    el.click();
+  });
+  await p.waitForTimeout(5000);
+  const times = await p.evaluate(() => window.__creates);
+  assert(times === 1, `パスキーの作成が ${times} 回走った`);
+  await waitOpen(p);
+}
+
 // ----- 9. 二度押し -----
 
 async function pressedTwice(browser) {
@@ -911,6 +928,7 @@ async function main() {
     await test('11', '鍵が保存できなければ、控えていないコードを残さない', () => failedCreate(browser));
     await test('11b', '復旧コードで戻す途中で保存に失敗しても、やり直せば復旧の設定が残る', () => restoreRetried(browser));
     await test('11c', 'パスキーを使わない場合も同じ', () => restoreRetriedWithoutPasskey(browser));
+    await test('12', '「アカウントを作成」を2回押しても、パスキーは1回だけ作る', () => createdTwice(browser));
     await test('10', '片方のタブだけにある受信済みの文は、そのタブの送信の後も残る', () => onlyOneTabHasIt(browser));
     await test('9', '「パスキーを使わずに始める」を2回押しても、1回だけ始まる', () => pressedTwice(browser));
   } finally {

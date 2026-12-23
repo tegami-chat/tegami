@@ -137,7 +137,12 @@ export function Gate({ locked }: { locked: boolean }) {
     return true;
   }
 
+  // A second press before the screen has been drawn again must not start a second run, whichever button it was.
+  const starting = useRef(false);
+
   async function login() {
+    if (starting.current) return;
+    starting.current = true;
     setBusy(true);
     setFailed(false);
     setUnreadable(false);
@@ -166,12 +171,10 @@ export function Gate({ locked }: { locked: boolean }) {
       else if (e instanceof PasskeyUnsupportedError) setLoginFailed('guide');
       else if (!isCancel(e)) setFailed(true);
     } finally {
+      starting.current = false;
       setBusy(false);
     }
   }
-
-  // A second press before the screen has been drawn again must not start a second account.
-  const starting = useRef(false);
 
   async function beginWithoutPasskey() {
     if (starting.current) return;
@@ -194,6 +197,8 @@ export function Gate({ locked }: { locked: boolean }) {
   }
 
   async function go() {
+    if (starting.current) return;
+    starting.current = true;
     setBusy(true);
     setFailed(false);
     setUnreadable(false);
@@ -213,6 +218,7 @@ export function Gate({ locked }: { locked: boolean }) {
       else if (!isCancel(e)) setFailed(true);
       if (locked) setMissed(true);
     } finally {
+      starting.current = false;
       setBusy(false);
     }
   }
