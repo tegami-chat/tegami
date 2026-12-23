@@ -1,6 +1,6 @@
 import { useLocalSearchParams } from 'expo-router';
 
-import { ActionRow, LinkRow, SettingsPage, SettingsSection, ValueRow } from '@/components/settings-ui';
+import { ActionRow, cardRow, LinkRow, SettingsPage, SettingsSection, ValueRow } from '@/components/settings-ui';
 import { choiceOf, aiMarkWanted, useAiMark } from '@/lib/ai-mark';
 import { AI_PEOPLE_WORDS, aiDraftSummary, aiPeopleCount, splitAiPeople } from '@/lib/ai-people';
 import { AI_LEVEL_SHORT, effectiveLevel, setAiLevel, setLevel, useAiPermissions } from '@/lib/ai-permissions';
@@ -11,10 +11,10 @@ import { displayName, personName, useTegami } from '@/lib/tegami';
 
 const word = (on: boolean) => (on ? '表示する' : '表示しない');
 
-function StateRow({ pubkey }: { pubkey: string }) {
+const StateRow = cardRow(function StateRow({ pubkey }: { pubkey: string }) {
   const state = useAiAlive(pubkey);
   return <ValueRow label="状態" value={state ? (state === 'online' ? '動いている' : '止まっている') : '分かりません'} />;
-}
+});
 
 /** One of my AIs: who it is, what it may do, its mark, and the way to stop it or take it off my list. */
 export default function MyAiRoute() {
