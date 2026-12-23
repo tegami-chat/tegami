@@ -251,7 +251,7 @@ test('a tab takes in what another tab stored, and not what it took out itself', 
   const stored = [item('a', 1), item('sent here', 2)];
   const next = O.followedOutbox(mine, stored, new Set(['sent here']), keep);
   assert.deepEqual(next.map((o) => o.id), ['a', 'b']);
-  assert.deepEqual(O.followedMessages([message('b', 3)], [message('a', 1), message('sent here', 2)], next, [], keep).map((m) => m.id), ['a', 'b']);
+  assert.deepEqual(O.followedMessages([message('b', 3)], [message('a', 1), message('sent here', 2)], [], (m) => m.id === 'sent here').map((m) => m.id), ['a', 'b']);
   // In a chat deleted here since it was written: it stays deleted.
   assert.deepEqual(O.followedOutbox(mine, stored, new Set(), (o) => o.at <= 2).map((o) => o.id), ['b']);
 });
@@ -260,21 +260,34 @@ test('what another tab sent loses its mark, and what it gave up leaves the scree
   const next = O.followedOutbox([item('sent'), item('given up'), item('mine')], [], new Set(['sent', 'given up']), keep);
   assert.deepEqual(next.map((o) => o.id), ['mine']);
   const stored = [{ ...message('sent'), pending: undefined }, message('mine')];
-  const shown = O.followedMessages([message('sent'), message('given up'), message('mine')], stored, next, ['sent', 'given up'], keep);
+  const shown = O.followedMessages([message('sent'), message('given up'), message('mine')], stored, ['sent', 'given up'], keep);
   assert.deepEqual(shown.map((m) => [m.id, m.pending]), [['sent', undefined], ['mine', 'unsent']]);
   // Written and sent before this tab heard of it.
-  assert.deepEqual(O.followedMessages([], stored, [], ['sent'], keep).map((m) => m.id), ['sent']);
+  assert.deepEqual(O.followedMessages([], stored, ['sent'], keep).map((m) => m.id), ['sent', 'mine']);
 });
 
 test('a cancelled message leaves the screen although its row is still stored', () => {
   const stored = [message('given up')];
-  assert.deepEqual(O.followedMessages([message('given up')], stored, [], ['given up'], keep, ['given up']), []);
-  assert.deepEqual(O.followedMessages([], stored, [], ['given up'], keep, ['given up']), []);
+  assert.deepEqual(O.followedMessages([message('given up')], stored, ['given up'], keep, ['given up']), []);
+  assert.deepEqual(O.followedMessages([], stored, ['given up'], keep, ['given up']), []);
 });
 
 test('a notice that does not say what was cancelled leaves a message stored as waiting as it is', () => {
   const stored = [message('a')];
-  assert.deepEqual(O.followedMessages([message('a')], stored, [], ['a'], keep).map((m) => m.pending), ['unsent']);
+  assert.deepEqual(O.followedMessages([message('a')], stored, ['a'], keep).map((m) => m.pending), ['unsent']);
+});
+
+test('a row only the other tab has is taken in, whether or not it was waiting to be sent', () => {
+  const stored = [message('moved', 1), message('received', 2), message('here', 3)];
+  assert.deepEqual(O.followedMessages([message('here', 3)], stored, [], keep, []).map((m) => m.id), ['moved', 'received', 'here']);
+  assert.deepEqual(O.followedMessages([], stored, [], (m) => m.id !== 'received', []).map((m) => m.id), ['received']);
+});
+
+test('of two rows with one id, the sent one and the one with its file is kept', () => {
+  const sent = { ...message('a'), pending: undefined };
+  assert.equal(O.followedMessages([message('a')], [sent], [], keep, [])[0].pending, undefined);
+  assert.equal(O.followedMessages([sent], [message('a')], [], keep, [])[0].pending, undefined);
+  assert.deepEqual(O.followedMessages([sent], [{ ...sent, file: { url: 'u' } }], [], keep, [])[0].file, { url: 'u' });
 });
 
 test('a change to the outbox is told apart from a photo notice, and both are read', async () => {

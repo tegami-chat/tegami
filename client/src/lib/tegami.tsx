@@ -2198,6 +2198,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
 
   // Entries taken out here or in another tab: another tab's stored list does not bring them back.
   const tookOut = useRef(new Set<string>());
+  // Rows cancelled, given up or renamed here or in another tab: a stored copy does not bring them back.
+  const dropped = useRef(new Set<string>());
   // What the other tabs have not been told yet.
   const news = useRef<{ added: Set<string>; gone: Set<string>; sent: Set<string> } | null>(null);
   /** `quiet`: the change came from another tab, which needs no telling. `sent`: an entry leaving because it went. */
@@ -2207,7 +2209,10 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       const before = new Set(outbox.current.map((o) => o.id));
       const after = new Set(list.map((o) => o.id));
       const gone = [...before].filter((id) => !after.has(id));
-      for (const id of gone) tookOut.current.add(id);
+      for (const id of gone) {
+        tookOut.current.add(id);
+        if (!quiet && id !== sent) dropped.current.add(id);
+      }
       outbox.current = list;
       saveOutbox(list);
       const added = list.filter((o) => !before.has(o.id)).map((o) => o.id);
@@ -2268,6 +2273,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       if (!item && (!theirs || theirs.pending)) return 'none';
       const rest = outbox.current.filter((o) => o.id !== localId);
       tookOut.current.add(localId);
+      dropped.current.add(localId);
       if (item) saveBox([...rest, item].sort((a, b) => a.at - b.at), true);
       else outbox.current = rest;
       setMessages((prev) => {
@@ -2298,9 +2304,13 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       if (!scope.alive() || account !== scope.id) return;
       let box: Outgoing[];
       let theirs: Message[];
+      let cleared: Record<string, number>;
+      let deleted: string[];
       try {
         box = JSON.parse((await peekStored(k('outbox'))) ?? '[]') as Outgoing[];
         theirs = JSON.parse((await peekStored(k('messages'))) ?? '[]') as Message[];
+        cleared = JSON.parse((await peekStored(k('cleared'))) ?? '{}') as Record<string, number>;
+        deleted = JSON.parse((await peekStored(k('deleted'))) ?? '[]') as string[];
       } catch {
         return;
       }
@@ -2308,11 +2318,18 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       ({ box, theirs } = withNoticed(box, theirs, items));
       // From a tab that does not say what was cancelled, one still stored as waiting is not taken as sent.
       for (const id of gone) if (cancelled || !theirs.find((m) => m.id === id)?.pending) tookOut.current.add(id);
-      const skip = (x: { id: string; peer: string; at: number }) => deletedRef.current.has(x.id) || x.at <= (clearedRef.current[x.peer] ?? 0);
+      // What another tab deleted or cleared leaves this one too.
+      const erased = new Set(deleted.filter((id) => !deletedRef.current.has(id)));
+      const upTo = Object.fromEntries(Object.entries(cleared).filter(([room, at]) => at > (clearedRef.current[room] ?? 0)));
+      deletedRef.current = new Set([...deletedRef.current, ...erased]);
+      clearedRef.current = { ...clearedRef.current, ...upTo };
+      for (const id of cancelled ?? []) dropped.current.add(id);
+      const skip = (x: { id: string; peer: string; at: number }) => dropped.current.has(x.id) || deletedRef.current.has(x.id) || x.at <= (clearedRef.current[x.peer] ?? 0);
       const next = followedOutbox(outbox.current, box, tookOut.current, skip);
       saveBox(next, true);
       setMessages((prev) => {
-        const shown = followedMessages(prev, theirs, next, gone, skip, cancelled);
+        const here = prev.filter((m) => !erased.has(m.id) && !(m.at <= (upTo[m.peer] ?? 0)));
+        const shown = followedMessages(here, theirs, gone, skip, cancelled);
         messagesRef.current = shown;
         save(k('messages'), shown);
         return shown;

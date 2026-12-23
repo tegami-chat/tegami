@@ -186,7 +186,7 @@ export function followedOutbox(mine: Outgoing[], stored: Outgoing[], out: Readon
   return [...mine, ...fresh].filter((o) => !out.has(o.id)).sort((a, b) => a.at - b.at);
 }
 
-type Bubble = { id: string; peer: string; at: number; pending?: string };
+type Bubble = { id: string; peer: string; at: number; pending?: string; file?: unknown };
 
 /** What is stored, with the entries a notice carries that are not stored (yet). The stored copy wins. */
 export function withNoticed<M extends Bubble>(box: Outgoing[], stored: M[], items: OutboxChange['items']) {
@@ -201,25 +201,34 @@ export function withNoticed<M extends Bubble>(box: Outgoing[], stored: M[], item
 }
 
 /**
- * This tab's messages after another tab's change. `waiting`: the list from followedOutbox. An entry that is gone
- * was sent when its message is stored (the mark comes off), and given up when it is not, or when it is named in
- * `cancelled` (the bubble goes). Without that field (an older tab) a message stored as waiting stays waiting.
+ * This tab's messages after another tab's change: everything either tab has, by id. A save from here writes the
+ * whole list, so a row only the other tab has must not be left out. `skip`: deleted, cleared or cancelled, not
+ * taken back from storage. An entry that is gone was sent when its message is stored (the mark comes off), and
+ * given up when it is not, or when it is named in `cancelled` (the bubble goes). Without that field (an older
+ * tab) a message stored as waiting stays waiting. Of two rows with one id, the one further along is kept.
  */
-export function followedMessages<M extends Bubble>(mine: M[], stored: M[], waiting: Outgoing[], gone: string[], skip: Skip, cancelled?: string[]): M[] {
+export function followedMessages<M extends Bubble>(mine: M[], stored: M[], gone: string[], skip: Skip, cancelled?: string[]): M[] {
   const theirs = new Map(stored.map((m) => [m.id, m]));
   const dropped = new Set(cancelled);
+  const left = new Set(gone);
   const out = new Set(gone.filter((id) => !dropped.has(id) && (cancelled || !theirs.get(id)?.pending)));
   const sent = (m: M): M => {
     const { pending: _, ...rest } = m;
     return rest as M;
   };
-  const next = mine.filter((m) => !dropped.has(m.id) && (!gone.includes(m.id) || theirs.has(m.id))).map((m) => (out.has(m.id) && m.pending ? sent(m) : m));
-  const have = new Set(next.map((m) => m.id));
-  for (const id of [...waiting.map((o) => o.id), ...gone]) {
-    const m = theirs.get(id);
-    if (!m || have.has(id) || dropped.has(id) || skip(m)) continue;
-    have.add(id);
-    next.push(out.has(id) ? sent(m) : m);
+  const further = (m: M, other: M | undefined) => (other && ((m.pending && !other.pending) || (!m.file && other.file)) ? other : m);
+  const next: M[] = [];
+  const have = new Set<string>();
+  for (const m of mine) {
+    if (dropped.has(m.id) || (left.has(m.id) && !theirs.has(m.id))) continue;
+    const kept = further(m, theirs.get(m.id));
+    have.add(m.id);
+    next.push(out.has(m.id) && kept.pending ? sent(kept) : kept);
+  }
+  for (const m of stored) {
+    if (have.has(m.id) || dropped.has(m.id) || skip(m)) continue;
+    have.add(m.id);
+    next.push(out.has(m.id) && m.pending ? sent(m) : m);
   }
   return next.sort((a, b) => a.at - b.at);
 }
