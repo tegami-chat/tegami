@@ -201,8 +201,9 @@ setInterval(() => {}, 1000);
       const nearlyOld = new Date(Date.now() - 2000);
       utimesSync(`${lock}.claim`, nearlyOld, nearlyOld);
       const got = take();
-      const left = existsSync(lock) ? readFileSync(lock, 'utf8') : null;
       if (holder.exitCode === null) await new Promise((r) => holder.once('exit', r));
+      // Only now: the holder empties the lock for a moment before it writes its number.
+      const left = existsSync(lock) ? readFileSync(lock, 'utf8') : null;
       rmSync(lock, { force: true });
       rmSync(`${lock}.claim`, { force: true });
       return { got, left };
