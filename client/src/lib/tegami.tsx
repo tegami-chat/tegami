@@ -91,7 +91,7 @@ import { createDeviceVault, deviceVaultAvailable, openDeviceVault, type DeviceVa
 import { setCrashReports } from './crash';
 import { MAX_FILE_BYTES, deleteStampFile, encryptAndUpload, fileFromRumor, fileTags, forgetFile, isKeptStamp, isStampRumor, keepSent, keepSentHeld, keptFile, findKept, openFile, sealLegacyFiles, shrinkAvatar, shrinkImage, shrinkStamp, uploadStamp, validFileName, validFileRef, type FileRef, copyKept } from './files';
 import { announceOutbox, followNotice, lookBeforeSend, noticeQueue, otherTabsPossible, collectNotices, readCopy, type FollowNotice, type OutboxChange, announcePhoto, backoff, holdLock, leaveSend, loadOutbox, onPhotoTaken, photoLock, publishOne, readyToSend, receiveLateSends, saveOutbox, sendRound, takenPhoto, type Outgoing, type PhotoTaken, type Tried } from './outbox';
-import { isScopeClosed, keyFor, load, openScope, save as saveDeviceWide, watchKeySlot, type Scope } from './storage';
+import { isScopeClosed, keyFor, load, openScope, rawOf, save as saveDeviceWide, watchKeySlot, type Scope } from './storage';
 import { DeviceKeyUnreadable } from './store-names';
 import { moveToDeviceVault, rewriteVault, saveKeyRecord } from './key-record';
 import { checkAtRest, closeAtRest, flushAtRest, heldText, holdAtRest, openAtRest, type Held, peekStored, readStored, written } from './at-rest';
@@ -1537,7 +1537,11 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
 
   // An account moved from another device brings its name, contacts and groups.
   // A new account: nothing from an earlier account on this browser applies.
-  const forgetRecovery = useCallback(() => {
+  // A new account starts from nothing. A restore that failed on this screen has already put that account's
+  // lists on the screen and its plain values on the device (adopt below), and nothing of it may go on.
+  // A sealed record that the new key cannot read is removed; what it can read (kept from before
+  // encryption) stays.
+  const startEmpty = useCallback(() => {
     clearLocal(scope);
     setRecoveryOn(false);
     // Nothing of an earlier account on this browser is synced either.
@@ -1545,6 +1549,21 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     remove(k('sync'));
     remove(k('syncSent'));
     remove(k('historyPending'));
+    for (const name of ['contacts', 'groups', 'blocked', 'stamps', 'ai.permissions', 'ai.mark', 'noaiChats']) {
+      if (rawOf(k(name)) === null) remove(k(name));
+    }
+    for (const name of ['myName', 'noai', 'ai.stopped', 'ai.chatDefaults', 'stampsAt']) remove(k(name));
+    stampsRef.current = [];
+    setStamps([]);
+    sentNameRef.current = '';
+    setMyNameState('');
+    setContacts([]);
+    setGroups([]);
+    blockedRef.current = [];
+    setBlocked([]);
+    myNoAiRef.current = false;
+    setMyNoAiState(false);
+    setAiStoppedState(false);
   }, []);
 
   // An account restored with a recovery code keeps recovery on with the same code.
@@ -1670,7 +1689,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         let shown: string | null = null;
         if (moved) recovery = await adopt(moved, sk, restored, wrap);
         else {
-          forgetRecovery();
+          startEmpty();
           // A new account gets a recovery code at once. The upload waits for the relay to know the account (the
           // pending flag), and the code is shown until the person says they kept it.
           const code = makeCode();
@@ -1708,7 +1727,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       // while another account is open here (adding an account), it still holds that other account's name.
       void renamePasskey(v.userId, moved?.myName ?? '');
     },
-    [adopt, forgetRecovery, beginAccount],
+    [adopt, startEmpty, beginAccount],
   );
 
   const startWithoutPasskey = useCallback(
@@ -1729,7 +1748,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         if (moved) {
           restored = takeRestoredKeys(getPublicKey(sk), scope.id);
           recovery = await adopt(moved, sk, restored);
-        } else forgetRecovery();
+        } else startEmpty();
         scope.check();
         beginAccount();
         await flushAtRest();
@@ -1746,7 +1765,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         throw e;
       }
     },
-    [adopt, forgetRecovery, beginAccount],
+    [adopt, startEmpty, beginAccount],
   );
 
   const makeTransferLink = useCallback(async () => {

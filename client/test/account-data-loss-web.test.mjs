@@ -13,6 +13,7 @@
 import { spawn } from 'node:child_process';
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { register } from 'node:module';
 import { createServer as createNetServer } from 'node:net';
 import { extname, join, resolve } from 'node:path';
 import * as nip17 from 'nostr-tools/nip17';
@@ -1073,6 +1074,191 @@ async function writtenInClosedTab(browser) {
 
 // ---------- 実行 ----------
 
+// ----- 失敗した復元の後に、同じ画面で別のアカウントを作る・戻す -----
+
+let recovery;
+function recoveryLib() {
+  if (!recovery) {
+    register(
+      'data:text/javascript,' +
+        encodeURIComponent(`export async function resolve(spec, ctx, next) {
+  if (spec === 'react-native') return { url: 'data:text/javascript,export const Platform={OS:"web"}', shortCircuit: true };
+  if (spec.startsWith('.') && !/\\.(ts|mjs|js)$/.test(spec)) return next(spec + '.ts', ctx);
+  return next(spec, ctx);
+}`),
+    );
+    recovery = import('../src/lib/recovery.ts');
+  }
+  return recovery;
+}
+
+const codeShown = async (page) => {
+  const shown = page.getByTestId('recovery-code');
+  await shown.waitFor();
+  return (await shown.innerText()).trim();
+};
+async function backupOf(code) {
+  const { deriveKeys, openBackup } = await recoveryLib();
+  const keys = await deriveKeys(code);
+  for (const end = Date.now() + 20000; Date.now() < end; await sleep(500)) {
+    const res = await fetch(`${RELAY}/backup/${keys.id}`);
+    if (res.ok) return openBackup(keys, await res.text());
+  }
+  throw new Error('控えが無い');
+}
+
+/** この端末が新しいアカウントとして読む物。X の物があれば、その名前を返す。 */
+async function foundHere(page, marks) {
+  await page.evaluate(() => __tegamiStore.flush());
+  const all = await page.evaluate(() => {
+    const names = ['contacts', 'groups', 'blocked', 'sync', 'noaiChats', 'stamps', 'historyPending'];
+    const out = {};
+    for (const n of names) out[n] = __tegamiStore.getItem('tegami.' + n) ?? '';
+    for (const n of ['myName', 'noai', 'ai.stopped']) out[n] = localStorage.getItem('tegami.' + n) ?? '';
+    out.screen = document.body.innerText;
+    return out;
+  });
+  const found = [];
+  for (const [where, value] of Object.entries(all)) {
+    for (const [what, mark] of Object.entries(marks)) if (value.includes(mark)) found.push(`${where}:${what}`);
+  }
+  for (const n of ['noai', 'ai.stopped']) if (all[n] === 'true') found.push(`${n}:設定`);
+  return found;
+}
+
+/**
+ * X を作り、控えに友だちなどを足した物を「パスキーでログイン」で戻して、鍵の保存だけを失敗させる。
+ * 同じ画面が残った状態で返す。
+ */
+async function failedRestore(browser) {
+  const x = await newUser(browser, { prf: true });
+  const p = x.page;
+  await button(p, 'アカウントを作成').click();
+  const code = await codeShown(p);
+  await waitOpen(p);
+  await nameSelf(p, 'テストエックス');
+  await sleep(6000);
+  const own = await backupOf(code);
+  const xPub = getPublicKey(Buffer.from(own.secretHex, 'hex'));
+  const friend = { secret: generateSecretKey() };
+  friend.hex = getPublicKey(friend.secret);
+  const blockedOne = getPublicKey(generateSecretKey());
+  const now = Date.now();
+  const bundle = {
+    ...own,
+    myName: 'テストエックス',
+    contacts: [{ pubkey: friend.hex, name: '呼び名ズィー', profileName: '友だちズィー' }],
+    groups: [{ id: `g-${'0123456789abcdef'.repeat(2)}`, gid: '0123456789abcdef'.repeat(2), name: 'テストグループ', members: [friend.hex], mode: 'open', admins: [xPub], v: 1 }],
+    blocked: [blockedOne],
+    sync: { ...own.sync, 'p:noai': [now, 1], 'p:stopped': [now, 1], [`p:nc:${friend.hex}`]: [now, 1] },
+  };
+  const { deriveKeys, sealBackup } = await recoveryLib();
+  const keys = await deriveKeys(code);
+  const sealed = await sealBackup(keys, bundle);
+  const fake = async (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    const res = await route.fetch();
+    await route.fulfill({ response: res, body: sealed });
+  };
+  await p.goto('about:blank');
+  await x.cdp.send('Storage.clearDataForOrigin', { origin: ORIGIN, storageTypes: 'all' });
+  await p.route('**/backup/*', fake);
+  await p.goto(ORIGIN + '/');
+  await button(p, 'パスキーでログイン').waitFor();
+  await p.evaluate(() => sessionStorage.setItem('fullKey', 'tegami.vault'));
+  await button(p, 'パスキーでログイン').click();
+  await waitText(p, 'パスキーを使えませんでした', 30000);
+  await p.evaluate(() => sessionStorage.removeItem('fullKey'));
+  const marks = { 友だち: friend.hex, 呼び名: '呼び名ズィー', プロフィール名: '友だちズィー', グループ: 'テストグループ', ブロック: blockedOne, 自分の名前: 'テストエックス' };
+  return { x, p, friend, xPub, fake, marks };
+}
+
+async function newAfterFailedRestore(browser, how) {
+  const { x, p, friend, marks } = await failedRestore(browser);
+  await p.unroute('**/backup/*');
+  if (how === 'reload') await p.reload();
+  if (how === 'plain') {
+    await x.cdp.send('WebAuthn.removeVirtualAuthenticator', { authenticatorId: x.authenticatorId });
+    await x.cdp.send('WebAuthn.addVirtualAuthenticator', { options: { ...AUTH, hasPrf: false } });
+  }
+  await button(p, 'アカウントを作成').click();
+  let code = null;
+  if (how === 'plain') await button(p, 'パスキーを使わずに始める').click();
+  else code = await codeShown(p);
+  await waitOpen(p);
+  await sleep(3000);
+  const found = await foundHere(p, marks);
+  // 名前を付けると、友だちがいれば名刺が配られる。読み直すと画面の中の物が消えるので、画面の操作だけで進む。
+  await p.getByRole('button', { name: '友だち追加', exact: true }).first().click();
+  await p.getByPlaceholder('自分の名前').fill('テストエヌ');
+  await sleep(10000);
+  const sent = await inbox(friend.secret);
+  if (sent.length) found.push(`友だちへの送信:${[...new Set(sent.map((r) => r.kind))].join(',')}`);
+  if (code) {
+    const bundle = await backupOf(code);
+    const own = await inbox(Buffer.from(bundle.secretHex, 'hex'));
+    const carried = { 控え: JSON.stringify({ ...bundle, secretHex: '' }), 端末の間の同期: JSON.stringify(own.map((r) => r.content)) };
+    for (const [where, value] of Object.entries(carried)) {
+      for (const [what, mark] of Object.entries(marks)) if (value.includes(mark)) found.push(`${where}:${what}`);
+    }
+    for (const key of ['p:noai', 'p:stopped']) if (bundle.sync?.[key]?.[1] === 1) found.push(`控え:${key}`);
+  }
+  await p.goto(ORIGIN + '/');
+  await unlockIfAsked(p);
+  await sleep(3000);
+  found.push(...(await foundHere(p, marks)).map((f) => `読み直し後 ${f}`));
+  assert(!found.length, `新しいアカウントに前の物がある：${found.join(' / ')}`);
+}
+
+async function otherAfterFailedRestore(browser) {
+  const c = await newUser(browser);
+  await button(c.page, 'アカウントを作成').click();
+  await button(c.page, 'パスキーを使わずに始める').click();
+  await waitOpen(c.page);
+  const other = await befriend(c.page, 'シーの友だち');
+  await nameSelf(c.page, 'テストシー');
+  await c.page.goto(ORIGIN + '/settings/devices');
+  const lock = c.page.getByRole('button', { name: 'ロックを解除', exact: true });
+  await lock.or(c.page.getByText('ほかの端末でも使う')).first().waitFor();
+  if (await lock.isVisible()) await lock.click();
+  await c.page.getByText('ほかの端末でも使う').click();
+  await waitText(c.page, 'まで有効です');
+  const link = (await text(c.page)).match(/http:\/\/localhost:\d+\/link#k=[A-Za-z0-9_-]+/)?.[0];
+  assert(link, 'リンクが出ない');
+
+  const { p, friend, marks } = await failedRestore(browser);
+  await p.unroute('**/backup/*');
+  await button(p, 'ほかの端末から受け取る').click();
+  await p.getByPlaceholder('ほかの端末で作ったリンクを貼る').fill(link);
+  await button(p, '受け取る').click();
+  await button(p, 'この端末で使う').click();
+  await waitOpen(p);
+  await sleep(8000);
+  const found = await foundHere(p, marks);
+  if ((await inbox(friend.secret)).length) found.push('友だちへの送信');
+  const list = await p.evaluate(() => __tegamiStore.getItem('tegami.contacts'));
+  assert(list.includes(other.hex), '受け取ったアカウントの友だちが無い');
+  assert(!found.length, `受け取ったアカウントに前の物がある：${found.join(' / ')}`);
+}
+
+async function sameAgainAfterFailedRestore(browser) {
+  const { p, marks } = await failedRestore(browser);
+  await button(p, 'パスキーでログイン').click();
+  await waitOpen(p);
+  await sleep(5000);
+  const check = async (when) => {
+    const found = (await foundHere(p, marks)).join(' ');
+    const missing = ['contacts:友だち', 'contacts:呼び名', 'contacts:プロフィール名', 'groups:グループ', 'blocked:ブロック', 'myName:自分の名前', 'noai:設定', 'ai.stopped:設定'].filter((f) => !found.includes(f));
+    assert(!missing.length, `${when}戻らない物がある：${missing.join(' / ')}（あった物：${found}）`);
+  };
+  await check('');
+  await p.unroute('**/backup/*');
+  await p.goto(ORIGIN + '/');
+  await unlockIfAsked(p);
+  await sleep(3000);
+  await check('読み直し後に');
+}
+
 async function main() {
   assert(CHROME, 'Google Chrome が見つからない。CHROME_PATH を指定する');
   for (const port of [RELAY_PORT, WEB_PORT]) assert(await portFree(port), `番地 ${port} は使われている。RELAY_PORT と WEB_PORT で変える`);
@@ -1089,6 +1275,11 @@ async function main() {
       // localhost 以外の名前は引けない（本番へは通信しない）。
       args: ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost'],
     });
+    await test('5a', '復元の失敗の後に同じ画面で作ったアカウントに、前の物が入らない', () => newAfterFailedRestore(browser, 'passkey'));
+    await test('5b', 'パスキーを使わずに作っても同じ', () => newAfterFailedRestore(browser, 'plain'));
+    await test('5c', '読み直してから作っても同じ', () => newAfterFailedRestore(browser, 'reload'));
+    await test('5d', '復元の失敗の後に別のアカウントを受け取っても、前の物が入らない', () => otherAfterFailedRestore(browser));
+    await test('5e', '復元の失敗の後に同じアカウントでやり直すと、全部戻る', () => sameAgainAfterFailedRestore(browser));
     await test('1', '写真を上げている途中で切り替えても、B の保存は変わらず、A の写真は1回だけ届く', () => switchWhileSending(browser, 'upload'));
     await test('1b', '写真を小さくしている途中で切り替えても同じ', () => switchWhileSending(browser, 'shrink'));
     await test('1c', '2つのタブで開いていても、上げている途中の写真は相手に1通だけ届く', () => twoTabs(browser, false));
