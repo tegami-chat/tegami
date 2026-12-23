@@ -1616,6 +1616,8 @@ export class Relay extends DurableObject<Env> {
       return closed('error: too many subscriptions');
     }
 
+    // Expired envelopes are not sent: drop them before reading.
+    this.deleteExpired();
     const rowsCap = att.t?.rows ?? MAX_REQ_ROWS;
     const bytesCap = att.t?.bytes ?? MAX_REQ_BYTES;
     const t = now();
@@ -1624,6 +1626,8 @@ export class Relay extends DurableObject<Env> {
     let bytes = 0;
     // Rows gone through, whether sent or passed over. Rows left unread by a cap are not counted.
     let looked = 0;
+    // Rows the database read for this REQ (only told to tests).
+    let read = 0;
     for (const f of filters) {
       if (rows >= rowsCap || bytes >= bytesCap) break;
       // Every read has a LIMIT: a filter with no limit (or a negative one) gets 500, and the answer as a whole is cut at rowsCap.
@@ -1633,16 +1637,16 @@ export class Relay extends DurableObject<Env> {
       const wanted = f.ids ? new Set(f.ids) : null;
       // First only the size of each row (length reads no more than the row's header), then the envelopes that
       // fit one by one: a mailbox of large envelopes is never read into memory whole.
-      const found = this.sql
-        .exec(
-          'SELECT rowid AS r, id, length(raw) AS n, open FROM events WHERE p = ? AND created_at >= ? AND created_at <= ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY created_at DESC LIMIT ?',
-          att.pubkey,
-          Number(f.since) || 0,
-          Number.isFinite(Number(f.until)) && f.until !== undefined ? Number(f.until) : 2 ** 40,
-          t,
-          limit,
-        )
-        .toArray();
+      const cursor = this.sql.exec(
+        'SELECT rowid AS r, id, length(raw) AS n, open FROM events WHERE p = ? AND created_at >= ? AND created_at <= ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY created_at DESC LIMIT ?',
+        att.pubkey,
+        Number(f.since) || 0,
+        Number.isFinite(Number(f.until)) && f.until !== undefined ? Number(f.until) : 2 ** 40,
+        t,
+        limit,
+      );
+      const found = cursor.toArray();
+      read += cursor.rowsRead;
       for (const row of found) {
         const id = row.id as string;
         if (seen.has(id) || (wanted && !wanted.has(id))) {
@@ -1652,7 +1656,9 @@ export class Relay extends DurableObject<Env> {
         const n = row.n as number;
         if (rows >= rowsCap || (rows > 0 && bytes + n > bytesCap)) break;
         looked++;
-        const raw = this.sql.exec('SELECT raw FROM events WHERE rowid = ?', row.r as number).toArray()[0]?.raw as string | undefined;
+        const one = this.sql.exec('SELECT raw FROM events WHERE rowid = ?', row.r as number);
+        const raw = one.toArray()[0]?.raw as string | undefined;
+        read += one.rowsRead;
         if (!raw) continue;
         seen.add(id);
         rows++;
@@ -1664,6 +1670,7 @@ export class Relay extends DurableObject<Env> {
     // Pay for what was read. Cut short or not, the answer ends with EOSE; the app asks again for older ones.
     this.rowsKey.charge(att.pubkey, Math.max(1, looked), keyRows);
     this.rowsIp.charge(att.ip, Math.max(1, looked), REQ_ROWS.ip);
+    if (att.t?.rowsRead) this.notice(ws, `test: rows read ${read}`);
     ws.send(JSON.stringify(['EOSE', subId]));
   }
 }
