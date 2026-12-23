@@ -545,6 +545,8 @@ export class Agent {
     this.peerAsked = new Map();
     // Their messages wait here (memory only) until the owner's app answers.
     this.peerWaiting = new Map();
+    // Permissions taken from the backlog by this program: peer -> the grant and which reading.
+    this.backlogGrants = new Map();
     this.opened = new Set(); // ids of the envelopes received in this run
     // Pairing answers (a person's app sent the one-time code back). Handled by acceptPair.
     this.pairListeners = new Set();
@@ -1301,10 +1303,12 @@ export class Agent {
             const known = this.state.peerAis[data.peer] ?? {};
             const at = pastTime(rumor.created_at);
             // From the backlog, an older grant does not replace a newer one.
-            if (!(this.caughtUp && known.at > at))
+            if (!(this.caughtUp && known.at > at)) {
               this.state.peerAis[data.peer] = { ...known, until: Number(data.until), limit: Number(data.limit) || PEER_DAILY_LIMIT, at, grant: rumor.id };
+              if (this.caughtUp) this.backlogGrants.set(data.peer, { grant: rumor.id, reading: this.synced });
+            }
           }
-        } else this.#revoke(data.peer, [data.peer], rumor);
+        } else this.#revoke(data.peer, [data.peer], rumor, Number(data.until) > 0);
         this.saveState();
         const waiting = this.peerWaiting.get(data.peer) ?? [];
         this.peerWaiting.delete(data.peer);
@@ -1767,17 +1771,21 @@ export class Agent {
   /**
    * Takes these permissions back. The relay holds a revocation for weeks and hands it over at every
    * start, also after the owner allowed again: one heard before takes nothing, and neither does one
-   * from the backlog that is older than the grant. In doubt it takes.
+   * older than a grant just taken from the same backlog. In doubt it takes.
    */
-  #revoke(key, peers, rumor) {
+  #revoke(key, peers, rumor, ranOut = false) {
     const heard = this.state.peerRevokeSeen?.[key] ?? [];
     if (!heard.includes(rumor.id)) {
       const at = pastTime(rumor.created_at);
       for (const p of peers) {
         const g = this.state.peerAis[p];
-        // caughtUp unset: said now (also with no connection, where there is no backlog to tell apart).
-        // No g.at: a grant saved by an earlier version.
-        if (g && (!g.at || at >= g.at || !this.caughtUp)) delete this.state.peerAis[p];
+        if (!g) continue;
+        // Older by its date loses only to a grant this program took from the same backlog. Against
+        // any other, a slow clock would otherwise keep what was taken back.
+        // A grant that had run out (not a taking back) from the backlog never takes a newer one.
+        const took = this.backlogGrants.get(p);
+        const newer = this.caughtUp && at < g.at && (ranOut || (took?.grant === g.grant && took.reading === this.synced));
+        if (!newer) delete this.state.peerAis[p];
       }
       this.state.peerRevokeSeen = { ...this.state.peerRevokeSeen, [key]: [...heard, rumor.id].slice(-50) };
     }

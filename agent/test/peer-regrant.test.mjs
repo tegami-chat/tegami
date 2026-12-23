@@ -186,12 +186,48 @@ try {
   {
     const s = setup();
     const t = now();
-    s.ai.receive(s.grant(t - 10));
     const ai = s.start(true);
+    ai.receive(s.grant(t - 10));
     ai.peerWaiting.set(other, []);
     ai.peerWaiting.set(third, []);
     ai.receive(s.revoke(t - 100, '*'));
-    check('an old "all off": whoever is still allowed keeps what waits', ai.peerWaiting.has(other) && !ai.peerWaiting.has(third) ? [] : [[...ai.peerWaiting.keys()].length + ' waiting']);
+    check('an old "all off" after the grant in the same read: what waits for that one stays', ai.peerWaiting.has(other) && !ai.peerWaiting.has(third) ? [] : [[...ai.peerWaiting.keys()].length + ' waiting']);
+  }
+  for (const peer of [other, '*']) {
+    // The revoking device's clock is behind: its date is before the grant's.
+    const what = peer === '*' ? 'all' : 'one';
+    const t = now();
+    {
+      const s = setup();
+      s.ai.receive(s.grant(t - 10));
+      const later = s.start(true);
+      later.receive(s.revoke(t - 100, peer));
+      check(`${what}: a grant held from before, then an unheard revocation from a slow clock at the next start: not allowed`, not(later) ? [] : ['allowed']);
+    }
+    {
+      const s = setup();
+      s.ai.receive(s.grant(t - 10));
+      s.ai.caughtUp = () => {}; // the line dropped: read again
+      s.ai.receive(s.revoke(t - 100, peer));
+      check(`${what}: the same over a reconnect`, not(s.ai) ? [] : ['allowed']);
+    }
+    {
+      // Received by this program, but in an earlier reading.
+      const s = setup();
+      const ai = s.start(true);
+      ai.synced = Promise.resolve();
+      ai.receive(s.grant(t - 10));
+      ai.synced = Promise.resolve();
+      ai.receive(s.revoke(t - 100, peer));
+      check(`${what}: the same, the grant taken in an earlier read`, not(ai) ? [] : ['allowed']);
+    }
+    {
+      const s = setup();
+      const second = s.start(true);
+      s.ai.receive(s.grant(t - 10));
+      second.receive(s.revoke(t - 100, peer));
+      check(`${what}: the same, the grant taken by the other program`, not(second) ? [] : ['allowed']);
+    }
   }
 
   // The clock of the device that granted is off by `off` seconds (the revoking one is right).
