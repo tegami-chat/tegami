@@ -94,7 +94,7 @@ import { announceOutbox, followNotice, lookBeforeSend, noticeQueue, otherTabsPos
 import { isScopeClosed, keyFor, load, openScope, rawOf, save as saveDeviceWide, watchKeySlot, type Scope } from './storage';
 import { DeviceKeyUnreadable } from './store-names';
 import { moveToDeviceVault, rewriteVault, saveKeyRecord } from './key-record';
-import { checkAtRest, closeAtRest, flushAtRest, heldText, holdAtRest, openAtRest, type Held, peekStored, peekStoredLater, readStored, written } from './at-rest';
+import { checkAtRest, closeAtRest, flushAtRest, heldText, holdAtRest, openAtRest, openedOwnRecords, type Held, peekStored, peekStoredLater, readStored, written } from './at-rest';
 import { replaceAiPermissions, useAiPermissions } from './ai-permissions';
 import { adoptChatDefaults, chatDefaultsDone, freezeBeforeAccountChange, migrateChatDefaults } from './ai-chat-defaults';
 import { chatReadTable, onChatReadChanged, replaceChatReadTable } from './ai-optout';
@@ -115,6 +115,7 @@ import {
   type AccountLists,
   type Ledger,
   type Section,
+  withDeviceOnly,
 } from './own-sync';
 import { arrival, bundleSecret, cleanStamps, sendTransfer, type Bundle } from './transfer';
 import { disablePush, enablePush, refreshPush, replaceSubscription, watchPushToken, type PushState } from './push';
@@ -800,19 +801,14 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   // My「AIに読ませない」as my other device changed it (set by the code after setMyNoAi).
   const takeMyNoAiRef = useRef<(on: boolean) => void>(() => {});
 
-  // What the account keeps on this device (messages, friends, groups …) is encrypted with a key
-  // made from its secret key (lib/at-rest.ts). So it can be read only once the secret key is
-  // here: this opens the encrypted records and puts what they hold on the screen. Everything
-  // that sets the secret key calls it first, and sets the secret key only after it finishes, so
-  // nothing can be saved from a screen that has not loaded yet.
-  const loadPrivate = useCallback(async (sk: Uint8Array) => {
-    // Not after a switch: opening this account again would close the one now on the screen.
-    scope.check();
-    // Before the device is read: what another tab says from here on waits for the screen.
+  /** Before the device is read: what another tab says from here on waits for the screen. */
+  const listen = () => {
     heard.current?.close();
     heard.current = collectNotices();
-    await openAtRest(scope.id, sk);
-    scope.check();
+  };
+
+  /** Puts what the open records hold on the screen. */
+  const showStored = useCallback(() => {
     const loadedContacts = load<Contact[]>(k('contacts'), []);
     contactsRef.current = loadedContacts;
     setContacts(loadedContacts);
@@ -872,6 +868,20 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       readyAccounts().map((a) => a.id),
     );
   }, []);
+
+  // What the account keeps on this device (messages, friends, groups …) is encrypted with a key
+  // made from its secret key (lib/at-rest.ts). So it can be read only once the secret key is
+  // here: this opens the encrypted records and puts what they hold on the screen. Everything
+  // that sets the secret key calls it first, and sets the secret key only after it finishes, so
+  // nothing can be saved from a screen that has not loaded yet.
+  const loadPrivate = useCallback(async (sk: Uint8Array) => {
+    // Not after a switch: opening this account again would close the one now on the screen.
+    scope.check();
+    listen();
+    await openAtRest(scope.id, sk);
+    scope.check();
+    showStored();
+  }, [showStored]);
 
   useEffect(() => {
     let alive = true;
@@ -1537,6 +1547,46 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     };
   }, [secret, applyRegistration]);
 
+  /** Takes off the screen what showStored and adopt put there. Saves nothing. */
+  const clearShown = useCallback(() => {
+    heard.current?.close();
+    heard.current = null;
+    outbox.current = [];
+    loadedBox.current = [];
+    storedIds.current.clear();
+    tookOut.current.clear();
+    dropped.current.clear();
+    messagesRef.current = [];
+    setMessages([]);
+    deletedRef.current = new Set();
+    clearedRef.current = {};
+    setReadAt({});
+    setMoves({});
+    ledgerRef.current = null;
+    contactsRef.current = [];
+    setContacts([]);
+    groupsRef.current = [];
+    setGroups([]);
+    blockedRef.current = [];
+    setBlocked([]);
+    strangerCardsRef.current = {};
+    setStrangerCards({});
+    myAvatarRef.current = null;
+    setMyAvatarState(null);
+    stampsRef.current = [];
+    setStamps([]);
+    setStampsUsed({});
+    setAiGroups({});
+    setAiProposals([]);
+    setAiHolds([]);
+    sentNameRef.current = '';
+    setMyNameState('');
+    myNoAiRef.current = false;
+    setMyNoAiState(false);
+    setAiStoppedState(false);
+    setSetupAt(0);
+  }, []);
+
   // An account moved from another device brings its name, contacts and groups.
   // A new account: nothing from an earlier account on this browser applies.
   // A new account starts from nothing. A restore that failed on this screen has already put that account's
@@ -1544,6 +1594,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   // A sealed record that the new key cannot read is removed; what it can read (kept from before
   // encryption) stays.
   const startEmpty = useCallback(() => {
+    clearShown();
     clearLocal(scope);
     setRecoveryOn(false);
     // Nothing of an earlier account on this browser is synced either.
@@ -1555,23 +1606,13 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       if (rawOf(k(name)) === null) remove(k(name));
     }
     for (const name of ['myName', 'noai', 'ai.stopped', 'ai.chatDefaults', 'stampsAt']) remove(k(name));
-    stampsRef.current = [];
-    setStamps([]);
     sentNameRef.current = '';
-    setMyNameState('');
-    setContacts([]);
-    setGroups([]);
-    blockedRef.current = [];
-    setBlocked([]);
-    myNoAiRef.current = false;
-    setMyNoAiState(false);
-    setAiStoppedState(false);
-  }, []);
+  }, [clearShown]);
 
   // An account restored with a recovery code keeps recovery on with the same code.
   // restored: the keys of the code the account was restored with. wrap: this device's new passkey's wrapped
   // code, put on the relay once the backup upload goes through.
-  const adopt = useCallback(async (moved: Bundle, sk: Uint8Array, restored: RecoveryKeys | null, wrap?: { id: string; body: string }) => {
+  const adopt = useCallback(async (moved: Bundle, sk: Uint8Array, restored: RecoveryKeys | null, wrap?: { id: string; body: string }, same = false) => {
     save(k('myName'), moved.myName);
     save(k('contacts'), moved.contacts);
     save(k('groups'), moved.groups);
@@ -1612,7 +1653,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     remove(k('syncSent'));
     // Every message of the old device, fetched once the account is open (lib/history.ts).
     if (moved.history?.length) save(k('historyPending'), moved.history);
-    else remove(k('historyPending'));
+    // On the device that held the account, what an earlier move left to fetch is still to fetch.
+    else if (!same) remove(k('historyPending'));
     const movedCode = ledgerRef.current?.['r:code']?.v;
     if (restored) {
       // With a new passkey's wrapped code to put on the relay, the upload is done again (the create path).
@@ -1632,10 +1674,12 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
 
   // From now on, messages count as unread. Older ones (brought back from the relay on a
   // new device) are read. Envelopes still waiting from an earlier account here are dropped.
-  const beginAccount = useCallback(() => {
-    const now = Math.floor(Date.now() / 1000);
-    save(k('setupAt'), now);
-    setSetupAt(now);
+  // The same account back on the device that held it keeps what waits to be sent, and since when messages count.
+  const beginAccount = useCallback((same = false) => {
+    const since = (same && load<number>(k('setupAt'), 0)) || Math.floor(Date.now() / 1000);
+    save(k('setupAt'), since);
+    setSetupAt(since);
+    if (same) return;
     setPending(outbox.current.map((o) => o.id), undefined);
     outbox.current = [];
     saveOutbox([]);
@@ -1651,6 +1695,20 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     unsavedKeys.current.set(scope.id, kept);
     return kept;
   };
+
+  /**
+   * After openAtRest, for an account received from a backup or a link. On a device that holds records
+   * sealed with its key (only the key record was lost), they are shown first, as an unlock shows them,
+   * and what only this device has stays. Returns what to adopt.
+   */
+  const takeBack = useCallback(
+    (moved: Bundle) => {
+      if (!openedOwnRecords()) return { bundle: moved, same: false };
+      showStored();
+      return { bundle: withDeviceOnly(moved, { contacts: load<Contact[]>(k('contacts'), []), groups: load<Group[]>(k('groups'), []), ledger: ledgerRef.current }), same: true };
+    },
+    [showStored],
+  );
 
   const start = useCallback(
     async (moved?: Bundle, login?: Ceremony) => {
@@ -1669,6 +1727,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       keySlot.check();
       // adopt() and the code after it save into the encrypted records. Before the restored keys are taken,
       // so that a try after a failed read still finds them.
+      if (moved) listen();
       await openAtRest(scope.id, sk);
       let restored: RecoveryKeys | null = null;
       try {
@@ -1689,8 +1748,12 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         let recovery = false;
         /** A new account's recovery code, shown once its key is saved. */
         let shown: string | null = null;
-        if (moved) recovery = await adopt(moved, sk, restored, wrap);
-        else {
+        let same = false;
+        if (moved) {
+          const back = takeBack(moved);
+          same = back.same;
+          recovery = await adopt(back.bundle, sk, restored, wrap, same);
+        } else {
           startEmpty();
           // A new account gets a recovery code at once. The upload waits for the relay to know the account (the
           // pending flag), and the code is shown until the person says they kept it.
@@ -1705,7 +1768,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
           shown = formatCode(keys.code ?? code);
         }
         scope.check();
-        beginAccount();
+        beginAccount(same);
         keySlot.check();
         saveKeyRecord(scope, 'vault', v);
         keysSaved.current++;
@@ -1722,14 +1785,17 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         // For the next try.
         if (restored) setRestoredKeys(restored, getPublicKey(sk), scope.id);
         // No key was saved: what was opened is closed again (not once another account is open).
-        if (scope.alive() && keysSaved.current === savedBefore) closeAtRest();
+        if (scope.alive() && keysSaved.current === savedBefore) {
+          clearShown();
+          closeAtRest();
+        }
         throw e;
       }
       // A passkey chosen at login or made for a moved account gets that account's name now. Not myNameRef:
       // while another account is open here (adding an account), it still holds that other account's name.
       void renamePasskey(v.userId, moved?.myName ?? '');
     },
-    [adopt, startEmpty, beginAccount],
+    [adopt, startEmpty, beginAccount, takeBack, clearShown],
   );
 
   const startWithoutPasskey = useCallback(
@@ -1742,17 +1808,21 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       const device = deviceVaultAvailable() ? await createDeviceVault(sk as Uint8Array<ArrayBuffer>) : null;
       scope.check();
       keySlot.check();
+      if (moved) listen();
       await openAtRest(scope.id, sk);
       let restored: RecoveryKeys | null = null;
       try {
         scope.check();
         let recovery = false;
+        let same = false;
         if (moved) {
           restored = takeRestoredKeys(getPublicKey(sk), scope.id);
-          recovery = await adopt(moved, sk, restored);
+          const back = takeBack(moved);
+          same = back.same;
+          recovery = await adopt(back.bundle, sk, restored, undefined, same);
         } else startEmpty();
         scope.check();
-        beginAccount();
+        beginAccount(same);
         await flushAtRest();
         keySlot.check();
         if (device) saveKeyRecord(scope, 'device', device);
@@ -1763,11 +1833,14 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         setSecret(sk);
       } catch (e) {
         if (restored) setRestoredKeys(restored, getPublicKey(sk), scope.id);
-        if (scope.alive() && keysSaved.current === savedBefore) closeAtRest();
+        if (scope.alive() && keysSaved.current === savedBefore) {
+          clearShown();
+          closeAtRest();
+        }
         throw e;
       }
     },
-    [adopt, startEmpty, beginAccount],
+    [adopt, startEmpty, beginAccount, takeBack, clearShown],
   );
 
   const makeTransferLink = useCallback(async () => {

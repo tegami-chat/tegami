@@ -364,6 +364,26 @@ export function ledgerForBundle(ledger: Ledger | null): Record<string, [number] 
   return ledger ? shareable(ledger) : undefined;
 }
 
+/**
+ * The backup of an account being restored on the device that already held it, with the friends and
+ * groups only the device has: added after the backup was written. One that either ledger records as
+ * removed is not added. Without the backup's ledger that cannot be told, and the backup stands.
+ */
+export function withDeviceOnly<T extends { contacts: Contact[]; groups: Group[]; sync?: unknown }>(moved: T, device: { contacts: Contact[]; groups: Group[]; ledger: Ledger | null }): T {
+  if (!moved.sync) return moved;
+  const theirs = cleanEntries(moved.sync as Record<string, unknown>);
+  const removed = (key: string) => [theirs, device.ledger ?? {}].some((l) => l[key] && l[key].v === undefined);
+  const extra = <I>(mine: I[], listed: I[], id: (i: I) => string, key: (i: I) => string) => {
+    const have = new Set(listed.map(id));
+    return [...listed, ...mine.filter((i) => !have.has(id(i)) && !removed(key(i)))];
+  };
+  return {
+    ...moved,
+    contacts: extra(device.contacts, moved.contacts, (c) => c.pubkey, (c) => `c:${c.pubkey}`),
+    groups: extra(device.groups, moved.groups, (g) => g.id, (g) => `g:${g.id}`),
+  };
+}
+
 /** The AI mark setting that a ledger carries (marked for everyone when it says nothing). */
 export function aiMarkFromLedger(ledger: Ledger | null): AiMark {
   const out: AiMark = { all: true, ais: {}, friends: {} };

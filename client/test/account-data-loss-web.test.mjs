@@ -256,6 +256,10 @@ async function befriend(page, name) {
   const secret = generateSecretKey();
   const hex = getPublicKey(secret);
   await page.goto(ORIGIN + '/add');
+  // パスキーのアカウントは、開き直すとロックの画面になる。
+  await page.waitForFunction(() => /ロックを解除|マイQRコード/.test(document.body.innerText));
+  const lock = page.getByRole('button', { name: 'ロックを解除', exact: true });
+  if (await lock.isVisible().catch(() => false)) await lock.click();
   await waitText(page, 'マイQRコード');
   await page.getByPlaceholder('https://app.tegami.chat/i#npub…').fill(`https://app.tegami.chat/i#${nip19.npubEncode(hex)}&n=${encodeURIComponent(name)}`);
   await button(page, '追加').click();
@@ -1259,6 +1263,191 @@ async function sameAgainAfterFailedRestore(browser) {
   await check('読み直し後に');
 }
 
+// ----- 6. 鍵の記録だけが無くなった端末に、同じアカウントを戻す -----
+
+const readKept = (page) =>
+  page.evaluate(async () => {
+    await __tegamiStore.flush();
+    const read = (n, none) => JSON.parse(__tegamiStore.getItem('tegami.' + n) || none);
+    return {
+      texts: read('messages', '[]').map((m) => m.text),
+      contacts: read('contacts', '[]').map((c) => c.pubkey),
+      outbox: read('outbox', '[]').length,
+      deleted: read('deleted', '[]'),
+      cleared: read('cleared', '{}'),
+      readAt: read('readAt', '{}'),
+      setupAt: localStorage.getItem('tegami.setupAt'),
+      screen: document.body.innerText,
+    };
+  });
+const dropKeyRecords = (page) => page.evaluate(() => ['vault', 'device', 'account'].forEach((n) => localStorage.removeItem('tegami.' + n)));
+
+async function typeCode(p, code) {
+  await button(p, '復旧コードを入力').click();
+  await p.getByPlaceholder('復旧コード', { exact: true }).fill(code);
+  await button(p, '復旧する').click();
+  await button(p, 'この端末で使う').waitFor({ timeout: 30000 });
+}
+
+/** 履歴、消した文の印、未送信の文、既読、控えより後に足した友だちがある端末を作る。 */
+async function usedDevice(browser) {
+  const x = await newUser(browser, { prf: true });
+  let up = true;
+  await x.context.routeWebSocket(new RegExp(`localhost:${RELAY_PORT}`), (ws) => (up ? ws.connectToServer() : ws.close()));
+  const p = x.page;
+  await button(p, 'アカウントを作成').click();
+  const code = await codeShown(p);
+  await waitOpen(p);
+  const me = await nameSelf(p, 'テストエックス');
+  const friend = await befriend(p, 'ともだちエー');
+  await say(p, 'のこる手紙');
+  await settle(p, 'tegami.');
+  await sendFrom(friend, me, 'もらった手紙');
+  await waitText(p, 'もらった手紙');
+  await sleep(6000);
+  // ここから後の変更は、控えに入らない。
+  await x.context.route('**/backup/*', (route) => (route.request().method() === 'GET' ? route.continue() : route.abort()));
+  const late = await befriend(p, 'あとのともだち');
+  await p.evaluate((room) => {
+    // リレーにはもう無い古い手紙。端末の記録にしか無い。
+    const all = JSON.parse(__tegamiStore.getItem('tegami.messages'));
+    __tegamiStore.setItem('tegami.messages', JSON.stringify([{ ...all[0], id: 'd'.repeat(64), text: '端末だけの手紙', at: all[0].at - 100 }, ...all]));
+    __tegamiStore.setItem('tegami.deleted', JSON.stringify(['f'.repeat(64)]));
+    __tegamiStore.setItem('tegami.cleared', JSON.stringify({ [room]: 1 }));
+  }, 'e'.repeat(64));
+  up = false;
+  await p.goto(ORIGIN + '/');
+  await unlockIfAsked(p);
+  await openChatFromList(p, 'ともだちエー');
+  await say(p, 'まだ送れていない手紙');
+  await sleep(1500);
+  const before = await readKept(p);
+  assert(before.outbox === 1 && before.texts.length >= 3, `準備：端末の記録が足りない（outbox ${before.outbox}、${before.texts.length} 件）`);
+  return { x, p, code, me, friend, late, before, online: () => (up = true) };
+}
+
+function keptProblems(before, after) {
+  const problems = [];
+  for (const t of before.texts) if (!after.texts.includes(t)) problems.push(`「${t}」が端末から消えた`);
+  for (const c of before.contacts) if (!after.contacts.includes(c)) problems.push('友だちが消えた');
+  if (!before.deleted.every((d) => after.deleted.includes(d))) problems.push('消した文の印が無くなった');
+  if (Object.keys(before.cleared).some((r) => after.cleared[r] !== before.cleared[r])) problems.push('トークを消した印が無くなった');
+  if (Object.keys(before.readAt).some((r) => !(after.readAt[r] >= before.readAt[r]))) problems.push('既読の位置が無くなった');
+  if (after.setupAt !== before.setupAt) problems.push('未読を数え始める時刻が変わった');
+  return problems;
+}
+
+async function sameAccountBack(browser, failFirst) {
+  const { x, p, code, me, friend, before, online } = await usedDevice(browser);
+  // 1回目の方は、ほかのタブが無い端末（スマホのアプリ）と同じにする。保存した物をタブの仕組みで読み直さない。
+  if (!failFirst) await x.context.addInitScript(() => delete window.BroadcastChannel);
+  await dropKeyRecords(p);
+  await p.goto(ORIGIN + '/');
+  if (failFirst) {
+    await typeCode(p, code);
+    await p.evaluate(() => sessionStorage.setItem('fullKey', 'tegami.vault'));
+    await button(p, 'この端末で使う').click();
+    await waitText(p, 'パスキーを使えませんでした', 30000);
+    await p.evaluate(() => sessionStorage.removeItem('fullKey'));
+    await p.reload();
+  }
+  await typeCode(p, code);
+  online();
+  await button(p, 'この端末で使う').click();
+  await waitOpen(p);
+  await sleep(3000);
+  await sendFrom(friend, me, 'もどした後の手紙');
+  await sleep(5000);
+  await p.goto(ORIGIN + '/');
+  await unlockIfAsked(p);
+  await sleep(4000);
+  const after = await readKept(p);
+  const problems = keptProblems(before, after);
+  if (!after.texts.includes('もどした後の手紙')) problems.push('戻した後の手紙が無い');
+  const got = (await inbox(friend.secret)).filter((r) => r.content === 'まだ送れていない手紙').length;
+  if (got !== 1 || after.outbox) problems.push(`未送信の文が相手に ${got} 通（1通のはず）、outbox ${after.outbox} 件`);
+  assert(!problems.length, problems.join('\n'));
+}
+
+/** 別のアカウントの記録が残る端末で、アカウントを戻すか作る。前の物は画面に出ない。 */
+async function otherRecordsStayHidden(browser, how) {
+  const other = await newUser(browser, { prf: true });
+  await button(other.page, 'アカウントを作成').click();
+  const theirCode = await codeShown(other.page);
+  await waitOpen(other.page);
+  await nameSelf(other.page, 'テストワイ');
+  await sleep(6000);
+
+  const { p, code, friend, late } = await usedDevice(browser);
+  await dropKeyRecords(p);
+  await p.goto(ORIGIN + '/');
+  if (how === 'failed-then-new') {
+    await typeCode(p, code);
+    await p.evaluate(() => sessionStorage.setItem('fullKey', 'tegami.vault'));
+    await button(p, 'この端末で使う').click();
+    await waitText(p, 'パスキーを使えませんでした', 30000);
+    await p.evaluate(() => sessionStorage.removeItem('fullKey'));
+    await p.reload();
+    await button(p, 'アカウントを作成').click();
+    await codeShown(p);
+  } else {
+    await typeCode(p, theirCode);
+    await button(p, 'この端末で使う').click();
+  }
+  await waitOpen(p);
+  await sleep(5000);
+  const after = await readKept(p);
+  const found = [];
+  for (const mark of ['のこる手紙', 'もらった手紙', 'まだ送れていない手紙', 'ともだちエー', 'あとのともだち']) if (after.screen.includes(mark) || after.texts.includes(mark)) found.push(mark);
+  if (after.contacts.includes(friend.hex) || after.contacts.includes(late.hex)) found.push('友だち');
+  if (after.outbox) found.push('未送信');
+  assert(!found.length, `前のアカウントの物が出た：${found.join(' / ')}`);
+}
+
+/** 引っ越しのリンクの履歴と端末の記録が重なっても2件にならず、消した文は戻らない。 */
+async function historyOnSameDevice(browser) {
+  const x = await newUser(browser, { prf: true });
+  const p = x.page;
+  await button(p, 'アカウントを作成').click();
+  await codeShown(p);
+  await waitOpen(p);
+  const me = await nameSelf(p, 'テストエックス');
+  const friend = await befriend(p, 'ともだちエー');
+  await say(p, 'のこる手紙');
+  await settle(p, 'tegami.');
+  await sendFrom(friend, me, '後で消す手紙');
+  await waitText(p, '後で消す手紙');
+  await p.goto(ORIGIN + '/settings/devices');
+  const lock = p.getByRole('button', { name: 'ロックを解除', exact: true });
+  await lock.or(p.getByText('ほかの端末でも使う')).first().waitFor();
+  if (await lock.isVisible()) await lock.click();
+  await p.getByText('ほかの端末でも使う').click();
+  await waitText(p, 'まで有効です', 30000);
+  const link = (await text(p)).match(/http:\/\/localhost:\d+\/link#k=[A-Za-z0-9_-]+/)?.[0];
+  assert(link, 'リンクが出ない');
+  // リンクを作った後に、端末で1件消す。
+  await p.evaluate(async () => {
+    const all = JSON.parse(__tegamiStore.getItem('tegami.messages'));
+    const gone = all.find((m) => m.text === '後で消す手紙');
+    __tegamiStore.setItem('tegami.messages', JSON.stringify(all.filter((m) => m !== gone)));
+    __tegamiStore.setItem('tegami.deleted', JSON.stringify([gone.id]));
+    await __tegamiStore.flush();
+  });
+  await dropKeyRecords(p);
+  await p.goto(ORIGIN + '/');
+  await button(p, 'ほかの端末から受け取る').click();
+  await p.getByPlaceholder('ほかの端末で作ったリンクを貼る').fill(link);
+  await button(p, '受け取る').click();
+  await button(p, 'この端末で使う').click();
+  await waitOpen(p);
+  await sleep(10000);
+  const after = await readKept(p);
+  assert(after.texts.filter((t) => t === 'のこる手紙').length === 1, `「のこる手紙」が ${after.texts.filter((t) => t === 'のこる手紙').length} 件`);
+  // 履歴の取り込みまで済んでいること。
+  assert(!(await p.evaluate(() => __tegamiStore.getItem('tegami.historyPending'))), '準備：履歴の取り込みが済んでいない');
+  assert(!after.texts.includes('後で消す手紙'), '消した手紙が戻った');
+}
+
 async function main() {
   assert(CHROME, 'Google Chrome が見つからない。CHROME_PATH を指定する');
   for (const port of [RELAY_PORT, WEB_PORT]) assert(await portFree(port), `番地 ${port} は使われている。RELAY_PORT と WEB_PORT で変える`);
@@ -1275,6 +1464,11 @@ async function main() {
       // localhost 以外の名前は引けない（本番へは通信しない）。
       args: ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost'],
     });
+    await test('6a', '鍵の記録だけが無くなった端末に同じアカウントを戻すと、端末の記録が残る', () => sameAccountBack(browser, false));
+    await test('6b', '鍵の保存に一度失敗してからやり直しても同じ', () => sameAccountBack(browser, true));
+    await test('6c', '別のアカウントを戻した時は、残っている記録を出さない', () => otherRecordsStayHidden(browser, 'other'));
+    await test('6d', '戻すのに失敗した後で新しく作ったアカウントに、前の物が出ない', () => otherRecordsStayHidden(browser, 'failed-then-new'));
+    await test('6e', 'リンクの履歴と端末の記録が重ならず、消した文は戻らない', () => historyOnSameDevice(browser));
     await test('5a', '復元の失敗の後に同じ画面で作ったアカウントに、前の物が入らない', () => newAfterFailedRestore(browser, 'passkey'));
     await test('5b', 'パスキーを使わずに作っても同じ', () => newAfterFailedRestore(browser, 'plain'));
     await test('5c', '読み直してから作っても同じ', () => newAfterFailedRestore(browser, 'reload'));

@@ -180,6 +180,7 @@ async function decryptWith(key: CryptoKey, aad: string, rec: SealedRecord): Prom
 type Session = {
   account: string;
   fingerprint: string;
+  own: boolean;
   key: CryptoKey;
   /** The JSON text of each name of this account, as localStorage would hold it (null: none). */
   cache: Map<string, string | null>;
@@ -456,6 +457,17 @@ export async function checkAtRest(account: string): Promise<void> {
   await readStorage(account);
 }
 
+// Records sealed here from plain text in this run: opening them again says nothing about whose they were.
+const movedIn = new Set<string>();
+
+/**
+ * Whether the open account found records on this device that were already sealed with its key: it
+ * was here before. Plain records from before encryption may be anyone's, and do not count.
+ */
+export function openedOwnRecords() {
+  return !!cur?.own;
+}
+
 async function readAll(account: string, fingerprint: string, secret: Uint8Array, mine: number) {
   // Every record and plain copy is read before anything is written (moveIn writes).
   const { records, plains } = await readStorage(account).catch((e) => {
@@ -464,6 +476,7 @@ async function readAll(account: string, fingerprint: string, secret: Uint8Array,
   const key = await deriveKey(secret);
   const cache = new Map<string, string | null>();
   const unwritten: string[] = [];
+  let own = false;
   for (const name of SEALED_NAMES) {
     const k = keyFor(account, name);
     const plain = plains.get(k) ?? null;
@@ -482,8 +495,10 @@ async function readAll(account: string, fingerprint: string, secret: Uint8Array,
     if (readable) {
       // The encrypted record is the one that counts. A plain copy beside it is left over.
       cache.set(k, stored);
+      if (!movedIn.has(k)) own = true;
       if (plain !== null) removePlain(k);
     } else if (plain !== null) {
+      movedIn.add(k);
       cache.set(k, plain);
       if (await moveIn(key, k, plain)) removePlain(k);
       else unwritten.push(k);
@@ -491,7 +506,7 @@ async function readAll(account: string, fingerprint: string, secret: Uint8Array,
       cache.set(k, null);
     }
   }
-  const s: Session = { account, fingerprint, key, cache, dirty: new Set(), timer: undefined, chain: Promise.resolve(), born: forgets.get(account) ?? 0 };
+  const s: Session = { account, fingerprint, own, key, cache, dirty: new Set(), timer: undefined, chain: Promise.resolve(), born: forgets.get(account) ?? 0 };
   // What could not be written yet is tried again with the next write.
   for (const k of unwritten) s.dirty.add(k);
   if (mine !== latest) throw new ScopeClosed();
