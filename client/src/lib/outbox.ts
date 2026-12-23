@@ -82,18 +82,22 @@ export async function readCopy(find: () => Promise<Blob | null>): Promise<Uint8A
 export const photoLock = (account: string, localId: string) => `tegami-photo:${account}:${localId}`;
 
 /** Takes the lock of this name and returns the way to let it go. null (with ifAvailable): another tab holds it. */
-export function holdLock(name: string, ifAvailable = false): Promise<(() => Promise<void>) | null> {
+export function holdLock(name: string, ifAvailable = false, waitMs?: number): Promise<(() => Promise<void>) | null> {
   const locks = globalThis.navigator?.locks;
   if (!locks) return Promise.resolve(async () => {});
+  // Past `waitMs` the request is withdrawn (so it never takes the lock later) and the caller goes on without.
+  const giveUp = waitMs === undefined ? null : new AbortController();
+  const timer = giveUp && setTimeout(() => giveUp.abort(), waitMs);
   return new Promise((got) => {
     const done: Promise<void> = locks
-      .request(name, { ifAvailable }, (lock) => {
+      .request(name, giveUp ? { signal: giveUp.signal } : { ifAvailable }, (lock) => {
+        if (timer) clearTimeout(timer);
         if (!lock) return got(null);
         return new Promise<void>((release) => got(() => (release(), done)));
       })
       .then(
         () => {},
-        () => got(async () => {}), // Refused (a page that may not use locks): go on without one.
+        () => got(async () => {}), // Refused, or given up: go on without one.
       );
   });
 }
@@ -253,6 +257,8 @@ export type FollowTab<M extends Bubble> = {
   keep(list: Outgoing[], write: boolean): void;
   /** Shows the messages `update` makes of those on the screen, and stores them when `write` says so. */
   show(update: (prev: M[]) => M[], write: (shown: M[]) => boolean): Promise<void>;
+  /** How long to wait for the other tabs' turn before going on without it. */
+  lockWait?: number;
   /** Waits until what was saved from this tab is written. */
   written(): Promise<unknown>;
 };
@@ -267,11 +273,20 @@ function sameRows(a: { id: string }[], b: { id: string }[]) {
 /**
  * Takes in what another tab of this account put in the outbox or took out of it. One tab of an account at a
  * time reads, merges and writes, and nothing is written when that changes nothing. Without Web Locks (the
- * phone apps) there is no other tab.
+ * phone apps) there is no other tab. A tab that stands still is waited for only so long.
  */
 export async function followNotice<M extends Bubble>(told: FollowNotice, tab: FollowTab<M>) {
   if (!tab.alive() || told.account !== tab.account) return;
-  const release = await holdLock(`tegami-follow:${told.account}`);
+  // Before any wait: what was cancelled elsewhere is not sent from here, whatever happens to the rest.
+  if (told.cancelled) {
+    for (const id of told.cancelled) tab.dropped.add(id);
+    for (const id of told.gone) tab.tookOut.add(id);
+    const out = new Set([...told.gone, ...told.cancelled]);
+    if (tab.outbox.current.some((o) => out.has(o.id))) {
+      tab.keep(tab.outbox.current.filter((o) => !out.has(o.id)), false);
+    }
+  }
+  const release = await holdLock(`tegami-follow:${told.account}`, false, tab.lockWait ?? LOCK_WAIT_MS);
   try {
     await merge(told, tab);
   } finally {
@@ -336,11 +351,16 @@ async function merge<M extends Bubble>(told: FollowNotice, tab: FollowTab<M>) {
   if (writeBox || writeRows) await tab.written();
 }
 
+const LOCK_WAIT_MS = 5000;
+const JOB_WAIT_MS = 10_000;
+
 /**
  * Notices are taken in one at a time: each reads what is stored and writes over it. Nothing is sent while
  * one is waiting (a later one may cancel what an earlier one added); once all are in, `flush` runs once.
+ * A job that does not end is waited for only so long: the next one starts, and it merges into what is on
+ * the screen whenever it does end.
  */
-export function noticeQueue(flush: () => void) {
+export function noticeQueue(flush: () => void, jobWait = JOB_WAIT_MS) {
   let last: Promise<unknown> = Promise.resolve();
   let waiting = 0;
   let wanted = false;
@@ -353,14 +373,30 @@ export function noticeQueue(flush: () => void) {
     add(told: OutboxChange, job: () => Promise<unknown>) {
       waiting++;
       if (told.added.length) wanted = true;
-      last = last
-        .then(job)
-        .catch(() => {})
-        .then(() => {
-          if (--waiting || !wanted) return;
-          wanted = false;
-          flush();
-        });
+      last = last.then(
+        () =>
+          new Promise<void>((next) => {
+            let counted = false;
+            const over = () => {
+              if (counted) return;
+              counted = true;
+              clearTimeout(timer);
+              next();
+              if (--waiting || !wanted) return;
+              wanted = false;
+              flush();
+            };
+            const timer = setTimeout(over, jobWait);
+            void Promise.resolve()
+              .then(job)
+              .catch(() => {})
+              .then(() => {
+                // Ended after its time: what it added has not been sent by anyone yet.
+                if (counted && !waiting && told.added.length) flush();
+                over();
+              });
+          }),
+      );
       return last;
     },
   };

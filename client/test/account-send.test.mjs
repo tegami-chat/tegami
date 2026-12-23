@@ -29,9 +29,11 @@ Object.defineProperty(globalThis.navigator, 'locks', {
   value: {
     async request(name, options, callback) {
       if (typeof options === 'function') [callback, options] = [options, {}];
+      const aborted = new Promise((_, no) => options.signal?.addEventListener('abort', () => no(new DOMException('aborted', 'AbortError'))));
+      aborted.catch(() => {});
       while (held.has(name)) {
         if (options.ifAvailable) return callback(null);
-        await held.get(name);
+        await Promise.race([held.get(name), aborted]);
       }
       let free;
       held.set(name, new Promise((r) => (free = r)));
@@ -384,8 +386,9 @@ test('a photo copy that could not be read is told apart from one that is not the
 // ---------- notices from another tab, and sending ----------
 
 /** A tab's screen over records shared with the other tabs (`disk`), with a queue of notices and a sender. */
-function screenTab(disk, box = [], rows = []) {
+function screenTab(disk, box = [], rows = [], limits = {}) {
   const t = {
+    lockWait: limits.lock,
     rows,
     sent: [],
     flushes: 0,
@@ -393,7 +396,7 @@ function screenTab(disk, box = [], rows = []) {
     account: 'main',
     alive: () => true,
     peek: async (name) => disk[name] ?? null,
-    written: async () => {},
+    written: async () => true,
     outbox: { current: box },
     tookOut: new Set(),
     dropped: new Set(),
@@ -413,7 +416,7 @@ function screenTab(disk, box = [], rows = []) {
     t.flushes++;
     t.sent.push(...t.outbox.current.map((o) => o.id));
   };
-  t.queue = O.noticeQueue(t.flush);
+  t.queue = O.noticeQueue(t.flush, limits.job);
   t.take = (told) => t.queue.add(told, () => O.followNotice(told, t));
   return t;
 }
@@ -480,6 +483,58 @@ test('two tabs following at once keep the rows of both', async () => {
   }
   await Promise.all([one.take(notice({ added: ['two'] })), two.take(notice({ added: ['one'] }))]);
   assert.deepEqual(JSON.parse(shared.messages).map((m) => m.id), ['one', 'two']);
+});
+
+// ---------- a tab that stands still does not stop the sending of the others ----------
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const never = () => new Promise(() => {});
+const short = { lock: 30, job: 80 };
+
+test('sending goes on while another tab holds the lock and stands still', async () => {
+  let release;
+  void navigator.locks.request('tegami-follow:main', () => new Promise((r) => (release = r)));
+  const t = screenTab(disk(), [], [], short);
+  void t.take(added('x'));
+  t.flush();
+  await sleep(300);
+  const sent = [...t.sent];
+  release();
+  await sleep(20);
+  // The wait was given up: nothing takes the lock later and keeps it.
+  const free = await navigator.locks.request('tegami-follow:main', { ifAvailable: true }, (lock) => !!lock);
+  assert.deepEqual(sent, ['x']);
+  assert.equal(free, true);
+});
+
+test('sending goes on when a read never returns, without what was cancelled', async () => {
+  const t = screenTab(disk(), [item('x'), item('y')], [message('x'), message('y')], short);
+  t.peek = never;
+  void t.take(notice({ gone: ['x'], cancelled: ['x'] }));
+  t.flush();
+  await sleep(300);
+  assert.deepEqual(t.sent, ['y']);
+});
+
+test('sending goes on when a write is never done', async () => {
+  const t = screenTab(disk(), [item('x')], [message('x')], short);
+  t.written = never;
+  void t.take(added('x'));
+  t.flush();
+  await sleep(300);
+  assert.deepEqual(t.sent, ['x']);
+});
+
+test('a job that ends after its time was up is not counted twice', async () => {
+  let flushes = 0;
+  const queue = O.noticeQueue(() => flushes++, 40);
+  void queue.add(notice({}), () => sleep(60));
+  void queue.add(notice({}), never);
+  await sleep(70);
+  assert.equal(queue.hold(), true);
+  await sleep(100);
+  assert.equal(queue.hold(), false);
+  assert.equal(flushes, 1);
 });
 
 await chain;
