@@ -85,6 +85,7 @@ type TestOpts = {
   senderBytes?: number; // ENVELOPE_BYTES_PER_KEY_PER_DAY
   treeBytes?: number; // ENVELOPE_BYTES_PER_TREE_PER_DAY
   dbSize?: number; // DB_NEARLY_FULL_BYTES
+  rowsRead?: number; // 1: a NOTICE with rows read
   newKeySeconds?: number; // NEW_KEY_SECONDS
   friendPair?: number; // FRIEND_PUSH_PER_PAIR burst
   friendHour?: number; // FRIEND_PUSH_PER_HOUR burst
@@ -490,6 +491,8 @@ export class Relay extends DurableObject<Env> {
     } catch {
       // Already there.
     }
+    // For the count of these envelopes.
+    this.sql.exec('CREATE INDEX IF NOT EXISTS events_open ON events (p) WHERE open = 1');
     // When an envelope with an expiration tag (NIP-40) may be deleted: call signals, moving an
     // account, AI requests. The privacy policy promises these are gone after their time.
     try {
@@ -1428,7 +1431,9 @@ export class Relay extends DurableObject<Env> {
       if (!this.pairDay.take(att.pubkey + p, att.testLimit ?? PAIR_PER_DAY)) return reply(false, 'rate-limited: too many messages to this recipient today');
     }
     if (open && p !== att.pubkey) {
-      const fromOpen = this.sql.exec('SELECT COUNT(*) AS n FROM events WHERE p = ? AND open = 1', p).one().n as number;
+      const count = this.sql.exec('SELECT COUNT(*) AS n FROM events WHERE p = ? AND open = 1', p);
+      const fromOpen = count.one().n as number;
+      if (att.t?.rowsRead) this.notice(ws, `test: rows read ${count.rowsRead}`);
       if (fromOpen >= MAX_OPEN_MAILBOX) return reply(false, 'rate-limited: the recipient has too many waiting messages');
     }
     // Written to by no one the recipient wrote to today: such envelopes may take only part of the mailbox, so
