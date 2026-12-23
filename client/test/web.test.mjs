@@ -5181,6 +5181,62 @@ async function main() {
       await a.context.close();
     });
 
+    await test('すべての友だちAIを再開する on a device with a right clock counts as later than a stop from a device 10 minutes ahead', async () => {
+      const a = await person(browser, 'あおい');
+      const ai = await fakeAi(a);
+      // From here on this device's clock is 10 minutes ahead.
+      await a.context.addInitScript((ahead) => {
+        const Real = Date;
+        const now = Real.now.bind(Real);
+        globalThis.Date = class extends Real {
+          constructor(...args) {
+            if (args.length) super(...args);
+            else super(now() + ahead);
+          }
+          static now() {
+            return now() + ahead;
+          }
+        };
+      }, 600_000);
+      await a.page.goto(ORIGIN + '/');
+      await waitOpen(a.page);
+      await a.page.goto(ORIGIN + '/settings/devices');
+      await a.page.getByText('ほかの端末でも使う').click();
+      await waitText(a.page, 'まで有効です');
+      const moveLink = (await text(a.page)).match(/http:\/\/localhost:\d+\/link#k=[A-Za-z0-9_-]+/)?.[0];
+      assert(moveLink, 'no link on the settings screen');
+      const b = await newUser(browser);
+      await b.page.goto(moveLink);
+      await waitText(b.page, 'アカウントを受け取りました');
+      await button(b.page, 'この端末で使う').click();
+      await waitOpen(b.page);
+      await waitText(b.page, 'クロード');
+
+      await a.page.goto(ORIGIN + '/ai');
+      // Pressed several times in a row: each one counts a second later than the last, faster than the clock.
+      for (let i = 0; i < 4; i++) {
+        await button(a.page, 'すべての友だちAIを止める').click();
+        await button(a.page, 'すべての友だちAIを再開する').click();
+      }
+      await button(a.page, 'すべての友だちAIを止める').click();
+      const stops = await inboxOf(ai.sk, (rs) => rs.filter((r) => r.kind === 25069 && JSON.parse(r.content).stop === true).length >= 5);
+      const stoppedAt = Math.max(...stops.filter((r) => r.kind === 25069 && JSON.parse(r.content).stop).map((r) => JSON.parse(r.content).at));
+      assert(stoppedAt > Date.now() / 1000 + 500, `the first device's clock is not ahead: ${stoppedAt}`);
+
+      // The other device hears of the stop from the first, and resumes at once.
+      await b.page.goto(ORIGIN + '/ai');
+      // Opening the address again locks this device's key: unlock.
+      await button(b.page, 'ロックを解除').click();
+      // The other device has what the first wrote down (sent a moment after the last press).
+      await b.page.waitForTimeout(5000);
+      await button(b.page, 'すべての友だちAIを再開する').click();
+      const all = await inboxOf(ai.sk, (rs) => rs.filter((r) => r.kind === 25069 && JSON.parse(r.content).stop === false).length >= 5);
+      const resumedAt = Math.max(...all.filter((r) => r.kind === 25069 && !JSON.parse(r.content).stop).map((r) => JSON.parse(r.content).at));
+      assert(resumedAt > stoppedAt, `the resume (${resumedAt}) counts as before the stop (${stoppedAt})`);
+      await a.context.close();
+      await b.context.close();
+    });
+
     /** What an AI got, with the envelope's lifetime in seconds: [{ rumor, ttl }]. */
     const envelopesOf = async (secret) => {
       const me = getPublicKey(secret);

@@ -3928,13 +3928,23 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   );
 
   /**
+   * The time a stop or a resume said now carries (unix seconds): now, and always after the last one
+   * this device knows, also one another device of mine made. A device whose clock runs ahead would
+   * otherwise stay in front of this one, and the resume would not count until the gap had passed.
+   */
+  const nextStopAt = useCallback(() => {
+    const known = Math.max(load<number>(k('ai.stoppedAt'), 0), Math.floor((ledgerRef.current?.['p:stopped']?.at ?? 0) / 1000));
+    return Math.max(Math.floor(Date.now() / 1000), known + 1);
+  }, []);
+
+  /**
    * Tells every one of my AIs to stop (true) or that it may go on (false): AI_STOP_KIND, for
    * that AI only, kept by the relay like messages (not expiring) so an AI whose computer was
    * off hears it when it comes back. The newest `at` wins on the AI's side.
    */
   const tellMyAis = useCallback(
     async (stop: boolean) => {
-      const at = Math.floor(Date.now() / 1000);
+      const at = nextStopAt();
       // Written down first, so it holds even when no relay is connected; each AI is told below (and again by the effect after this).
       save(k('ai.stopped'), stop);
       save(k('ai.stoppedAt'), at);
@@ -3948,7 +3958,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       if (stop) for (const c of mine) takeStop(c.pubkey);
       await Promise.all(mine.map((c) => tellStop(c.pubkey, stop, at)));
     },
-    [secret, tellStop],
+    [secret, tellStop, nextStopAt],
   );
 
   /**
@@ -4019,7 +4029,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     for (const c of contacts) {
       if (!isMyAi(c)) continue;
       const before = told()[`block:${c.pubkey}`];
-      const at = Math.max(Math.floor(Date.now() / 1000), Math.abs(before ?? 0) + 1);
+      const at = Math.max(nextStopAt(), Math.abs(before ?? 0) + 1);
       if (blocked.includes(c.pubkey)) {
         // Kept before it is sent: unblocking while it is on the way still says to go on.
         if (before !== undefined && before > 0) continue;
@@ -4219,6 +4229,11 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     (section: Section, lists: AccountLists) => {
       if (!loaded || !secret) return;
       const r = stamp(ledgerRef.current, section, lists, Date.now());
+      // A stop or a resume made here is not written down as earlier than what the AIs were told
+      // (nextStopAt may be ahead of this clock): my other devices count the next one from this.
+      const stopped = r.ledger['p:stopped'];
+      const said = load<number>(k('ai.stoppedAt'), 0) * 1000;
+      if (stopped && stopped !== ledgerRef.current?.['p:stopped'] && stopped.at < said) r.ledger['p:stopped'] = { ...stopped, at: said };
       if (r.changed) {
         ledgerRef.current = r.ledger;
         save(k('sync'), r.ledger);
