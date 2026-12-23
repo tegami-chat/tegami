@@ -504,6 +504,20 @@ export class Agent {
     // Defaults under what is on disk: saveState writes only the keys that changed, so a state.json
     // can lack `replied` (it stayed at its default) and must still read as an empty list.
     this.state = { lastRead: 0, replied: [], ...this.vault.read('state.json', {}) };
+    // Before the copy for comparing is taken: a default put in later looks like a change of this
+    // program's, and would be written over what another one saved meanwhile.
+    this.state.peerAis ??= {};
+    this.state.peerCount ??= {};
+    this.state.groups ??= {};
+    // Messages sent a day to one chat, and talks with other AIs (two-AI limits).
+    this.state.sendCount ??= {};
+    this.state.aiTalk ??= {};
+    // People this AI has sent a reply to (by its own key, or the owner pressed 送る), and the asks
+    // still waiting for the owner: id -> { peer, at }. Only the people and the times, never the words.
+    this.state.sentTo ??= {};
+    this.state.holds ??= {};
+    // People who said "do not let an AI read what I write" in their profile card, with when.
+    this.state.noai ??= {};
     this.stateBase = snapshot(this.state);
     if (this.state.lastRead > now) {
       this.state.lastRead = now - 1;
@@ -535,18 +549,6 @@ export class Agent {
     this.waiters = new Map();
     // The owner's friends, as the owner's app last handed them over (memory only).
     this.ownerFriends = [];
-    this.state.peerAis ??= {};
-    this.state.peerCount ??= {};
-    this.state.groups ??= {};
-    // Messages sent a day to one chat, and talks with other AIs (two-AI limits).
-    this.state.sendCount ??= {};
-    this.state.aiTalk ??= {};
-    // People this AI has sent a reply to (by its own key, or the owner pressed 送る), and the asks
-    // still waiting for the owner: id -> { peer, at }. Only the people and the times, never the words.
-    this.state.sentTo ??= {};
-    this.state.holds ??= {};
-    // People who said "do not let an AI read what I write" in their profile card, with when.
-    this.state.noai ??= {};
     // Other people's AIs already asked about (so one AI writing many times asks the owner once an hour).
     this.peerAsked = new Map();
     // Their messages wait here (memory only) until the owner's app answers.

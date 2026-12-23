@@ -166,6 +166,19 @@ try {
     check('asked by one program, granted to the other: both keep it', granted(second) && granted(s.start()) ? [] : ['lost']);
   }
   {
+    // Two programs started on a state.json that names no other AI yet.
+    const s = setup();
+    const first = s.start();
+    const second = s.start();
+    first.receive(s.grant(now() - 5));
+    second.refreshState(true);
+    const bad = granted(second) ? [] : ['not seen by the second'];
+    second.state.lastRead = 1;
+    second.saveState();
+    if (!granted(s.start())) bad.push('written over');
+    check('two programs on a new state.json: the first permission is kept', bad);
+  }
+  {
     const s = setup();
     const t = now();
     const older = s.grant(t - 100, 50);
