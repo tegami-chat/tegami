@@ -14,6 +14,7 @@
 //   localhost 以外の名前は引けないようにした Chrome を使う。Google Chrome が要る（CHROME_PATH で変えられる）。
 
 import { spawn } from 'node:child_process';
+import { register } from 'node:module';
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
@@ -137,6 +138,8 @@ const FAULTS = () => {
       window.__refused = (window.__refused || 0) + 1;
       throw new DOMException('full', 'QuotaExceededError');
     }
+    // 鍵を保存する時点で、復旧の設定があるか。開いた後は別の端末との同期でも作られるので、ここで見る。
+    if (this === localStorage && (k === 'tegami.vault' || k === 'tegami.device')) window.__recoveryAtKey = this.getItem('tegami.recovery') !== null;
     return setItem.call(this, k, v);
   };
   // 端末の鍵で秘密鍵（32バイト）を包んだ回数。window.__slowVault の間は、そこを遅くする。
@@ -816,6 +819,23 @@ async function failedCreate(browser) {
   assert(await p.evaluate(() => localStorage.getItem('tegami.codeUnsaved') === null), '鍵が無いのに、コードの控え待ちが残った');
 }
 
+/** src/lib/recovery.ts を、この試験の中で読む。 */
+let recovery;
+function recoveryLib() {
+  if (!recovery) {
+    register(
+      'data:text/javascript,' +
+        encodeURIComponent(`export async function resolve(spec, ctx, next) {
+  if (spec === 'react-native') return { url: 'data:text/javascript,export const Platform={OS:"web"}', shortCircuit: true };
+  if (spec.startsWith('.') && !/\\.(ts|mjs|js)$/.test(spec)) return next(spec + '.ts', ctx);
+  return next(spec, ctx);
+}`),
+    );
+    recovery = import('../src/lib/recovery.ts');
+  }
+  return recovery;
+}
+
 /** 復旧コードのあるアカウントを別の端末で作り、この端末の最初の画面でコードを入れる。 */
 async function restoring(browser, prf) {
   const a = await newUser(browser, { prf: true });
@@ -829,11 +849,22 @@ async function restoring(browser, prf) {
   const { page: p } = await newUser(browser, { prf });
   await p.getByRole('button', { name: '復旧コードを入力', exact: true }).click();
   await p.getByPlaceholder('復旧コード', { exact: true }).fill(code);
+  // 戻す控えから、控えの中の復旧コードを抜く。復旧の設定は、入れたコードの鍵だけで残ることになる。
+  await p.route('**/backup/*', async (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    const res = await route.fetch();
+    if (!res.ok()) return route.fulfill({ response: res });
+    const { deriveKeys, openBackup, sealBackup } = await recoveryLib();
+    const keys = await deriveKeys(code);
+    const bundle = await openBackup(keys, await res.text());
+    delete bundle.sync?.['r:code'];
+    await route.fulfill({ response: res, body: await sealBackup(keys, bundle) });
+  });
   await button(p, '復旧する').click();
   await button(p, 'この端末で使う').waitFor();
   return p;
 }
-const recoveryKept = (p) => p.evaluate(() => localStorage.getItem('tegami.recovery') !== null);
+const recoveryKept = (p) => p.evaluate(() => window.__recoveryAtKey === true);
 
 async function restoreRetried(browser) {
   const p = await restoring(browser, true);
