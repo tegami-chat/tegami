@@ -21,6 +21,8 @@ import { DRAFT_DETAIL, OTHERS_WARNING, parseInvite, shortId } from './lib.mjs';
 
 const text = (value) => ({ content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }] });
 
+const NOT_SHOWN = 'Stopped by your owner. Messages are not shown until they resume you.';
+
 export async function startMcp(agent, { check = async () => ({ verdict: 'ASK_OWNER', reason: 'no check was set up' }) } = {}) {
   const server = new McpServer({ name: 'tegami', version: '0.1.0' });
   const nameOf = (pubkey) =>
@@ -100,6 +102,8 @@ export async function startMcp(agent, { check = async () => ({ verdict: 'ASK_OWN
     },
     async ({ with: who, all, limit }) => {
       await agent.connect();
+      // Stopped: nothing is handed over, and nothing is marked read.
+      if (agent.stopped) return text(NOT_SHOWN);
       const peer = who ? agent.contact(who)?.pubkey : undefined;
       if (who && !peer) return text(`Unknown contact: ${who}`);
       const since = all ? 0 : agent.state.lastRead;
@@ -173,6 +177,7 @@ export async function startMcp(agent, { check = async () => ({ verdict: 'ASK_OWN
     },
     async () => {
       const friends = await agent.ownerContacts(60_000).catch((e) => e);
+      if (agent.stopped) return text(NOT_SHOWN);
       if (friends instanceof Error) return text(friends.message);
       if (!friends) return text("The owner's app did not hand over the friend list (not allowed, or no answer).");
       return text(friends.map((f) => ({ name: f.name })));
@@ -227,12 +232,12 @@ export async function startMcp(agent, { check = async () => ({ verdict: 'ASK_OWN
     async ({ seconds }) => {
       await agent.connect();
       const deadline = Date.now() + (seconds ?? 60) * 1000;
-      while (Date.now() < deadline) {
+      while (!agent.stopped && Date.now() < deadline) {
         const m = await agent.nextIncoming(deadline - Date.now());
         if (!m) break;
-        if (readable(m)) return text(view(m));
+        if (!agent.stopped && readable(m)) return text(view(m));
       }
-      return text('No new message.');
+      return text(agent.stopped ? NOT_SHOWN : 'No new message.');
     },
   );
 
