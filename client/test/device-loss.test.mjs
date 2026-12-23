@@ -409,6 +409,80 @@ test('H1 clearing unused accounts still removes one that nothing has open', asyn
   assert.deepEqual(storedList(), ['main']);
 });
 
+// ---------- H2 / H3: the second look and what happens during it ----------
+
+test('H2 an account switched to (still locked) and removed in another tab is noticed', async () => {
+  const p = await page('h2a', 'main');
+  p.A.closeAtRest();
+  storeList('main', [...two(), entry(Y)]); // being added in another tab: no key yet
+  p.fire();
+  ls.set(`tegami@${Y}.vault`, '{"x":1}');
+  p.acc.switchAccount(Y);
+  ls.delete(`tegami@${Y}.vault`);
+  storeList('main', two());
+  p.fire();
+  await sleep(1300);
+  p.acc.describeAccount('yy', 'Y');
+  assert.equal(p.reloads, 1);
+  assert.deepEqual(storedList(), ['main', B]);
+});
+
+test('H2 the same for a key that was there when the page loaded', async () => {
+  const p = await page('h2b', 'main');
+  p.A.closeAtRest();
+  p.acc.switchAccount(B);
+  removeKeys();
+  storeList('main', [entry('main', 'aa')]);
+  p.fire();
+  await sleep(1300);
+  assert.equal(p.reloads, 1);
+  assert.deepEqual(storedList(), ['main']);
+});
+
+test('H3 an account logged out during the second look stays out when the look comes to nothing', async () => {
+  const p = await page('h3a', 'main');
+  const vault = ls.get('tegami.vault');
+  ls.delete('tegami.vault');
+  storeList('main', two());
+  p.fire();
+  await sleep(200);
+  await p.acc.removeAccountHere(B);
+  ls.set('tegami.vault', vault);
+  await sleep(1300);
+  assert.deepEqual([storedList(), p.acc.accounts().list.map((a) => a.id), p.reloads], [['main'], ['main'], 0]);
+});
+
+test('H3 an account added during the second look is stored, and the removed one is not', async () => {
+  const p = await page('h3b', B);
+  removeKeys();
+  storeList('main', [entry('main', 'aa')]);
+  p.fire();
+  await sleep(100);
+  p.acc.addAccount(Y);
+  await sleep(1400);
+  assert.deepEqual([storedList(), JSON.parse(ls.get(INDEX)).current, p.acc.accounts().current], [['main', Y], Y, Y]);
+  assert.deepEqual(idbOf(B), []);
+});
+
+test('H3 the account switched to during the second look is looked at too, and it ends', async () => {
+  const p = await page('h3c', B);
+  removeKeys();
+  storeList('main', [entry('main', 'aa')]);
+  p.fire();
+  await sleep(100);
+  p.acc.switchAccount('main');
+  await sleep(100);
+  ls.delete('tegami.vault');
+  ls.set(`tegami@${Y}.vault`, '{"x":1}');
+  storeList(Y, [entry(Y, 'yy')]);
+  p.fire();
+  await sleep(2600);
+  assert.equal(p.reloads, 1);
+  assert.deepEqual(storedList(), [Y]);
+  await sleep(1300);
+  assert.equal(p.reloads, 1);
+});
+
 // ---------- H5: a secret key counts as kept only once it reads back ----------
 
 /** Runs `fn` with storage full for one name. */
