@@ -1,7 +1,7 @@
 // The lock file of a watcher holds a process number, and that number is given out again: a program
 // that started after the lock was written is not the watcher. Run: node test/lock.test.mjs
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import { tmpdir } from 'node:os';
@@ -53,12 +53,24 @@ setInterval(() => {}, 1000);
     for (let round = 0; round < 5; round++) {
       if (stale) written(30);
       else rmSync(lock, { force: true });
-      const children = [0, 1, 2, 3].map(() => spawn(process.execPath, [child, lock], { stdio: ['ignore', 'pipe', 'inherit'] }));
-      const said = await Promise.all(children.map((c) => new Promise((r) => (c.stdout.once('data', (d) => r(String(d).trim())), c.once('exit', () => r('failed'))))));
+      const children = [0, 1, 2, 3].map(() => spawn(process.execPath, [child, lock], { stdio: ['ignore', 'pipe', 'pipe'] }));
+      const closed = children.map((c) => new Promise((r) => c.once('close', (code, signal) => r({ code, signal }))));
+      const said = await Promise.all(
+        children.map((c, i) => {
+          let err = '';
+          c.stderr.on('data', (d) => (err += d));
+          return new Promise((r) => {
+            c.stdout.once('data', (d) => r(String(d).trim()));
+            // close: everything it wrote has arrived.
+            closed[i].then(({ code, signal }) => r(`failed: exit ${code}, signal ${signal}, ${err}`));
+          });
+        }),
+      );
       took = Math.max(took, said.filter((s) => s === 'took').length);
-      if (said.some((s) => s === 'failed') || !said.includes('took')) took = 99;
+      for (const s of said) if (s.startsWith('failed')) console.log(s);
+      if (said.some((s) => s.startsWith('failed')) || !said.includes('took')) took = 99;
       for (const c of children) c.kill();
-      await Promise.all(children.map((c) => (c.exitCode !== null || c.signalCode !== null ? null : new Promise((r) => c.once('exit', r)))));
+      await Promise.all(closed);
     }
     check(`${what}, four starts at once: only one takes it`, took === 1);
   }
@@ -175,8 +187,9 @@ setInterval(() => {}, 1000);
         rmSync(`${lock}.claim`, { force: true });
       }
     }
-    writeFileSync(lock, String(other.pid));
   }
+
+  writeFileSync(lock, String(other.pid));
 
   other.kill();
   await new Promise((r) => other.once('exit', r));
