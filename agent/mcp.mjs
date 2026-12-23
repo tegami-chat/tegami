@@ -31,7 +31,7 @@ export async function startMcp(agent, { check = async () => ({ verdict: 'ASK_OWN
       : (agent.contacts.find((c) => c.pubkey === pubkey)?.name ?? agent.state.peerAis[pubkey]?.name ?? agent.ownerFriends.find((f) => f.pubkey === pubkey)?.name ?? shortId(pubkey));
   // A chat is known when it is with a contact, with another person's AI the owner allowed, or a
   // group whose every member said yes to this AI. Anything else is only counted.
-  const known = (room) => agent.known(room) || room.split(',').every((k) => agent.contacts.some((c) => c.pubkey === k));
+  const known = (room) => agent.known(room) || (!room.includes(',') && agent.contacts.some((c) => c.pubkey === room));
   /**
    * Whether the AI may read this message here. trusted: the writer is someone the AI trusts (the
    * owner) in a 1:1 chat or their own message. The rest needs the owner to open it.
