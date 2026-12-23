@@ -11,6 +11,7 @@ import { getPendingMove } from '@/lib/move';
 import { accounts, accountWithKey, adding, cancelAdd, readyAccounts } from '@/lib/accounts';
 import { useInsets } from '@/lib/insets';
 import { RELAYS } from '@/lib/relays';
+import { openScope } from '@/lib/storage';
 import { useTegami } from '@/lib/tegami';
 import { restoreFromCode, setRestoredKeys, takeRestoredKeys } from '@/lib/recovery';
 import { restoreWithPasskey } from '@/lib/passkey-login';
@@ -66,10 +67,15 @@ export function Gate({ locked }: { locked: boolean }) {
   // The lock screen's way out: this device forgets the account (the key is not open, so no recovery code can be shown).
   const [loggingOut, setLoggingOut] = useState(false);
 
+  // The account this screen was opened for. What waits below (the relay, a passkey) can end after a switch
+  // (cancelling an added account): then it changes nothing.
+  const [scope] = useState(openScope);
+
   async function restore() {
     setRestoring('checking');
     try {
       const { bundle, keys } = await restoreFromCode(code);
+      if (!scope.alive()) return;
       if (locked) {
         // The lock screen of an account: only a code for this very account opens it.
         try {
@@ -118,13 +124,22 @@ export function Gate({ locked }: { locked: boolean }) {
   const [loginPasskey, setLoginPasskey] = useState<Ceremony | null>(null);
   const [loginFailed, setLoginFailed] = useState<null | 'guide' | 'network'>(null);
 
+  /** Switched away while waiting: no error is carried to the next screen, nor the note that an account came in. */
+  function dropped() {
+    if (scope.alive()) return false;
+    arrival.moved = false;
+    return true;
+  }
+
   async function login() {
     setBusy(true);
     setFailed(false);
     setLoginFailed(null);
     try {
       const passkey = await evaluateBoth();
+      scope.check();
       const r = await restoreWithPasskey(passkey.prf2);
+      scope.check();
       if (!r.ok) {
         setLoginFailed(r.reason === 'network' ? 'network' : 'guide');
         return;
@@ -139,6 +154,7 @@ export function Gate({ locked }: { locked: boolean }) {
       }
       await start(r.bundle, passkey);
     } catch (e) {
+      if (dropped()) return;
       if (e instanceof PasskeyUnsupportedError) setLoginFailed('guide');
       else if (!isCancel(e)) setFailed(true);
     } finally {
@@ -159,6 +175,7 @@ export function Gate({ locked }: { locked: boolean }) {
       }
       await (locked ? unlock() : start(moved, loginPasskey ?? undefined));
     } catch (e) {
+      if (dropped()) return;
       if (e instanceof PasskeyUnsupportedError && !locked) setUnsupported(true);
       else if (!isCancel(e)) setFailed(true);
       if (locked) setMissed(true);
@@ -241,7 +258,9 @@ export function Gate({ locked }: { locked: boolean }) {
           )}
           <Pressable style={s.secondary} onPress={() => {
               if (moved) arrival.moved = true;
-              void startWithoutPasskey(moved);
+              startWithoutPasskey(moved).catch((e) => {
+                if (!dropped()) throw e;
+              });
             }} disabled={busy} role="button">
             <Text style={s.secondaryText}>パスキーを使わずに始める</Text>
           </Pressable>
