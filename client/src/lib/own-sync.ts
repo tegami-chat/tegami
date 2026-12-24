@@ -148,6 +148,14 @@ export function stampAll(ledger: Ledger | null, lists: AccountLists, at: number)
   return next ?? {};
 }
 
+/**
+ * A group deleted on this device, so that taking back an older backup here does not bring it back.
+ * Kept on this device only. Old groups get the same from stamp(); Tegami groups have no other entry.
+ */
+export function groupRemoved(ledger: Ledger | null, id: string, at: number): Ledger {
+  return { ...(ledger ?? {}), [`g:${id}`]: { at, local: true } };
+}
+
 /** Whether entry a wins over entry b: the later time, and on the same time a fixed order of the values. */
 function wins(a: Entry, b: Entry) {
   if (a.at !== b.at) return a.at > b.at;
@@ -391,10 +399,21 @@ export type DeviceCopy = { contacts: Contact[]; groups: Group[]; blocked: string
  * take the newer of the two ledgers. What neither ledger records stays. When one side has no ledger,
  * the backup stands (with what only the device has), with the blocks of both and the narrower AI switches.
  */
-export function joinDevice<T extends { contacts: Contact[]; groups: Group[]; blocked?: string[]; ai?: AiPermissions; stamps?: { sha256: string }[]; sync?: unknown }>(moved: T, device: DeviceCopy): T {
+export function joinDevice<T extends { contacts: Contact[]; groups: Group[]; blocked?: string[]; ai?: AiPermissions; stamps?: { sha256: string }[]; sync?: unknown }>(
+  moved: T,
+  device: DeviceCopy,
+): T & { localMarks?: Ledger } {
   const has = new Set((moved.stamps ?? []).map((s) => s.sha256));
   const stamps = [...device.stamps.filter((s) => !has.has(s.sha256)), ...(moved.stamps ?? [])] as T['stamps'];
-  const base = { ...withDeviceOnly(moved, device), stamps };
+  // What this device deleted and has not been given again. The marks stay its own: they are not sent,
+  // so no other device loses a group by them.
+  const onDevice = new Set(device.groups.map((g) => g.id));
+  const localMarks = Object.fromEntries(
+    Object.entries(device.ledger ?? {}).filter(([key, e]) => key.startsWith('g:') && e.local && e.v === undefined && !onDevice.has(key.slice(2))),
+  );
+  const kept = (groups: Group[]) => groups.filter((g) => !localMarks[`g:${g.id}`]);
+  const added = withDeviceOnly(moved, device);
+  const base = { ...added, groups: kept(added.groups), stamps, localMarks };
   // Which side is newer cannot be told then: what either blocks stays blocked, and AI gets the less of the two.
   if (!moved.sync || !device.ledger)
     return { ...base, blocked: [...new Set([...(moved.blocked ?? []), ...device.blocked])], ai: narrowerAi(cleanAiPermissions(moved.ai), device.ai) };
@@ -417,7 +436,8 @@ export function joinDevice<T extends { contacts: Contact[]; groups: Group[]; blo
     contacts: union(device.contacts, moved.contacts, (c) => c.pubkey),
     groups: union(device.groups, moved.groups, (g) => g.id),
   });
-  return { ...base, contacts: lists.contacts, groups: lists.groups, blocked: lists.blocked, ai: lists.ai, sync: shareable(ledger) };
+  for (const [key, mark] of Object.entries(localMarks)) if (ledger[key]?.v === undefined) ledger[key] = mark;
+  return { ...base, contacts: lists.contacts, groups: kept(lists.groups), blocked: lists.blocked, ai: lists.ai, sync: shareable(ledger) };
 }
 
 /** The AI mark setting that a ledger carries (marked for everyone when it says nothing). */

@@ -452,4 +452,22 @@ test('taking back a backup: every field of a friend and of a group stays', () =>
   assert.deepEqual(S.materialize(ledger, then).contacts, [friend]);
 });
 
+test('taking back a backup: a group deleted here stays deleted, and no other device loses one', () => {
+  const tegami = { id: 'g-abc', gid: 'abc', name: 'ぐる', members: [X, Y] };
+  const old = { id: `${X},${Y}`, name: 'ふる', members: [X, Y] };
+  const then = lists({ groups: [tegami, old] });
+  const ledger = all(null, then, 1000);
+  const moved = { contacts: [], groups: [tegami, old], blocked: [], ai: EMPTY_AI, sync: S.ledgerForBundle(ledger) };
+  const mark = { at: 2000, local: true };
+  const device = { ...lists(), stamps: [], ledger: { ...ledger, 'g:g-abc': mark, [`g:${old.id}`]: mark } };
+  const got = S.joinDevice(moved, device);
+  assert.deepEqual(got.groups, [], 'a deleted group is back');
+  assert.ok(!(`g:${old.id}` in got.sync), 'the deletion is sent to the other devices');
+  assert.deepEqual(got.localMarks, { 'g:g-abc': mark, [`g:${old.id}`]: mark }, 'the next restore would bring them back');
+  // A group I was added to again since is on the device, and stays.
+  assert.deepEqual(S.joinDevice(moved, { ...device, groups: [tegami] }).groups, [tegami]);
+  // Without the backup's record of changes too.
+  assert.deepEqual(S.joinDevice({ ...moved, sync: undefined }, device).groups.filter((g) => g.gid), []);
+});
+
 console.log(`${n} passed`);

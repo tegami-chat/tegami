@@ -117,6 +117,8 @@ import {
   type Ledger,
   type Section,
   joinDevice,
+  groupRemoved,
+  isTegamiGroup,
 } from './own-sync';
 import { arrival, bundleSecret, cleanStamps, sendTransfer, type Bundle } from './transfer';
 import { disablePush, enablePush, refreshPush, replaceSubscription, watchPushToken, type PushState } from './push';
@@ -1617,7 +1619,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   // An account restored with a recovery code keeps recovery on with the same code.
   // restored: the keys of the code the account was restored with. wrap: this device's new passkey's wrapped
   // code, put on the relay once the backup upload goes through.
-  const adopt = useCallback(async (moved: Bundle, sk: Uint8Array, restored: RecoveryKeys | null, wrap?: { id: string; body: string }, same = false) => {
+  const adopt = useCallback(async (moved: Bundle & { localMarks?: Ledger }, sk: Uint8Array, restored: RecoveryKeys | null, wrap?: { id: string; body: string }, same = false) => {
     save(k('myName'), moved.myName);
     save(k('contacts'), moved.contacts);
     save(k('groups'), moved.groups);
@@ -1644,6 +1646,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     // When each item last changed, so later changes on my other devices merge in correctly.
     // Without it (an older version), what came along counts as the oldest state.
     ledgerRef.current = moved.sync ? cleanEntries(moved.sync) : null;
+    if (moved.localMarks && Object.keys(moved.localMarks).length) ledgerRef.current = { ...ledgerRef.current, ...moved.localMarks };
     // My「自分のメッセージを相手のAIに読ませない」comes along in the ledger (lib/ai-optout.ts).
     replaceChatReadTable(chatReadFromLedger(ledgerRef.current));
     replaceAiMark(aiMarkFromLedger(ledgerRef.current));
@@ -2937,10 +2940,17 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     },
     [me, putGroup, addMessage, groupNameOf],
   );
+  /** A Tegami group taken off this device: noted, so that an older backup taken back here does not bring it back. */
+  const noteGroupRemoved = useCallback((id: string) => {
+    if (!isTegamiGroup({ id })) return;
+    ledgerRef.current = groupRemoved(ledgerRef.current, id, Date.now());
+    save(k('sync'), ledgerRef.current);
+  }, []);
   /** Takes out a group left on another device, with its chat. */
   const dropGroup = useCallback(
     (g: Group, until?: number) => {
       deleteChatRef.current(g.id, until);
+      noteGroupRemoved(g.id);
       groupsRef.current = groupsRef.current.filter((x) => x.id !== g.id);
       saveGroups((prev) => prev.filter((x) => x.id !== g.id));
     },
@@ -2977,6 +2987,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         // My copy goes too, so my other devices leave as well. The chat is gone here at once.
         saveBox([...outbox.current, { id: rumor.id, peer: `${room}#leave`, at, wraps, done: [] }]);
         deleteChatRef.current(room);
+        noteGroupRemoved(room);
         groupsRef.current = groupsRef.current.filter((x) => x.id !== room);
         saveGroups((prev) => prev.filter((x) => x.id !== room));
       } else {
@@ -3459,6 +3470,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       });
       // A Tegami group I am still in stays (deleting the chat is not leaving it).
       if (isGroup(room) && !groupsRef.current.some((g) => g.id === room && g.gid && !g.left)) {
+        noteGroupRemoved(room);
         groupsRef.current = groupsRef.current.filter((g) => g.id !== room);
         saveGroups((prev) => (prev.some((g) => g.id === room) ? prev.filter((g) => g.id !== room) : prev));
       }
