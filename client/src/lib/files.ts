@@ -136,12 +136,13 @@ function fileAuthHeader(secret: Uint8Array, t: string, hash: string) {
 }
 
 /** Encrypts a stamp for my account and keeps it in the stamp storage (skipped when it is there already). */
-export async function uploadStamp(bytes: Uint8Array<ArrayBuffer>, type: string, secret: Uint8Array, dim?: string): Promise<FileRef> {
+export async function uploadStamp(bytes: Uint8Array<ArrayBuffer>, type: string, secret: Uint8Array, dim?: string, before?: (sha256: string) => Promise<void>): Promise<FileRef> {
   const { raw, nonce } = await stampKeyAndNonce(bytes, secret);
   const key = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt']);
   const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, key, bytes));
   const hash = await sha256Hex(cipher);
   const url = `${FILE_SERVER}/stamp/${hash}`;
+  await before?.(hash); // a deletion of it still waiting is off (lib/stamp-delete.ts)
   const there = await fetch(url, { method: 'HEAD' }).then((r) => r.ok).catch(() => false);
   if (!there) {
     const res = await fetch(`${FILE_SERVER}/stamp`, {
@@ -163,10 +164,13 @@ export async function uploadStamp(bytes: Uint8Array<ArrayBuffer>, type: string, 
   };
 }
 
-/** Stops keeping a stamp in the stamp storage. Messages already sent keep showing it where it was opened. */
+/**
+ * Stops keeping a stamp in the stamp storage. Messages already sent keep showing it where it was opened.
+ * Answers with the relay's status; throws when the relay was not reached.
+ */
 export async function deleteStampFile(sha256: string, secret: Uint8Array) {
   const res = await fetch(`${FILE_SERVER}/stamp/${sha256}`, { method: 'DELETE', headers: { Authorization: fileAuthHeader(secret, 'delete', sha256) } });
-  if (!res.ok && res.status !== 404) throw new Error(`stamp delete failed: ${res.status}`);
+  return res.status;
 }
 
 /** NIP-17 kind 15 tags for a file (with `["t", "stamp"]` when `stamp` is true). */

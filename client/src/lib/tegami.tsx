@@ -89,6 +89,7 @@ import {
 } from './ai-hold';
 import { clearNewMark } from './sw-store';
 import { createDeviceVault, deviceVaultAvailable, openDeviceVault, type DeviceVault } from './device-vault';
+import { createStampDeletes } from './stamp-delete';
 import { setCrashReports } from './crash';
 import { MAX_FILE_BYTES, deleteStampFile, encryptAndUpload, fileFromRumor, fileTags, forgetFile, isKeptStamp, isStampRumor, keepSent, keepSentHeld, keptFile, findKept, openFile, sealLegacyFiles, shrinkAvatar, shrinkImage, shrinkStamp, uploadStamp, validFileName, validFileRef, type FileRef, copyKept } from './files';
 import { announceOutbox, followNotice, lookBeforeSend, noticeQueue, otherTabsPossible, collectNotices, readCopy, type FollowNotice, type OutboxChange, announcePhoto, backoff, holdLock, leaveSend, judgedNotice, loadOutbox, onPhotoTaken, photoLock, publishOne, readyToSend, receiveLateSends, saveOutbox, sendRound, storedBox, takenPhoto, unseenWait, type Outgoing, type PhotoTaken, type Tried, type Unseen, writtenOrLate, storedElsewhere, lateRests } from './outbox';
@@ -765,6 +766,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const myNoAiRef = useRef(false);
   myNoAiRef.current = myNoAiState;
   const [stamps, setStamps] = useState<Stamp[]>([]);
+  const [stampDeletes] = useState(() => createStampDeletes(scope.alive));
   const stampsRef = useRef<Stamp[]>([]);
   stampsRef.current = stamps;
   const [stampsUsed, setStampsUsed] = useState<Record<string, number>>({});
@@ -1242,6 +1244,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
             save(k('stamps'), list);
             stampsRef.current = list;
             setStamps(list);
+            for (const st of list) void stampDeletes.cancel(st.sha256); // added again on another device
             for (const st of list) void openFile(`stamp:${st.sha256}`, st).catch(() => {});
             return;
           }
@@ -3176,7 +3179,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       if (!secret) throw new Error('not open');
       const small = await shrinkStamp(image);
       const dim = `${small.width}x${small.height}`;
-      const entry: Stamp = await uploadStamp(small.bytes, small.type, secret, dim);
+      const entry: Stamp = await uploadStamp(small.bytes, small.type, secret, dim, stampDeletes.cancel);
       await keepSent(`stamp:${entry.sha256}`, small.bytes, small.type);
       commitStamps([...stampsRef.current.filter((s) => s.sha256 !== entry.sha256), entry]);
       return entry;
@@ -3192,7 +3195,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       const { uploadedAt: _, ...theirs } = file as Stamp;
       const blob = await openFile(`stamp:${theirs.sha256}`, theirs);
       const bytes = new Uint8Array(await blob.arrayBuffer());
-      const entry: Stamp = await uploadStamp(bytes, theirs.type, secret, theirs.dim);
+      const entry: Stamp = await uploadStamp(bytes, theirs.type, secret, theirs.dim, stampDeletes.cancel);
       await keepSent(`stamp:${entry.sha256}`, bytes, entry.type);
       if (stampsRef.current.some((s) => s.sha256 === entry.sha256)) return;
       commitStamps([...stampsRef.current, entry]);
@@ -3205,7 +3208,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       const gone = stampsRef.current.find((s) => s.sha256 === sha256);
       if (!gone) return;
       commitStamps(stampsRef.current.filter((s) => s.sha256 !== sha256));
-      if (secret && isKeptStamp(gone)) void deleteStampFile(sha256, secret).catch(() => {});
+      if (secret && isKeptStamp(gone)) stampDeletes.add(sha256, () => deleteStampFile(sha256, secret));
     },
     [secret, commitStamps],
   );
@@ -3228,7 +3231,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       if (isKeptStamp(stamp)) return stamp;
       const blob = (await keptFile(`stamp:${stamp.sha256}`)) ?? (await openFile(`stamp:${stamp.sha256}`, stamp));
       const bytes = new Uint8Array(await blob.arrayBuffer());
-      const kept: Stamp = await uploadStamp(bytes, stamp.type, secret, stamp.dim);
+      const kept: Stamp = await uploadStamp(bytes, stamp.type, secret, stamp.dim, stampDeletes.cancel);
       await keepSent(`stamp:${kept.sha256}`, bytes, kept.type);
       commitStamps(stampsRef.current.map((s) => (s.sha256 === stamp.sha256 ? kept : s)));
       return kept;
