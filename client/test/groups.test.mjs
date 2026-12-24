@@ -222,8 +222,11 @@ test('removed by a clock ahead of now, then the chat deleted: older states do no
   assert.equal(G.leftTime(mine({ v }), undefined), undefined);
   assert.equal(G.leftTime(undefined, undefined), undefined);
   assert.equal(G.leftTime(mine({ v }), 5), 5);
+  // Taken out, added again and left on another device, whose leaving comes first: the later time counts.
+  assert.equal(G.leftTime(removed, removed.v + 10), removed.v + 10);
   // Deleting a chat is in lib/tegami.tsx, which does not load here: the call is read in its text.
   const app = readFileSync(new URL('../src/lib/tegami.tsx', import.meta.url), 'utf8');
+  assert.ok(app.includes('deleteChatRef.current(g.id, until, leftAt)'), 'taking out a group does not hand on the time of the leaving');
   assert.ok(app.includes('clearedUpTo(messagesRef.current, room, clearedRef.current, until, leftTime(groupsRef.current.find((g) => g.id === room), leftAt))'), 'deleting a chat does not ask for the time of the leaving');
 });
 

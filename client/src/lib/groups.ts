@@ -351,10 +351,10 @@ export function clearedUpTo(messages: { peer: string; at: number }[], room: stri
 
 /**
  * The time of my leaving, for clearedUpTo, when the chat of `g` is deleted: a group I was taken out of keeps
- * the version that did it, which may be ahead of now. Otherwise the time given, if any.
+ * the version that did it, which may be ahead of now, unless the time given is later.
  */
 export function leftTime(g: Group | undefined, leftAt?: number) {
-  return g?.left ? g.v : leftAt;
+  return g?.left ? Math.max(g.v ?? 0, leftAt ?? 0) : leftAt;
 }
 
 /** The messages of a chat that are later than the time it is cleared up to. */
