@@ -123,9 +123,9 @@ function session(secret, onReady, onMessage) {
 }
 
 /** 友だちが送る（kind 14 は文、10100 はプロフィールの知らせ）。 */
-async function sendFrom(friend, to, kind, content) {
+async function sendFrom(friend, to, kind, content, created_at = Math.floor(Date.now() / 1000)) {
   await fetch(`${RELAY}/_trust`, { method: 'POST', body: JSON.stringify({ pubkey: friend.hex }) });
-  const wrap = nip59.wrapEvent({ kind, content, tags: [['p', to]] }, friend.secret, to);
+  const wrap = nip59.wrapEvent({ kind, content, tags: [['p', to]], created_at }, friend.secret, to);
   await session(
     friend.secret,
     (ws) => ws.send(JSON.stringify(['EVENT', wrap])),
@@ -538,15 +538,19 @@ async function addBack(u, page, before = async () => {}) {
   await page.waitForFunction((h) => JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').some((c) => c.pubkey === h), u.friend.hex);
 }
 
+/** 印と、その印が来たプロフィールの時刻だけが残っている（名前も写真も無い）。 */
+const onlyMark = (card, at) => !!card && Object.keys(card).sort().join() === 'at,noai' && card.noai === true && card.at === at;
+
 async function removedAndAdded(browser) {
   const u = await start(browser);
   await saveKey(u);
-  await sendFrom(u.friend, u.me, 10100, JSON.stringify({ name: 'テストB', avatar: null, noai: true }));
+  const at = Math.floor(Date.now() / 1000);
+  await sendFrom(u.friend, u.me, 10100, JSON.stringify({ name: 'テストB', avatar: null, noai: true }), at);
   await u.page.waitForFunction((h) => JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').some((c) => c.pubkey === h && c.noai), u.friend.hex);
   await u.page.waitForTimeout(1000);
   await removeFriend(u, u.page);
   const kept = await cardOnDisk(u.page, u.friend.hex);
-  assert(JSON.stringify(kept) === '{"noai":true}', `削除の後に残ったカード：${JSON.stringify(kept)}`);
+  assert(onlyMark(kept, at), `削除の後に残ったカード：${JSON.stringify(kept)}`);
   await addBack(u, u.page, async () => {
     // Blocking and unblocking keeps the mark too.
     // The button to block is on the warning a stranger's link brings.
@@ -558,7 +562,7 @@ async function removedAndAdded(browser) {
     await waitText(u.page, 'ブロックを解除しますか');
     await button(u.page, 'ブロック解除').click();
     const still = await cardOnDisk(u.page, u.friend.hex);
-    assert(JSON.stringify(still) === '{"noai":true}', `ブロックの後に残ったカード：${JSON.stringify(still)}`);
+    assert(onlyMark(still, at), `ブロックの後に残ったカード：${JSON.stringify(still)}`);
   });
   await u.page.waitForTimeout(1000);
   assert((await contactOnDisk(u, u.friend))?.noai === true, '加え直すと印が消えた');
