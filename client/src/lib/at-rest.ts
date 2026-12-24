@@ -191,7 +191,56 @@ type Session = {
   chain: Promise<void>;
   /** How often the account's records had been removed when it was opened (see gone()). */
   born: number;
+  /** A key of the account has been seen on this device. */
+  keyed: boolean;
 };
+
+/** The names a key of an account is kept under. All of them gone: the account was removed from this device. */
+export const KEY_NAMES = ['vault', 'device', 'account'];
+
+/**
+ * Whether another tab or view removed the account from this device: a key was seen and now none is there.
+ * False when that cannot be read, and for an account whose key is not saved yet.
+ */
+function keysRemoved(s: Session) {
+  try {
+    const ls = globalThis.localStorage;
+    if (!ls) return false;
+    if (KEY_NAMES.some((n) => ls.getItem(keyFor(s.account, n)) != null)) {
+      s.keyed = true;
+      return false;
+    }
+    return s.keyed;
+  } catch {
+    return false;
+  }
+}
+
+const RECORDS_WAIT_MS = 5000;
+
+/**
+ * Runs `work` under the lock that keeps a write and a removal of an account's records apart, across tabs.
+ * Writes share it. Without Web Locks, or when it is not granted in time, `work` runs all the same.
+ */
+async function underRecords<T>(account: string, mode: 'shared' | 'exclusive', work: () => Promise<T>): Promise<T> {
+  const locks = globalThis.navigator?.locks;
+  if (!locks) return work();
+  let ran: Promise<T> | undefined;
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), RECORDS_WAIT_MS);
+  try {
+    await locks.request(`tegami-records:${account}`, { mode, signal: stop.signal }, async () => {
+      clearTimeout(timer);
+      ran = work();
+      await ran;
+    });
+  } catch {
+    // Not granted; an error of `work` itself is passed on below.
+  } finally {
+    clearTimeout(timer);
+  }
+  return ran ?? work();
+}
 
 let cur: Session | null = null;
 let opening: { account: string; fingerprint: string; promise: Promise<void> } | null = null;
@@ -316,10 +365,17 @@ function flush(s: Session): Promise<void> {
   const values = names.map((n) => [n, s.cache.get(n) ?? null] as const);
   s.chain = s.chain.then(async () => {
     try {
-      const entries: [string, SealedRecord | null][] = [];
-      for (const [n, v] of values) entries.push([n, v === null ? null : await encryptWith(s.key, n, enc.encode(v))]);
-      await writeRecords(entries);
-      for (const [n] of values) s.failed.delete(n);
+      await underRecords(s.account, 'shared', async () => {
+        // Removed by another tab: nothing is written back.
+        if (keysRemoved(s)) {
+          for (const [n] of values) s.failed.add(n);
+          return;
+        }
+        const entries: [string, SealedRecord | null][] = [];
+        for (const [n, v] of values) entries.push([n, v === null ? null : await encryptWith(s.key, n, enc.encode(v))]);
+        await writeRecords(entries);
+        for (const [n] of values) s.failed.delete(n);
+      });
     } catch {
       // Storage full or unavailable: the next save of these names tries again.
       for (const [n] of values) (s.dirty.add(n), s.failed.add(n));
@@ -514,7 +570,8 @@ async function readAll(account: string, fingerprint: string, secret: Uint8Array,
     }
   }
   const expired = await readMarks(account, key, cache);
-  const s: Session = { account, fingerprint, own, key, cache, dirty: new Set(), failed: new Set(), timer: undefined, chain: Promise.resolve(), born: forgets.get(account) ?? 0 };
+  const s: Session = { account, fingerprint, own, key, cache, dirty: new Set(), failed: new Set(), timer: undefined, chain: Promise.resolve(), born: forgets.get(account) ?? 0, keyed: false };
+  keysRemoved(s); // notes whether a key is there now
   // What could not be written yet is tried again with the next write.
   for (const k of [...unwritten, ...expired]) s.dirty.add(k);
   if (mine !== latest) throw new ScopeClosed();
@@ -543,30 +600,34 @@ async function moveIn(key: CryptoKey, k: string, plain: string): Promise<boolean
 }
 
 /** Removes every encrypted record of an account (it does not need to be open). */
-export async function forgetAccountRecords(account: string) {
+export async function forgetAccountRecords(account: string, removeNames?: () => void) {
   // From here on nothing held from before is written for it; a write already under way ends first.
   forgets.set(account, (forgets.get(account) ?? 0) + 1);
   if (cur && cur.account === account) closeAtRest(true);
   await closing.get(account);
-  const prefix = keyFor(account, '');
-  if (hasIdb()) {
-    await withStore('readwrite', (s) => {
-      s.delete(IDBKeyRange.bound(prefix, prefix + '￿'));
-    }).catch(() => {});
-    return;
-  }
-  try {
-    for (const key of await markKeys(account)) globalThis.localStorage?.removeItem(LS_PREFIX + key);
-  } catch {
-    // Storage unavailable.
-  }
-  for (const name of SEALED_NAMES) {
-    try {
-      globalThis.localStorage?.removeItem(LS_PREFIX + keyFor(account, name));
-    } catch {
-      // Storage unavailable.
+  // With the names, where given: no write of another tab can come between the two.
+  await underRecords(account, 'exclusive', async () => {
+    const prefix = keyFor(account, '');
+    if (hasIdb()) {
+      await withStore('readwrite', (s) => {
+        s.delete(IDBKeyRange.bound(prefix, prefix + '￿'));
+      }).catch(() => {});
+    } else {
+      try {
+        for (const key of await markKeys(account)) globalThis.localStorage?.removeItem(LS_PREFIX + key);
+      } catch {
+        // Storage unavailable.
+      }
+      for (const name of SEALED_NAMES) {
+        try {
+          globalThis.localStorage?.removeItem(LS_PREFIX + keyFor(account, name));
+        } catch {
+          // Storage unavailable.
+        }
+      }
     }
-  }
+    removeNames?.();
+  });
 }
 
 // ---------- entries cancelled ----------
@@ -681,7 +742,7 @@ export function holdAtRest(account: string): Held | null {
 
 /** Whether the held account was removed here: nothing may be written for it any more. */
 export function heldGone(s: Held) {
-  return s.born !== (forgets.get(s.account) ?? 0);
+  return s.born !== (forgets.get(s.account) ?? 0) || keysRemoved(s);
 }
 
 /** The text a name had in the held account when it was last seen. */
@@ -711,9 +772,11 @@ export function changeClosed(s: Held, changes: [name: string, change: (json: str
       const before = record ? dec.decode(await decryptWith(s.key, key, record)) : (globalThis.localStorage?.getItem(key) ?? null);
       entries.push([key, await encryptWith(s.key, key, enc.encode(change(before)))]);
     }
-    if (heldGone(s)) return 'gone' as const;
-    await writeRecords(entries);
-    return 'written' as const;
+    return underRecords(s.account, 'shared', async () => {
+      if (heldGone(s)) return 'gone' as const;
+      await writeRecords(entries);
+      return 'written' as const;
+    });
   });
   // Opening the account again, or the next change, waits for this one.
   const done = work.then(

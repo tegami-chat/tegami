@@ -258,6 +258,58 @@ test('F3 an old list written over a newer one removes nothing', async () => {
   assert.ok(idbOf(B).length && namesOf(B).length);
 });
 
+// ---------- an account removed by another tab while this one still holds it ----------
+
+/** What the other tab's removal leaves: no records, then no names. This page hears nothing of it. */
+async function removedByAnother() {
+  await new Promise((r) => {
+    const q = indexedDB.open('tegami-store');
+    q.onsuccess = () => {
+      const tx = q.result.transaction('records');
+      tx.objectStore('records').delete(IDBKeyRange.bound(`tegami@${B}.`, `tegami@${B}.\uffff`));
+      tx.oncomplete = r;
+    };
+  });
+  removeKeys();
+}
+
+test('nothing this tab saves is written for an account another tab removed', async () => {
+  const p = await page('gone1', B);
+  await removedByAnother();
+  assert.deepEqual(idbOf(B), []);
+  p.S.save(`tegami@${B}.messages`, [{ id: '1', at: 1 }]);
+  await p.A.flushAtRest();
+  assert.deepEqual(idbOf(B), []);
+  assert.equal(await p.A.written(`tegami@${B}.messages`), false);
+});
+
+test('a send ending after another tab removed its account writes nothing back', async () => {
+  const p = await page('gone2', B);
+  const held = p.A.holdAtRest(B);
+  p.A.closeAtRest();
+  await removedByAnother();
+  assert.equal(await p.A.changeClosed(held, [['outbox', () => '[]']]), 'gone');
+  assert.deepEqual(idbOf(B), []);
+  assert.equal(await p.A.changeLeft(held, [['outbox', () => '[]']]), 'gone');
+  assert.deepEqual(idbOf(B), []);
+});
+
+test('a key that cannot be read does not count as removed', async () => {
+  const p = await page('gone3', B);
+  fault.ls = (k) => k.endsWith('.vault') || k.endsWith('.device') || k.endsWith('.account');
+  p.S.save(`tegami@${B}.outbox`, []);
+  await p.A.flushAtRest();
+  fault.ls = null;
+  assert.equal(idbOf(B).includes(`tegami@${B}.outbox`), true);
+});
+
+test('records of an account whose keys are not saved yet are written', async () => {
+  const p = await page('gone4', B, { keys: false });
+  p.S.save(`tegami@${B}.outbox`, []);
+  await p.A.flushAtRest();
+  assert.equal(idbOf(B).includes(`tegami@${B}.outbox`), true);
+});
+
 test('F4 the open account is removed even with no public key in its line', async () => {
   const p = await page('f4a', B, { listed: entry(B) });
   removeKeys();

@@ -22,7 +22,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 
 import { FIRST_ACCOUNT, keyFor, load, remove, save, setStorageAccount } from './storage';
-import { closeAtRest, forgetAccountRecords } from './at-rest';
+import { closeAtRest, forgetAccountRecords, KEY_NAMES } from './at-rest';
 import { forgetAccountFiles } from './files';
 import { clearPendingMove } from './move';
 import { clearNewMark, newMarks, shareAccounts } from './sw-store';
@@ -33,7 +33,6 @@ type Index = { v: 1; current: string; list: AccountEntry[]; back?: string };
 const INDEX = 'tegami.accounts';
 
 /** Names an account keeps (without the prefix). Used to tell an account with data from an empty one. */
-const KEY_NAMES = ['vault', 'device', 'account'];
 
 type Shell = {
   desktop?: boolean;
@@ -335,9 +334,13 @@ function followStored(reload: boolean) {
 
 /** Removes what is kept here for an account. */
 async function forgetHere(id: string) {
-  await Promise.allSettled([forgetAccountRecords(id), forgetAccountFiles(id)]);
-  if (keyState(id) !== false) return; // a key was saved while the records were being removed
-  for (const n of storageNames(id)) remove(n);
+  await Promise.allSettled([
+    forgetAccountRecords(id, () => {
+      if (keyState(id) !== false) return; // a key was saved while the records were being removed
+      for (const n of storageNames(id)) remove(n);
+    }),
+    forgetAccountFiles(id),
+  ]);
 }
 
 /** Takes a removed account out of the stored list, where this page may have written it back. */
@@ -485,8 +488,9 @@ export async function removeAccountHere(id: string) {
   if (!entry) return;
   // Each account keeps its own copies of files and its own encrypted records (lib/files.ts, lib/at-rest.ts).
   await forgetAccountFiles(id);
-  await forgetAccountRecords(id);
-  for (const n of storageNames(id)) remove(n);
+  await forgetAccountRecords(id, () => {
+    for (const n of storageNames(id)) remove(n);
+  });
   if (entry.pubkey) void clearNewMark(entry.pubkey);
   const rest = index.list.filter((a) => a.id !== id);
   if (id !== index.current) {
