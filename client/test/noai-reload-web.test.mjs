@@ -6,6 +6,7 @@
 //   4. ふつうの時は待たされない
 //   5. 開き直してすぐ自分のAIに転送した相手の文には、AIに読ませない印が付く
 //   6. 転送で待つ間は先に宛先のトークが開き、別の画面へ移っても後から戻されず、送信は続く
+//   7. 「AIに読ませない」の印が変わった知らせはすぐ端末に書き、変わらない知らせでは急いで書かない
 //
 // 使い方：node test/noai-reload-web.test.mjs [--skip-build] [--only=1,3]
 //   番地は RELAY_PORT（既定 7485）と WEB_PORT（既定 7486）で変える。書き出しに番地が焼き込まれるので、
@@ -145,7 +146,11 @@ const contexts = new Set();
 // window.__noContacts の間は、友だちの一覧を端末に書けないことにする。
 const FAULTS = () => {
   const put = IDBObjectStore.prototype.put;
+  const later = window.setTimeout;
+  window.setTimeout = (fn, ms, ...rest) => later.call(window, fn, window.__slowTimers && !ms ? 5000 : ms, ...rest);
+  window.__contactPuts = 0;
   IDBObjectStore.prototype.put = function (value, key) {
+    if (this.transaction.db.name === 'tegami-store' && String(key).endsWith('.contacts')) window.__contactPuts++;
     if (window.__noContacts && this.transaction.db.name === 'tegami-store' && String(key).endsWith('.contacts')) throw new DOMException('held', 'UnknownError');
     return put.call(this, value, key);
   };
@@ -395,6 +400,27 @@ async function forwardStays(browser) {
   assert(got.length === 1, `転送が ${got.length} 通`);
 }
 
+async function markWritten(browser) {
+  const u = await start(browser);
+  // 画面が隠れた時のように、待ち時間 0 のタイマーが遅れる。
+  await u.page.evaluate(() => (window.__slowTimers = true));
+  const puts = () => u.page.evaluate(() => window.__contactPuts);
+  const card = (name) => sendFrom(u.friend, u.me, 10100, JSON.stringify({ name, avatar: null, noai: true }));
+  const kept = (key, value) =>
+    u.page.waitForFunction(([h, k, v]) => JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').some((c) => c.pubkey === h && c[k] === v), [u.friend.hex, key, value]);
+  let before = await puts();
+  await card('テストB');
+  await kept('noai', true);
+  await u.page.waitForTimeout(1000);
+  assert((await puts()) > before, '印が変わったのに、すぐ書かれない');
+  await u.page.waitForTimeout(6000);
+  before = await puts();
+  await card('テストB改');
+  await kept('profileName', 'テストB改');
+  await u.page.waitForTimeout(1000);
+  assert((await puts()) === before, '印が変わらない知らせで、すぐ書かれた');
+}
+
 const results = [];
 async function test(id, name, fn) {
   if (ONLY.length && !ONLY.includes(id)) return;
@@ -425,6 +451,7 @@ try {
   await test('4', 'ふつうの時は待たされない', () => noWait(browser));
   await test('5', '自分のAIへの転送に、AIに読ませない印が付く', () => forwardMarked(browser));
   await test('6', '転送を待つ間に別の画面へ移っても、戻されずに送られる', () => forwardStays(browser));
+  await test('7', '印が変わった時だけ、すぐ端末に書く', () => markWritten(browser));
 } finally {
   await browser?.close();
   server?.close();

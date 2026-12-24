@@ -1304,15 +1304,19 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
             if (avatar) void openFile(`avatar:${avatar.sha256}`, avatar).catch(() => {});
             setContacts((prev) => {
               if (!prev.some((c) => c.pubkey === rumor.pubkey)) return prev;
+              let marked = false;
               const next = prev.map((c) => {
                 if (c.pubkey !== rumor.pubkey) return c;
                 const { avatar: _, noai: was, profileName: oldName, ...rest } = c;
                 const off = noai ?? was === true;
+                if (off !== (was === true)) marked = true;
                 const shown = pname === undefined ? oldName : pname || undefined;
                 return { ...rest, ...(shown ? { profileName: shown } : {}), ...(avatar ? { avatar } : {}), ...(off ? { noai: true as const } : {}) };
               });
               contactsRef.current = next;
               save(k('contacts'), next);
+              // A changed mark against AIs is written now: a hidden page runs timers late.
+              if (marked) void flushAtRest();
               return next;
             });
             return;
