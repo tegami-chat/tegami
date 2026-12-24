@@ -638,8 +638,8 @@ export function displayName(c: Contact) {
 
 const STRANGER_CARDS = 200;
 
-/** Cards from people who are not my friends (name and picture), kept so their chat can show a name. */
-export type StrangerCard = { name?: string; avatar?: FileRef };
+/** Cards from people who are not my friends (name, picture, mark against AIs), kept for their chat and for adding them. */
+export type StrangerCard = { name?: string; avatar?: FileRef; noai?: true };
 let strangerCardsNow: Record<string, StrangerCard> = {};
 
 /** What to call a person: my name for them, their own name, or a short id. */
@@ -1284,14 +1284,16 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
               // Not a friend: remember the name and picture, so the chat shows them and adding keeps them.
               profileAt.current.set(rumor.pubkey, rumor.created_at);
               const prevCard = strangerCardsRef.current[rumor.pubkey];
+              const off = profileNoAi(data) ?? prevCard?.noai === true;
               const card: StrangerCard = {
                 ...(pname === undefined ? (prevCard?.name ? { name: prevCard.name } : {}) : pname ? { name: pname } : {}),
                 ...(avatar ? { avatar } : {}),
+                ...(off ? { noai: true as const } : {}),
               };
               const { [rumor.pubkey]: _gone, ...others } = strangerCardsRef.current;
               const keys = Object.keys(others);
               for (const old of keys.slice(0, Math.max(0, keys.length - (STRANGER_CARDS - 1)))) delete others[old];
-              const nextCards = card.name || card.avatar ? { ...others, [rumor.pubkey]: card } : others;
+              const nextCards = card.name || card.avatar || card.noai ? { ...others, [rumor.pubkey]: card } : others;
               strangerCardsRef.current = nextCards;
               save(k('strangerCards'), nextCards);
               setStrangerCards(nextCards);
@@ -2104,8 +2106,10 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         const m = model ?? old?.model;
         const avatar = old?.avatar ?? card?.avatar;
         const pname = old?.profileName ?? card?.name ?? (profileName?.trim().slice(0, 40) || undefined);
+        // Their mark against AIs: the friend's own as it is, else what their card said.
+        const noai = old ? old.noai : card?.noai;
         const since = old ? old.since : Math.floor(Date.now() / 1000);
-        const next = [...rest, { pubkey, name, ...(since ? { since } : {}), ...(pname ? { profileName: pname } : {}), ...(m ? { model: m } : {}), ...(avatar ? { avatar } : {}), ...(old?.mine ? { mine: true as const } : {}), ...(old?.owner ? { owner: old.owner } : {}), ...(old?.self ? { self: old.self } : {}), ...((about ?? old?.about) ? { about: about ?? old?.about } : {}) }];
+        const next = [...rest, { pubkey, name, ...(since ? { since } : {}), ...(pname ? { profileName: pname } : {}), ...(m ? { model: m } : {}), ...(avatar ? { avatar } : {}), ...(noai ? { noai } : {}), ...(old?.mine ? { mine: true as const } : {}), ...(old?.owner ? { owner: old.owner } : {}), ...(old?.self ? { self: old.self } : {}), ...((about ?? old?.about) ? { about: about ?? old?.about } : {}) }];
         contactsRef.current = next;
         save(k('contacts'), next);
         return next;
@@ -4042,7 +4046,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
           const card = cards[c.pubkey];
           if (!card || current.contacts.some((o) => o.pubkey === c.pubkey)) return c;
           delete cards[c.pubkey];
-          return { ...c, ...(card.name ? { profileName: card.name } : {}), ...(card.avatar ? { avatar: card.avatar } : {}) };
+          return { ...c, ...(card.name ? { profileName: card.name } : {}), ...(card.avatar ? { avatar: card.avatar } : {}), ...(card.noai ? { noai: true as const } : {}) };
         });
         if (Object.keys(cards).length !== Object.keys(strangerCardsRef.current).length) {
           strangerCardsRef.current = cards;
@@ -4756,7 +4760,10 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       if (!mv) return undefined;
       const to = mv.to;
       const has = contactsRef.current.some((c) => c.pubkey === to);
-      const next = has ? contactsRef.current.filter((c) => c.pubkey !== old) : contactsRef.current.map((c) => (c.pubkey === old ? { ...c, pubkey: to } : c));
+      // A mark against AIs holds for the new key too: the messages of the old one move under it.
+      const off = contactsRef.current.find((c) => c.pubkey === old)?.noai || strangerCardsRef.current[to]?.noai;
+      const moved = has ? contactsRef.current.filter((c) => c.pubkey !== old) : contactsRef.current.map((c) => (c.pubkey === old ? { ...c, pubkey: to } : c));
+      const next = off ? moved.map((c) => (c.pubkey === to ? { ...c, noai: true as const } : c)) : moved;
       contactsRef.current = next;
       save(k('contacts'), next);
       setContacts(next);

@@ -374,9 +374,11 @@ export function withDeviceOnly<T extends { contacts: Contact[]; groups: Group[];
     const have = new Set(listed.map(id));
     return [...listed, ...mine.filter((i) => !have.has(id(i)) && !removed(key(i)))];
   };
+  // A friend's mark against AIs that only the device has: it is not in the ledger, and came after the backup.
+  const refused = new Set(device.contacts.filter((c) => c.noai).map((c) => c.pubkey));
   return {
     ...moved,
-    contacts: extra(device.contacts, moved.contacts, (c) => c.pubkey, (c) => `c:${c.pubkey}`),
+    contacts: extra(device.contacts, moved.contacts, (c) => c.pubkey, (c) => `c:${c.pubkey}`).map((c) => (refused.has(c.pubkey) ? { ...c, noai: true as const } : c)),
     groups: extra(device.groups, moved.groups, (g) => g.id, (g) => `g:${g.id}`),
   };
 }

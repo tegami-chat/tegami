@@ -364,4 +364,10 @@ test('each chat\'s own answer to 「相手のAIに読ませない」 goes to my 
   assert.equal(S.cleanEntries({ 'p:nc:a b': [5, 1] })['p:nc:a b'], undefined);
 });
 
+test('a restore on the same device keeps a friend\'s mark against AIs that only the device has', () => {
+  const moved = { contacts: [{ pubkey: X, name: 'X' }], groups: [], sync: {} };
+  const device = { contacts: [{ pubkey: X, name: 'X', noai: true }], groups: [], ledger: null };
+  assert.equal(S.withDeviceOnly(moved, device).contacts[0].noai, true);
+});
+
 console.log(`${n} passed`);

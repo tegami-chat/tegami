@@ -7,6 +7,8 @@
 //   5. 開き直してすぐ自分のAIに転送した相手の文には、AIに読ませない印が付く
 //   6. 転送で待つ間は先に宛先のトークが開き、別の画面へ移っても後から戻されず、送信は続く
 //   7. 「AIに読ませない」の印が変わった知らせはすぐ端末に書き、変わらない知らせでは急いで書かない
+//   8. 友だちに加える前に届いた「AIに読ませない」は、加えた後も効く
+//   9. すでに友だちの人を加え直しても（AIをつなぐ画面）、「AIに読ませない」は残る
 //
 // 使い方：node test/noai-reload-web.test.mjs [--skip-build] [--only=1,3]
 //   番地は RELAY_PORT（既定 7485）と WEB_PORT（既定 7486）で変える。書き出しに番地が焼き込まれるので、
@@ -421,6 +423,46 @@ async function markWritten(browser) {
   assert((await puts()) === before, '印が変わらない知らせで、すぐ書かれた');
 }
 
+const contactOnDisk = (u, who) => u.page.evaluate((h) => JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').find((c) => c.pubkey === h), who.hex);
+
+// 友だちに加えた後は開き直さない（開き直すと、知らせをリレーから読み直すことがある）。
+async function strangerMark(browser) {
+  const u = await start(browser);
+  await saveKey(u);
+  const secret = generateSecretKey();
+  const c = { secret, hex: getPublicKey(secret) };
+  const words = 'これは読ませない文';
+  await sendFrom(c, u.me, 14, words);
+  // 名前も写真も無い知らせでも、印は覚えておく。
+  await sendFrom(c, u.me, 10100, JSON.stringify({ name: '', avatar: null, noai: true }));
+  await u.page.waitForTimeout(2000);
+  await u.page.evaluate(() => document.querySelector('[aria-label="戻る"]')?.click());
+  await u.page.getByText('知らない人から').last().click();
+  await u.page.getByText(words).last().click();
+  await button(u.page, '友だちに追加').click();
+  await u.page.waitForTimeout(1000);
+  await askPhoneAi(u);
+  await waitText(u.page, '下書きを頼めません', 6000).catch(() => {});
+  await u.page.waitForTimeout(2000);
+  assert(!u.asked.some((a) => a.body.includes(words)), '相手の文が提供元へ送られた');
+  assert((await contactOnDisk(u, c))?.noai === true, '友だちに印が無い');
+  await waitText(u.page, '下書きを頼めません', 1000);
+}
+
+// 友だちを加え直せるのは、AIをつなぐ画面だけ。加え直すと AI の扱いになり、下書きは頼めないので、印が残ることを見る。
+async function addedAgainMark(browser) {
+  const u = await start(browser);
+  await u.page.goto(`${ORIGIN}/i#${nip19.npubEncode(u.friend.hex)}&n=${encodeURIComponent('テストB')}&p=abcdefghabcdefgh`);
+  await u.page.getByTestId('connect-add').waitFor();
+  await u.page.waitForTimeout(1000);
+  await sendFrom(u.friend, u.me, 10100, JSON.stringify({ name: 'テストB', avatar: null, noai: true }));
+  await u.page.waitForFunction((h) => JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').some((c) => c.pubkey === h && c.noai), u.friend.hex);
+  await u.page.getByTestId('connect-add').click();
+  await u.page.getByPlaceholder('メッセージ').waitFor();
+  await u.page.waitForTimeout(1000);
+  assert((await contactOnDisk(u, u.friend))?.noai === true, '加え直すと印が消えた');
+}
+
 const results = [];
 async function test(id, name, fn) {
   if (ONLY.length && !ONLY.includes(id)) return;
@@ -452,6 +494,8 @@ try {
   await test('5', '自分のAIへの転送に、AIに読ませない印が付く', () => forwardMarked(browser));
   await test('6', '転送を待つ間に別の画面へ移っても、戻されずに送られる', () => forwardStays(browser));
   await test('7', '印が変わった時だけ、すぐ端末に書く', () => markWritten(browser));
+  await test('8', '友だちに加える前の「AIに読ませない」は、加えた後も効く', () => strangerMark(browser));
+  await test('9', '加え直しても「AIに読ませない」は残る', () => addedAgainMark(browser));
 } finally {
   await browser?.close();
   server?.close();
