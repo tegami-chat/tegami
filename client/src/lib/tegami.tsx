@@ -2758,11 +2758,22 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       unseenRef.current!.add(unseen);
       // Written at once, so that they are still there, as not sent, if this tab is closed while they wait.
       // What the other tabs have stored is read again for it: they may have saved since the look.
-      if (unseen.length) {
+      // Not readable now: nothing is written over theirs, and it is looked at again while the entries wait.
+      // Closed before that, they cannot be kept.
+      const ids = unseen.map((u) => u.id);
+      const still = () => ids.filter((id) => unseenRef.current!.held.has(id));
+      const writeHeld = async () => {
         const out = (id: string) => tookOut.current.has(id) || dropped.current.has(id);
         const others = await storedElsewhere(() => peekStored(k('outbox')), () => outbox.current, out);
         if (!scope.alive()) return;
-        if (others) saveBox(outbox.current, true, undefined, false, others);
+        if (others) return saveBox(outbox.current, true, undefined, false, others);
+        if (!still().length) return;
+        setPending(still(), 'unsent');
+        setTimeout(() => void writeHeld(), 500);
+      };
+      if (unseen.length) {
+        await writeHeld();
+        if (!scope.alive()) return;
       }
       do {
         flushAgain.current = false;

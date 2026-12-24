@@ -1454,6 +1454,76 @@ async function toldOnceStored(browser) {
   await waitText(b, 'あとで書ける文', 25_000);
 }
 
+/** 待っている送信は、端末の読み出しが一度失敗しても、読めるようになったら書き戻す。閉じても消えない。 */
+async function writtenOnceReadable(browser) {
+  const u = await newUser(browser);
+  let up = true;
+  let friend;
+  const words = [];
+  await u.context.routeWebSocket(new RegExp(`localhost:${RELAY_PORT}`), (ws) => {
+    const server = ws.connectToServer();
+    ws.onMessage((m) => {
+      const [type, event] = JSON.parse(String(m));
+      if (type === 'EVENT' && event.kind === 1059 && !up) return;
+      if (type === 'EVENT' && event.kind === 1059 && event.tags.some((t) => t[0] === 'p' && t[1] === friend?.hex)) words.push(nip59.unwrapEvent(event, friend.secret).content);
+      server.send(m);
+    });
+  });
+  const a = u.page;
+  await a.reload();
+  await createPlain(a);
+  friend = await befriend(a, 'ともだち');
+  await openChatFromList(a, 'ともだち');
+  up = false;
+  await say(a, 'のこるぶん');
+  const unsent = a.getByLabel('未送信のメッセージ');
+  await unsent.waitFor({ timeout: 30_000 });
+  // 端末の送信待ちが、ほかのタブの古い一覧で上書きされた形にする（記録ごと消える）。
+  await a.evaluate(
+    () =>
+      new Promise((done) => {
+        const open = indexedDB.open('tegami-store');
+        open.onsuccess = () => {
+          const tx = open.result.transaction('records', 'readwrite');
+          const store = tx.objectStore('records');
+          store.getAllKeys().onsuccess = (e) => e.target.result.filter((k) => String(k).endsWith('.outbox')).forEach((k) => store.delete(k));
+          tx.oncomplete = () => done();
+        };
+      }),
+  );
+  // 次に送る時の、2回目の送信待ちの読み出しだけを失敗させる。
+  await a.evaluate(() => {
+    const get = IDBObjectStore.prototype.get;
+    let n = 0;
+    IDBObjectStore.prototype.get = function (key) {
+      if (String(key).endsWith('.outbox') && ++n === 2) {
+        window.__failed = true;
+        throw new DOMException('busy', 'UnknownError');
+      }
+      return get.call(this, key);
+    };
+  });
+  await unsent.click();
+  await a.waitForTimeout(100);
+  await a.evaluate(() => window.dispatchEvent(new Event('online')));
+  for (let i = 0; i < 100 && !(await a.evaluate(() => window.__failed)); i++) await a.waitForTimeout(100);
+  assert(await a.evaluate(() => window.__failed), '準備：読み出しを失敗させられなかった');
+  await a.waitForTimeout(1500);
+  await a.reload();
+  up = true;
+  await waitOpen(a).catch(() => {});
+  await a.waitForTimeout(8000);
+  // 残っていれば、「未送信」で出て「再送する」で送れる（待っている間に書いたものは、聞き直しの印が付く）。
+  if (!words.includes('のこるぶん')) {
+    const kept = a.getByLabel('未送信のメッセージ');
+    await kept.waitFor({ timeout: 30_000 }).catch(async () => assert(false, `閉じると送信待ちが消えた（画面：${await screen(a)}）`));
+    await kept.click();
+    await button(a, '再送する').click();
+  }
+  for (let i = 0; i < 30 && !words.includes('のこるぶん'); i++) await a.waitForTimeout(1000);
+  assert(words.includes('のこるぶん'), `閉じると送信待ちが消えた（画面：${await screen(a)}）`);
+}
+
 // ---------- 実行 ----------
 
 async function main() {
@@ -1505,6 +1575,7 @@ async function main() {
     await test('23', '片方で取り消した友だちAIの依頼は、もう片方で許可しても送り直さない', () => cancelledAiAsk(browser));
     await test('24', '終わらない写真の送信は、「再送する」で打ち切って始め直す', () => hungUpload(browser));
     await test('25', '端末に書けない間に送った文は、書けるようになったら、ほかのタブに知らせる', () => toldOnceStored(browser));
+    await test('26', '待っている送信は、読み出しが一度失敗しても書き戻し、閉じても消えない', () => writtenOnceReadable(browser));
     await test('17', '別のタブが知らせずに取り消した文は、自動では送らない', () => cancelledWithoutWord(browser));
     await test('21', '保存し損ねた文を待っている間に閉じても「未送信」で残り、選べば1通だけ届く', () => closedWhileWaiting(browser));
   } finally {
