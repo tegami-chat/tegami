@@ -2351,6 +2351,17 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     return ran && written(...keys);
   }, []);
 
+  /** Tells the other tabs once it is written. Not written yet: the word is kept, and it is looked at again. */
+  const tellWhenStored = useCallback(
+    function when(tell: () => void) {
+      void writtenOrLate(onDisk()).then((saved) => {
+        if (saved || !scope.alive()) tell();
+        else setTimeout(() => when(tell), 5000);
+      });
+    },
+    [onDisk],
+  );
+
   // Outbox entries seen written to this device (lib/outbox.ts, lookBeforeSend).
   const storedIds = useRef(new Set<string>());
   // What the other tabs say, from before this screen read the device (lib/outbox.ts, collectNotices).
@@ -2403,23 +2414,23 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       if (!news.current) {
         news.current = { added: new Set(), gone: new Set(), sent: new Set() };
         // Once the caller has made its changes to the messages too.
-        setTimeout(async () => {
+        setTimeout(() => {
           const told = news.current!;
           news.current = null;
-          const saved = await writtenOrLate(onDisk());
-          if (!saved && scope.alive()) return;
-          // The added entries go along, for a tab that reads before it has them.
-          const messages = scope.alive() ? load<Message[]>(k('messages'), []) : [];
-          const items = scope.alive() ? outbox.current.filter((o) => told.added.has(o.id)).map((item) => ({ item, message: messages.find((m) => m.id === item.id) })) : [];
-          const cancelled = [...told.gone].filter((id) => !told.sent.has(id));
-          announceOutbox({ account: scope.id, added: [...told.added], gone: [...told.gone], cancelled, items });
+          tellWhenStored(() => {
+            // The added entries go along, for a tab that reads before it has them.
+            const messages = scope.alive() ? load<Message[]>(k('messages'), []) : [];
+            const items = scope.alive() ? outbox.current.filter((o) => told.added.has(o.id)).map((item) => ({ item, message: messages.find((m) => m.id === item.id) })) : [];
+            const cancelled = [...told.gone].filter((id) => !told.sent.has(id));
+            announceOutbox({ account: scope.id, added: [...told.added], gone: [...told.gone], cancelled, items });
+          });
         }, 0);
       }
       for (const id of added) news.current.added.add(id);
       for (const id of gone) news.current.gone.add(id);
       if (sent) news.current.sent.add(sent);
     },
-    [onDisk],
+    [tellWhenStored],
   );
   // Photos on their first upload, here or in another tab (in memory only): they are in the outbox, but not
   // for flush yet.
@@ -2634,12 +2645,14 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       editMessages([localId], (m) => ({ ...m, id: rumor.id, file, was: localId }));
       const saved = await onDisk();
       // Told once it is written (leaving the account writes it too).
-      if (saved || !scope.alive()) announcePhoto({ account: scope.id, localId, rumorId: rumor.id });
+      const tell = () => announcePhoto({ account: scope.id, localId, rumorId: rumor.id });
+      if (saved || !scope.alive()) tell();
+      else tellWhenStored(tell);
       // The bytes under the old id go only once nothing on disk points at them.
       if (saved) void forgetFile(localId);
       return cur;
     },
-    [secret, build, saveBox, editMessages, onDisk],
+    [secret, build, saveBox, editMessages, onDisk, tellWhenStored],
   );
 
   /** Takes out those of these that are marked as cancelled, read from the device now. Answers their ids. */
@@ -3108,7 +3121,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         editMessages([id], (m) => ({ ...m, id: rumor.id, file, was: id, ...(noAiSent.current.has(rumor.id) ? { noai: true as const } : {}) }));
         const saved = await onDisk();
         // Told once it is written (leaving the account writes it too).
-        if (saved || !scope.alive()) announcePhoto({ account: scope.id, localId: id, rumorId: rumor.id });
+        const tell = () => announcePhoto({ account: scope.id, localId: id, rumorId: rumor.id });
+        if (saved || !scope.alive()) tell();
+        else tellWhenStored(tell);
         await release?.();
         void flush();
         // The bytes under the old id go only once nothing on disk points at them.
@@ -3118,7 +3133,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         await release?.();
       }
     },
-    [secret, me, build, saveBox, addMessage, editMessages, flush, leave, onDisk],
+    [secret, me, build, saveBox, addMessage, editMessages, flush, leave, onDisk, tellWhenStored],
   );
 
   const sendPhoto = useCallback(

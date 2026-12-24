@@ -1417,6 +1417,43 @@ async function hungUpload(browser) {
   assert(!(await text(a)).includes('未送信'), `送り直しても「未送信」のまま（画面：${await screen(a)}）`);
 }
 
+/** 端末に書けない間に送った文も、書けるようになったら、ほかのタブに知らせる。 */
+async function toldOnceStored(browser) {
+  const u = await newUser(browser);
+  let friend;
+  await u.context.routeWebSocket(new RegExp(`localhost:${RELAY_PORT}`), (ws) => {
+    const server = ws.connectToServer();
+    ws.onMessage((m) => {
+      const [type, event] = JSON.parse(String(m));
+      // 友だち宛ての封筒は飲み込む。自分宛ての写しも送らないので、ほかのタブは知らせでしか知れない。
+      if (type === 'EVENT' && event.kind === 1059) return;
+      server.send(m);
+    });
+  });
+  const a = u.page;
+  await a.reload();
+  await createPlain(a);
+  friend = await befriend(a, 'ともだち');
+  await openChatFromList(a, 'ともだち');
+  const b = await u.context.newPage();
+  b.on('pageerror', (e) => console.log('    page error:', e.message));
+  b.setDefaultTimeout(20000);
+  await b.goto(ORIGIN + '/');
+  await waitOpen(b);
+  await openChatFromList(b, 'ともだち');
+  await a.evaluate(() => {
+    window.__put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = () => {
+      throw new DOMException('full', 'QuotaExceededError');
+    };
+  });
+  await say(a, 'あとで書ける文');
+  await a.waitForTimeout(3000);
+  assert(!(await text(b)).includes('あとで書ける文'), '準備：書けないうちに届いた');
+  await a.evaluate(() => (IDBObjectStore.prototype.put = window.__put));
+  await waitText(b, 'あとで書ける文', 25_000);
+}
+
 // ---------- 実行 ----------
 
 async function main() {
@@ -1467,6 +1504,7 @@ async function main() {
     await test('22', '知らせより先に保存しても、取り消した文は送らない', () => savedBeforeWord(browser));
     await test('23', '片方で取り消した友だちAIの依頼は、もう片方で許可しても送り直さない', () => cancelledAiAsk(browser));
     await test('24', '終わらない写真の送信は、「再送する」で打ち切って始め直す', () => hungUpload(browser));
+    await test('25', '端末に書けない間に送った文は、書けるようになったら、ほかのタブに知らせる', () => toldOnceStored(browser));
     await test('17', '別のタブが知らせずに取り消した文は、自動では送らない', () => cancelledWithoutWord(browser));
     await test('21', '保存し損ねた文を待っている間に閉じても「未送信」で残り、選べば1通だけ届く', () => closedWhileWaiting(browser));
   } finally {
