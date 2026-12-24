@@ -5,6 +5,7 @@
 // reached is kept until the end was seen, and the next connection goes on from there. It is kept in
 // memory only: a new start reads the whole mailbox again.
 
+import type { SimplePool } from 'nostr-tools/pool';
 import { catchUp, type Page } from './catch-up';
 
 /** A later connection asks for this much: the time on an envelope is up to 2 days back. */
@@ -210,6 +211,136 @@ export function inboxReading(clock: () => number = () => Math.floor(Date.now() /
           return true;
         },
       };
+    },
+  };
+}
+
+type Params = Parameters<SimplePool['subscribe']>[2];
+type Envelope = Parameters<NonNullable<Params['onevent']>>[0];
+
+/**
+ * The app's subscription to its mailbox, and the older pages behind it, on the pool given. `take` handles an
+ * envelope and `afterThese` runs once what was taken before is handled. `hold` and `release`: what waits
+ * until the mailbox is read.
+ */
+export function inboxWire(o: {
+  pool: Pick<SimplePool, 'subscribe' | 'close'>;
+  relays: string[];
+  me: string;
+  onauth?: Params['onauth'];
+  reading: ReturnType<typeof inboxReading>;
+  afterThese: (then: () => void) => void;
+  take: (ev: Envelope) => void;
+  retryMs: number;
+  connected: () => void;
+  hold: () => void;
+  synced: (at: number) => void;
+  release: () => void;
+}) {
+  const { pool, relays, onauth, reading, afterThese, take } = o;
+  // Keep receiving. When the connection drops (a phone puts the browser away), the
+  // library reconnects and asks again before logging in, the relay refuses, and the
+  // subscription ends for good. So whenever it ends, and whenever the app comes back
+  // to the screen or the network returns, subscribe again (the pool logs in first).
+  let sub: { close: () => void } | null = null;
+  let disposed = false;
+  const retry = earliestTimer(() => open());
+  const openAfter = retry.after;
+  const open = () => {
+    if (disposed) return;
+    retry.clear();
+    const old = sub;
+    sub = null;
+    old?.close();
+    // The whole mailbox until it has been read to the end once, then only what is new.
+    const ask = reading.ask();
+    const base = { kinds: [1059], '#p': [o.me] };
+    // Until what waited on the relay is read, my AI's asks to send wait: another of my devices may
+    // have handled them already, or changed the settings they are sent with.
+    o.hold();
+    const stopped = () => disposed || sub !== s;
+    // The older pages, one subscription each. The relay answers at most 1,000 envelopes, newest first.
+    const page = (range: Range) =>
+      new Promise<Page>((resolve) => {
+        const events: Page['events'] = [];
+        const heard = hearAnswer({
+          answered: () => {
+            // A copy: what a subscription that did not close still sends must not move the place reached.
+            const got = events.slice();
+            // The next page is asked for once this one is opened.
+            afterThese(() => resolve({ events: got, closed: null }));
+            q.close();
+          },
+          failed: (why, late) => {
+            if (!late) return resolve({ events, closed: why });
+            q.close();
+            // What arrived in time counts, as the newest part of the answer.
+            const got = events.slice();
+            if (!got.length) return resolve({ events: got, closed: why });
+            afterThese(() => resolve({ events: got, closed: null, partial: true }));
+          },
+        });
+        const q = pool.subscribe(relays, { ...base, ...range }, {
+          onauth,
+          onevent: (ev) => {
+            events.push({ id: ev.id, created_at: ev.created_at });
+            heard.beat();
+            take(ev);
+          },
+          ...heard,
+        });
+      });
+    const heard = hearFirst({
+      answered: (first) => {
+        if (stopped()) return;
+        const at = Date.now();
+        // Read on once the first answer is opened.
+        afterThese(() => {
+          void ask.read(first, page, { stopped }).then((all) => {
+            if (stopped()) return;
+            // A page was refused or did not come: go on later, and the asks stay held.
+            if (!all) return openAfter(o.retryMs);
+            afterThese(() => {
+              o.synced(at);
+              if (stopped()) return;
+              o.release();
+            });
+          });
+        });
+      },
+      // Given up: closed here (taken out first, so that its `onclose` does not ask again), and asked once more later.
+      silent: () => {
+        if (stopped()) return;
+        sub = null;
+        s.close();
+        openAfter(o.retryMs);
+      },
+    });
+    const s = pool.subscribe(relays, ask.since === undefined ? base : { ...base, since: ask.since }, {
+      onauth,
+      onevent: (ev) => {
+        heard.onevent(ev);
+        take(ev);
+      },
+      // Connected (again): send what is waiting, and read the older envelopes.
+      oneose: () => {
+        o.connected();
+        heard.oneose();
+      },
+      onclose: (reasons) => {
+        heard.onclose(reasons);
+        if (!stopped()) openAfter(2000);
+      },
+    });
+    sub = s;
+  };
+  return {
+    open,
+    /** No more asking: the account is closed. */
+    dispose() {
+      disposed = true;
+      retry.clear();
+      sub?.close();
     },
   };
 }
