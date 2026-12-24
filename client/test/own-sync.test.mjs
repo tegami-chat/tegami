@@ -404,4 +404,38 @@ test('taking back a backup: the stamps of both', () => {
   assert.deepEqual(got.stamps.map((s) => s.sha256).sort(), ['1', '2']);
 });
 
+test('taking back a backup with no ledger on one side: blocks of both, and each AI permission the narrower', () => {
+  const soon = Math.floor(Date.now() / 1000) + 600;
+  const later = soon + 600;
+  const wide = {
+    all: { send: true, read: { until: later }, draft: true, contacts: { until: soon } },
+    ais: { [X]: { send: true, read: 'ask' } },
+    friends: { [Y]: { send: true, read: true }, [Z]: { read: true } },
+    peerAis: { [`${X}>${Y}`]: { until: later }, [`${X}>${Z}`]: { until: later } },
+    limits: { day: 500 },
+  };
+  const narrow = {
+    all: { send: false, read: { until: soon }, draft: 'ask', contacts: true },
+    ais: { [X]: { send: false } },
+    friends: { [Y]: { send: 'ask', read: true } },
+    peerAis: { [`${X}>${Y}`]: { until: soon } },
+    limits: { minute: 2 },
+  };
+  const want = {
+    all: { send: false, read: { until: soon }, draft: 'ask', contacts: { until: soon } },
+    ais: { [X]: { send: false, read: 'ask' } },
+    friends: { [Y]: { send: 'ask', read: true } },
+    peerAis: { [`${X}>${Y}`]: { until: soon } },
+    limits: { minute: 2 },
+  };
+  for (const [a, b] of [[wide, narrow], [narrow, wide]]) {
+    const backup = { lists: lists({ blocked: [X], ai: a }), ledger: all(null, lists(), 1000) };
+    const device = { lists: lists({ blocked: [Z], ai: b }), ledger: null };
+    for (const got of [back(backup, device), back({ ...backup, ledger: null }, { ...device, ledger: backup.ledger })]) {
+      assert.deepEqual([...got.blocked].sort(), [X, Z]);
+      assert.deepEqual(got.ai, want);
+    }
+  }
+});
+
 console.log(`${n} passed`);

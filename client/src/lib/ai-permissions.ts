@@ -289,6 +289,42 @@ export function aiWidened(prev: AiPermissions, next: AiPermissions, at = now()):
   return AI_LIMIT_KEYS.some((key) => b[key] > a[key]);
 }
 
+/**
+ * What both settings allow, for two copies of which neither is known to be the newer one: each switch takes
+ * the narrower value (of two time limits the one that ends first), a permission for another person's AI
+ * stays only when both have it, and each limit is the lower one.
+ */
+export function narrowerAi(a: AiPermissions, b: AiPermissions, at = now()): AiPermissions {
+  // How much a switch allows: its level, then how long. Not set: off, or (follows) whatever the layer above says.
+  const rank = (v: SwitchValue | undefined, follows: boolean): [number, number] => {
+    if (v === undefined) return follows ? [2, Infinity] : [0, 0];
+    const l = level(v, at);
+    return [l, l !== 2 ? 0 : typeof v === 'object' ? v.until : Infinity];
+  };
+  const switches = (x: Switches = {}, y: Switches = {}, follows: boolean) => {
+    const out: Switches = {};
+    for (const act of AI_ACTIONS) {
+      const [lx, ux] = rank(x[act], follows);
+      const [ly, uy] = rank(y[act], follows);
+      // A set value rather than none when both allow the same.
+      const v = ly < lx || (ly === lx && uy < ux) || (ly === lx && uy === ux && x[act] === undefined) ? y[act] : x[act];
+      if (v !== undefined) out[act] = v;
+    }
+    return out;
+  };
+  const table = (field: 'ais' | 'friends') =>
+    Object.fromEntries(
+      [...new Set([...Object.keys(a[field]), ...Object.keys(b[field])])].map((id) => [id, switches(a[field][id], b[field][id], field !== 'friends')]),
+    );
+  const peerAis: AiPermissions['peerAis'] = {};
+  for (const [id, g] of Object.entries(a.peerAis)) if (b.peerAis[id]) peerAis[id] = { until: Math.min(g.until, b.peerAis[id].until) };
+  const la = aiLimits(a);
+  const lb = aiLimits(b);
+  const limits: Partial<AiLimits> = {};
+  for (const key of AI_LIMIT_KEYS) if (Math.min(la[key], lb[key]) !== DEFAULT_AI_LIMITS[key]) limits[key] = Math.min(la[key], lb[key]);
+  return cleanAiPermissions({ all: switches(a.all, b.all, false), ais: table('ais'), friends: table('friends'), peerAis, limits });
+}
+
 /** Replaces every switch at once (an account moved or restored from another device). The log stays. */
 export function replaceAiPermissions(next: unknown) {
   put(cleanAiPermissions(next));

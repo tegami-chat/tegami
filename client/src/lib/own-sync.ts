@@ -37,7 +37,7 @@
 // so two devices answering the same AI request with different settings send two different messages.
 // Its own section, so that a device on an older version ignores these entries and does not remove them.
 
-import { AI_ACTIONS, AI_LIMIT_KEYS, clampLimit, cleanAiPermissions, type AiLimits, type AiPermissions } from './ai-permissions';
+import { AI_ACTIONS, AI_LIMIT_KEYS, clampLimit, cleanAiPermissions, narrowerAi, type AiLimits, type AiPermissions } from './ai-permissions';
 import type { AiMark } from './ai-mark';
 import type { Contact, Group } from './tegami';
 
@@ -388,13 +388,15 @@ export type DeviceCopy = { contacts: Contact[]; groups: Group[]; blocked: string
  * The backup of an account being restored on the device that already held it, joined with what the
  * device has: the backup may be older. Friends, their names, blocks, AI switches and 「読ませない」 each
  * take the newer of the two ledgers. What neither ledger records stays. When one side has no ledger,
- * the backup stands (with what only the device has).
+ * the backup stands (with what only the device has), with the blocks of both and the narrower AI switches.
  */
 export function joinDevice<T extends { contacts: Contact[]; groups: Group[]; blocked?: string[]; ai?: AiPermissions; stamps?: { sha256: string }[]; sync?: unknown }>(moved: T, device: DeviceCopy): T {
   const has = new Set((moved.stamps ?? []).map((s) => s.sha256));
   const stamps = [...device.stamps.filter((s) => !has.has(s.sha256)), ...(moved.stamps ?? [])] as T['stamps'];
   const base = { ...withDeviceOnly(moved, device), stamps };
-  if (!moved.sync || !device.ledger) return base;
+  // Which side is newer cannot be told then: what either blocks stays blocked, and AI gets the less of the two.
+  if (!moved.sync || !device.ledger)
+    return { ...base, blocked: [...new Set([...(moved.blocked ?? []), ...device.blocked])], ai: narrowerAi(cleanAiPermissions(moved.ai), device.ai) };
   const theirs = cleanEntries(moved.sync as Record<string, unknown>);
   // The recovery code stays the backup's (the 'r' entry).
   const mine = Object.fromEntries(Object.entries(device.ledger).filter(([key]) => !/^[#r]/.test(key)));
