@@ -1444,16 +1444,19 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
           const events: Page['events'] = [];
           const heard = hearAnswer({
             answered: () => {
+              // A copy: what a subscription that did not close still sends must not move the place reached.
+              const got = events.slice();
               // The next page is asked for once this one is opened.
-              afterThese(() => resolve({ events, closed: null }));
+              afterThese(() => resolve({ events: got, closed: null }));
               q.close();
             },
             failed: (why, late) => {
               if (!late) return resolve({ events, closed: why });
               q.close();
               // What arrived in time counts, as the newest part of the answer.
-              if (!events.length) return resolve({ events, closed: why });
-              afterThese(() => resolve({ events, closed: null, partial: true }));
+              const got = events.slice();
+              if (!got.length) return resolve({ events: got, closed: why });
+              afterThese(() => resolve({ events: got, closed: null, partial: true }));
             },
           });
           const q = p.subscribe(RELAYS, { ...base, ...range }, {
