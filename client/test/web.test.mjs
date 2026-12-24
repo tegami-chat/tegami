@@ -5,7 +5,13 @@
 // that the virtual authenticator cannot imitate (a password manager that returns no
 // PRF result, a cancelled prompt) is reproduced by wrapping navigator.credentials.
 //
-// Run:  npm run test:web
+// Run:  npm run test:web        (test/run-web.mjs: one build, both widths, in parallel groups)
+//       node test/web.test.mjs [--narrow] [--skip-build]   (one group, in order)
+// Env:  ONLY=<part of a name>|<…>   only the matching tests
+//       ONLY_EXACT=<JSON array>     only the tests with exactly these names
+//       SHARD=i/n                   only group i (from 1) of n of the matching tests
+//       RESULTS_FILE=<path>         name, result, seconds and error of each test, as JSON
+// Also: --list (prints the names that would run, as JSON) and --build-only.
 // Needs Google Chrome installed. Set CHROME_PATH to use another Chromium build.
 
 import { execFileSync, spawn } from 'node:child_process';
@@ -52,14 +58,28 @@ function sh(cmd, args, env) {
   });
 }
 
+// The builds carry the relay's address (localhost:<port>). The port they were made with is kept
+// here, so that one build can be served to groups that each have a relay on another port.
+const BUILD_RECORD = join(DIST, 'build.json');
+function builtRelayPort() {
+  try {
+    return JSON.parse(readFileSync(BUILD_RECORD, 'utf8')).relayPort;
+  } catch {
+    return null;
+  }
+}
+
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.ico': 'image/x-icon', '.ttf': 'font/ttf' };
 function serve(dist = DIST, port = WEB_PORT) {
+  const built = builtRelayPort();
+  const builtAddress = built && built !== RELAY_PORT ? new RegExp(`localhost:${built}(?!\\d)`, 'g') : null;
   const server = createServer((req, res) => {
     const path = decodeURIComponent(new URL(req.url, ORIGIN).pathname);
     let file = join(dist, path);
     if (!file.startsWith(dist) || !existsSync(file) || statSync(file).isDirectory()) file = join(dist, 'index.html');
     res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream' });
-    createReadStream(file).pipe(res);
+    if (builtAddress && ['.js', '.html'].includes(extname(file))) res.end(readFileSync(file, 'utf8').replace(builtAddress, `localhost:${RELAY_PORT}`));
+    else createReadStream(file).pipe(res);
   });
   return new Promise((ok) => server.listen(port, () => ok(server)));
 }
@@ -646,17 +666,45 @@ async function retime(page, plan, fillerTimes = [], patch = {}) {
 
 // ---------- tests ----------
 
+const LIST = process.argv.includes('--list');
+const ONLY_EXACT = process.env.ONLY_EXACT ? new Set(JSON.parse(process.env.ONLY_EXACT)) : null;
+const SHARD = parseShard(process.env.SHARD);
+const RESULTS_FILE = process.env.RESULTS_FILE;
+function parseShard(value) {
+  if (!value) return null;
+  const [, i, n] = /^(\d+)\/(\d+)$/.exec(value) ?? [];
+  if (!(Number(i) >= 1 && Number(i) <= Number(n))) throw new Error(`SHARD must be i/n with 1 <= i <= n: ${value}`);
+  return { i: Number(i), n: Number(n) };
+}
+
 const results = [];
-async function test(name, fn) {
+const records = [];
+const listed = [];
+let matched = 0;
+const saveRecords = () => RESULTS_FILE && writeFileSync(RESULTS_FILE, JSON.stringify(records, null, 1));
+/** `skip`: the test is not run but still counts, so the groups of SHARD stay the same. */
+async function test(name, fn, { skip = false } = {}) {
   // ONLY=<part of a name> runs just the matching tests (several parts: a|b).
   if (process.env.ONLY && !process.env.ONLY.split('|').some((part) => name.includes(part))) return;
+  if (ONLY_EXACT && !ONLY_EXACT.has(name)) return;
+  const index = matched++;
+  if (SHARD && index % SHARD.n !== SHARD.i - 1) return;
+  if (LIST) return void listed.push(name);
+  if (skip) return;
+  const picked = process.env.ONLY || ONLY_EXACT;
+  const started = Date.now();
+  const record = (ok, error) => {
+    results.push([name, ok]);
+    records.push({ name, ok, seconds: (Date.now() - started) / 1000, error });
+    saveRecords();
+  };
   try {
     await fn();
-    results.push([name, true]);
+    record(true);
     console.log(`  ok    ${name}`);
   } catch (e) {
-    results.push([name, false]);
-    console.log(`  FAIL  ${name}\n        ${e.message.split("\n").slice(0, process.env.ONLY ? 8 : 1).join("\n        ")}${process.env.ONLY ? "\n" + String(e.stack).split("\n").filter((l) => l.includes("web.test.mjs")).slice(0, 2).join("\n") : ""}`);
+    record(false, String(e.message));
+    console.log(`  FAIL  ${name}\n        ${e.message.split("\n").slice(0, picked ? 8 : 1).join("\n        ")}${picked ? "\n" + String(e.stack).split("\n").filter((l) => l.includes("web.test.mjs")).slice(0, 2).join("\n") : ""}`);
   }
 }
 function assert(cond, msg) {
@@ -664,9 +712,10 @@ function assert(cond, msg) {
 }
 
 async function main() {
-  if (!CHROME) throw new Error('Google Chrome not found. Set CHROME_PATH.');
-  console.log(NARROW ? 'window: 390 x 760 (phone layout)' : 'window: 1280 x 800 (desktop layout)');
-  if (!process.env.SKIP_BUILD && !process.argv.includes('--skip-build')) {
+  if (!CHROME && !LIST) throw new Error('Google Chrome not found. Set CHROME_PATH.');
+  if (!LIST) console.log(NARROW ? 'window: 390 x 760 (phone layout)' : 'window: 1280 x 800 (desktop layout)');
+  if (!LIST && !process.env.SKIP_BUILD && !process.argv.includes('--skip-build')) {
+    rmSync(BUILD_RECORD, { force: true });
     await sh('npx', ['expo', 'export', '--platform', 'web', '--output-dir', 'dist-test', '--clear'], {
       EXPO_PUBLIC_TEGAMI_RELAYS: `ws://localhost:${RELAY_PORT}`,
       EXPO_PUBLIC_TEGAMI_FILES: `http://localhost:${RELAY_PORT}`,
@@ -689,19 +738,27 @@ async function main() {
       EXPO_PUBLIC_TEGAMI_AI_FEATURES: '',
       EXPO_PUBLIC_TEGAMI_FEEDBACK: FEEDBACK_HEX,
     });
+    writeFileSync(BUILD_RECORD, JSON.stringify({ relayPort: RELAY_PORT }));
   }
-  await startRelay();
-  const server = await serve();
-  const browser = await chromium.launch({
-    executablePath: CHROME,
-    headless: !process.env.HEADED,
-    // Calls: a fake camera and microphone, allowed without asking.
-    args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
-  });
+  if (process.argv.includes('--build-only')) return;
+  saveRecords();
+  let server = null;
+  let browser = null;
+  if (!LIST) {
+    await startRelay();
+    server = await serve();
+    console.log(`relay on port ${RELAY_PORT}, app on ${WEB_PORT} (built for relay port ${builtRelayPort() ?? 'unknown'})`);
+    browser = await chromium.launch({
+      executablePath: CHROME,
+      headless: !process.env.HEADED,
+      // Calls: a fake camera and microphone, allowed without asking.
+      args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
+    });
+  }
 
   try {
     // The public browser version shows messaging only (lib/features.ts). Needs the second build.
-    if (existsSync(DIST_NOAI)) await test('Messaging-only build: no way into AI on any screen, AI addresses lead back to the list, protections stay', async () => {
+    await test('Messaging-only build: no way into AI on any screen, AI addresses lead back to the list, protections stay', async () => {
       const noai = await serve(DIST_NOAI, NOAI_PORT);
       try {
         const u = await newUser(browser, { prf: false, origin: NOAI_ORIGIN });
@@ -798,7 +855,7 @@ async function main() {
       } finally {
         noai.close();
       }
-    });
+    }, { skip: !existsSync(DIST_NOAI) });
 
     await test('Connect AI screen: a connecting link opens it (not the add-friend screen), with the four facts, the owner account and two buttons; adding opens the chat and the profile shows the facts', async () => {
       const d = await newUser(browser, { prf: false, desktop: true });
@@ -7930,16 +7987,21 @@ async function main() {
     });
 
   } finally {
-    await browser.close();
-    server.close();
+    await browser?.close();
+    server?.close();
     relay?.kill();
   }
 
+  if (LIST) return void console.log(JSON.stringify(listed));
   if (SHOTS) writeFileSync(join(SHOTS, 'shots.json'), JSON.stringify(shotList, null, 2));
   const failed = results.filter(([, ok]) => !ok).length;
   console.log(`\n${results.length - failed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
 }
+
+// The dev relay goes away with this process, however it ends.
+process.on('exit', () => relay?.kill());
+process.once('SIGTERM', () => process.exit(1));
 
 main().catch((e) => {
   console.error(e);

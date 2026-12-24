@@ -1,0 +1,16 @@
+[
+  {
+    "name": "Phone AI: key, own chat, reply draft in the composer (unsent), stop",
+    "width": "wide",
+    "kind": "flaky",
+    "since": "2026-12-23",
+    "note": "Failed when all tests were run, passed 5 of 5 times on its own. Cause not looked into yet."
+  },
+  {
+    "name": "Accounts: notifications are per account; turning one off keeps the other on the same browser",
+    "width": "narrow",
+    "kind": "flaky",
+    "since": "2026-12-23",
+    "note": "Failed when all tests were run, passed 5 of 5 times on its own. Cause not looked into yet."
+  }
+]
