@@ -155,7 +155,8 @@ export function watchKeySlot(scope: Scope) {
 /**
  * What a new account finds under its own names (kept from before encryption) is someone else's: it is put
  * away under one encrypted name. Nothing shows it, and it goes when the account is removed. A record is
- * removed only once it is stored there; what there is no room for stays under its own name, unread.
+ * removed only once it is stored there; what there is no room for stays under its own name, not read while
+ * this opening lasts and read again after the next one.
  */
 export async function setAside(scope: Scope, names: string[]) {
   const found = names.flatMap((name) => {
