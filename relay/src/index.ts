@@ -1421,6 +1421,8 @@ export class Relay extends DurableObject<Env> {
     const rows = this.sql.exec('SELECT endpoint, keys FROM push_devices WHERE pubkey = ?', pubkey).toArray();
     // Removes an address the push service says is gone, but not a registration made since `before` (seconds),
     // the start of this send or earlier. created_at is in seconds, so the same second is kept.
+    // Apple's time of invalidity can be older than a registration it keeps refusing, so a 410 also removes
+    // one made more than a day before this send.
     const forget = (endpoint: string, before: number) => this.sql.exec('DELETE FROM push_devices WHERE endpoint = ? AND (created_at IS NULL OR created_at < ?)', endpoint, before);
     // p: which account it is for, so a device with several accounts can say whose it is.
     // n: how many messages this push tells of.
@@ -1433,7 +1435,8 @@ export class Relay extends DurableObject<Env> {
             if (!this.apns) return;
             const tag = (JSON.parse(r.keys as string) as { tag: string }).tag;
             const { status, reason, timestamp } = await this.apns.send(endpoint.slice(5), tag, kind);
-            if (status === 410) forget(endpoint, timestamp === undefined ? started : Math.min(started, Math.floor(timestamp / 1000)));
+            const invalidSince = timestamp === undefined ? started : Math.min(started, Math.floor(timestamp / 1000));
+            if (status === 410) forget(endpoint, Math.max(invalidSince, started - 86400));
             else if (status !== 200) console.warn(`apns ${status} ${reason ?? ''}`); // never the token, tag or key
             return;
           }
