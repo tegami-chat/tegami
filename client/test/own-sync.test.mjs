@@ -510,4 +510,12 @@ test('the narrower AI settings are never wider than either side, now or after th
   }
 });
 
+test('taking back a backup with only group marks in the ledger here: the same as no ledger', () => {
+  const backup = { lists: lists({ blocked: [X], ai: { ...EMPTY_AI, all: { read: true, send: true } } }), ledger: all(null, lists(), 1000) };
+  const got = back(backup, { lists: lists({ blocked: [Z], ai: { ...EMPTY_AI, all: { read: true } } }), ledger: { 'g:g-abc': { at: 2000, local: true } } });
+  assert.deepEqual([...got.blocked].sort(), [X, Z], 'a block is lost');
+  assert.deepEqual(got.ai.all, { read: true }, 'the wider switch came back');
+  assert.deepEqual(Object.keys(got.localMarks), ['g:g-abc']);
+});
+
 console.log(`${n} passed`);

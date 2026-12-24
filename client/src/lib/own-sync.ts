@@ -415,7 +415,8 @@ export function joinDevice<T extends { contacts: Contact[]; groups: Group[]; blo
   const added = withDeviceOnly(moved, device);
   const base = { ...added, groups: kept(added.groups), stamps, localMarks };
   // Which side is newer cannot be told then: what either blocks stays blocked, and AI gets the less of the two.
-  if (!moved.sync || !device.ledger)
+  // Marks of deleted groups alone say nothing about which side is newer.
+  if (!moved.sync || !device.ledger || !Object.keys(device.ledger).some((key) => !key.startsWith('g:')))
     return { ...base, blocked: [...new Set([...(moved.blocked ?? []), ...device.blocked])], ai: narrowerAi(cleanAiPermissions(moved.ai), device.ai) };
   const theirs = cleanEntries(moved.sync as Record<string, unknown>);
   // The recovery code stays the backup's (the 'r' entry).
