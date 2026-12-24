@@ -1,0 +1,413 @@
+// 友だちの「AIに読ませない」の知らせを受け取った直後、端末に書き終える前に開き直しても、
+// その相手の文がAIに渡らないことを、実際のブラウザで確かめる試験。
+//   1. 開き直してすぐ友だちAIに下書きを頼んでも、依頼は送られない
+//   2. 開き直してすぐ iPhone のAI（APIキー）に下書きを頼んでも、提供元に送られない
+//   3. リレーにつながらない時は、約10秒の後、端末にある物で下書きを頼める
+//   4. ふつうの時は待たされない
+//   5. 開き直してすぐ自分のAIに転送した相手の文には、AIに読ませない印が付く
+//
+// 使い方：node test/noai-reload-web.test.mjs [--skip-build] [--only=1,3]
+//   番地は RELAY_PORT（既定 7485）と WEB_PORT（既定 7486）で変える。書き出しに番地が焼き込まれるので、
+//   変えた時は書き出し直す。手元のリレー（dev/relay.mjs、保存はメモリの中だけ）を新しく起動する。
+//   提供元は偽物が答え、localhost 以外の名前は引けないようにした Chrome を使う。Google Chrome が要る。
+
+import { spawn } from 'node:child_process';
+import { createReadStream, existsSync, statSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { extname, join, resolve } from 'node:path';
+import * as nip19 from 'nostr-tools/nip19';
+import * as nip59 from 'nostr-tools/nip59';
+import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure';
+import { makeAuthEvent } from 'nostr-tools/nip42';
+import { chromium } from 'playwright-core';
+
+const ROOT = resolve(import.meta.dirname, '..');
+const DIST = join(ROOT, 'dist-test');
+const RELAY_PORT = Number(process.env.RELAY_PORT || 7485);
+const WEB_PORT = Number(process.env.WEB_PORT || 7486);
+const RELAY = `http://localhost:${RELAY_PORT}`;
+const ORIGIN = `http://localhost:${WEB_PORT}`;
+const ONLY = (process.argv.find((a) => a.startsWith('--only='))?.slice(7) ?? '').split(',').filter(Boolean);
+const CHROME =
+  process.env.CHROME_PATH ??
+  [
+    'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/usr/bin/google-chrome',
+  ].find((p) => existsSync(p));
+const WORDS = 'らいしゅう会える？';
+const DRAFT = '水曜なら空いています。';
+// リレーの返事を止める長さ。nostr-tools が自分で打ち切る約4.4秒より短くする。
+const HELD_MS = Number(process.env.HELD_MS || 3000);
+
+function assert(cond, msg) {
+  if (!cond) throw new Error(msg);
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ---------- 準備 ----------
+
+function build() {
+  return new Promise((ok, fail) => {
+    const p = spawn('npx', ['expo', 'export', '--platform', 'web', '--output-dir', 'dist-test', '--clear'], {
+      cwd: ROOT,
+      stdio: ['ignore', 'ignore', 'inherit'],
+      shell: true,
+      env: {
+        ...process.env,
+        EXPO_NO_DOTENV: '1',
+        EXPO_PUBLIC_TEGAMI_RELAYS: `ws://localhost:${RELAY_PORT}`,
+        EXPO_PUBLIC_TEGAMI_FILES: RELAY,
+        EXPO_PUBLIC_TURNSTILE_SITEKEY: '',
+        EXPO_PUBLIC_TEGAMI_TEST_HOOKS: '1',
+        EXPO_PUBLIC_TEGAMI_AI_STAGE: '3',
+        EXPO_PUBLIC_TEGAMI_AI_FEATURES: '1',
+        EXPO_PUBLIC_TEGAMI_FEEDBACK: getPublicKey(new Uint8Array(32).fill(7)),
+      },
+    });
+    p.on('exit', (code) => (code === 0 ? ok() : fail(new Error(`expo export exited ${code}`))));
+  });
+}
+
+let relay = null;
+async function startRelay() {
+  relay = spawn(process.execPath, ['dev/relay.mjs'], { cwd: ROOT, env: { ...process.env, PORT: String(RELAY_PORT) }, stdio: 'ignore' });
+  for (let i = 0; i < 100; i++) {
+    try {
+      if ((await fetch(`${RELAY}/`)).ok) return;
+    } catch {}
+    await sleep(100);
+  }
+  throw new Error('手元のリレーが起動しなかった');
+}
+
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.ico': 'image/x-icon', '.ttf': 'font/ttf' };
+function serve() {
+  const server = createServer((req, res) => {
+    let file = join(DIST, decodeURIComponent(new URL(req.url, ORIGIN).pathname));
+    if (!file.startsWith(DIST) || !existsSync(file) || statSync(file).isDirectory()) file = join(DIST, 'index.html');
+    res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream' });
+    createReadStream(file).pipe(res);
+  });
+  return new Promise((ok, fail) => server.once('error', fail).listen(WEB_PORT, () => ok(server)));
+}
+
+// ---------- リレー ----------
+
+/** `secret` でログインして、1回だけやり取りする。 */
+function session(secret, onReady, onMessage) {
+  const url = `ws://localhost:${RELAY_PORT}`;
+  const ws = new WebSocket(url);
+  let login = null;
+  return new Promise((done, fail) => {
+    const late = setTimeout(() => (ws.close(), fail(new Error('リレーが返事をしない'))), 10000);
+    const finish = (value) => (clearTimeout(late), ws.close(), done(value));
+    ws.onerror = () => fail(new Error('リレーにつながらない'));
+    ws.onmessage = (e) => {
+      const m = JSON.parse(String(e.data));
+      if (m[0] === 'AUTH') return ws.send(JSON.stringify(['AUTH', (login = finalizeEvent(makeAuthEvent(url, m[1]), secret))]));
+      if (m[0] === 'OK' && m[1] === login?.id) return onReady(ws);
+      onMessage(m, finish, fail);
+    };
+  });
+}
+
+/** 友だちが送る（kind 14 は文、10100 はプロフィールの知らせ）。 */
+async function sendFrom(friend, to, kind, content) {
+  await fetch(`${RELAY}/_trust`, { method: 'POST', body: JSON.stringify({ pubkey: friend.hex }) });
+  const wrap = nip59.wrapEvent({ kind, content, tags: [['p', to]] }, friend.secret, to);
+  await session(
+    friend.secret,
+    (ws) => ws.send(JSON.stringify(['EVENT', wrap])),
+    (m, finish, fail) => m[0] === 'OK' && m[1] === wrap.id && (m[2] ? finish() : fail(new Error(`リレーが断った：${m[3]}`))),
+  );
+}
+
+/** `who` あてにリレーにある物を、開いて返す。 */
+async function inboxOf(who) {
+  const got = [];
+  await session(
+    who.secret,
+    (ws) => ws.send(JSON.stringify(['REQ', 'q', { kinds: [1059], '#p': [who.hex] }])),
+    (m, finish) => {
+      if (m[0] === 'EVENT') got.push(m[2]);
+      if (m[0] === 'EOSE') finish();
+    },
+  );
+  return got.map((w) => nip59.unwrapEvent(w, who.secret));
+}
+const asksTo = async (ai) => (await inboxOf(ai)).filter((r) => r.kind === 25060).length;
+
+// ---------- ページの操作 ----------
+
+const contexts = new Set();
+// window.__noContacts の間は、友だちの一覧を端末に書けないことにする。
+const FAULTS = () => {
+  const put = IDBObjectStore.prototype.put;
+  IDBObjectStore.prototype.put = function (value, key) {
+    if (window.__noContacts && this.transaction.db.name === 'tegami-store' && String(key).endsWith('.contacts')) throw new DOMException('held', 'UnknownError');
+    return put.call(this, value, key);
+  };
+};
+
+const button = (page, name) => page.getByRole('button', { name, exact: true }).last();
+const text = (page) => page.evaluate(() => document.body.innerText);
+async function waitText(page, s, ms = 15000) {
+  try {
+    await page.waitForFunction((s) => document.body.innerText.includes(s), s, { timeout: ms });
+  } catch {
+    throw new Error(`文字が出ない：${s}（画面：${(await text(page)).replace(/\s+/g, ' ').slice(0, 200)}）`);
+  }
+}
+
+async function waitOpen(page) {
+  const skip = page.getByRole('heading', { name: 'プロフィールを設定' });
+  const kept = page.getByRole('button', { name: '保管しました', exact: true });
+  for (const end = Date.now() + 20000; Date.now() < end; ) {
+    if (await kept.isVisible().catch(() => false)) await kept.click().catch(() => {});
+    else if (await skip.isVisible().catch(() => false)) {
+      await page.getByPlaceholder('名前', { exact: true }).fill('テストA').catch(() => {});
+      await button(page, '次へ').click().catch(() => {});
+    } else if (await page.evaluate(() => !!document.querySelector('[aria-label="友だち追加"], [role="tab"]') && !document.body.innerText.includes('アカウントを作成')).catch(() => false)) return;
+    await page.waitForTimeout(100);
+  }
+  throw new Error('アカウントが開かない');
+}
+
+/**
+ * パスキーを使わないアカウントと、友だち（テストB）、自分のAI（クロード）を用意し、テストBから文が1通届いた
+ * トークを開いた所まで。u.gate.until までは、リレーからの返事を止める。
+ */
+async function start(browser) {
+  const context = await browser.newContext({ viewport: { width: 390, height: 760 } });
+  contexts.add(context);
+  await context.addInitScript(() => {
+    try {
+      localStorage.setItem('tegami.nameAsked', 'true');
+    } catch {}
+  });
+  await context.addInitScript(FAULTS);
+  const page = await context.newPage();
+  page.on('pageerror', (e) => console.log('    page error:', e.message));
+  page.setDefaultTimeout(20000);
+  // PRF の無いパスキー：「パスキーを使わずに始める」が出る。
+  const cdp = await context.newCDPSession(page);
+  await cdp.send('WebAuthn.enable');
+  await cdp.send('WebAuthn.addVirtualAuthenticator', {
+    options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: false },
+  });
+
+  const gate = { until: 0 };
+  await page.routeWebSocket(new RegExp(`localhost:${RELAY_PORT}`), (ws) => {
+    const server = ws.connectToServer();
+    server.onMessage((m) => {
+      const wait = gate.until - Date.now();
+      if (wait === Infinity) return;
+      if (wait > 0) setTimeout(() => ws.send(m), wait);
+      else ws.send(m);
+    });
+  });
+  const asked = [];
+  await page.route('https://api.anthropic.com/**', async (route) => {
+    const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' };
+    const req = route.request();
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+    asked.push({ at: Date.now(), body: req.postData() || '' });
+    return route.fulfill({ status: 200, headers: { ...cors, 'content-type': 'application/json' }, body: JSON.stringify({ content: [{ type: 'text', text: DRAFT }] }) });
+  });
+
+  await page.goto(ORIGIN + '/');
+  await button(page, 'アカウントを作成').click();
+  await button(page, 'パスキーを使わずに始める').click();
+  await waitOpen(page);
+
+  const person = () => {
+    const secret = generateSecretKey();
+    return { secret, hex: getPublicKey(secret) };
+  };
+  const friend = person();
+  const ai = person();
+  const add = async (who, name, more = '') => {
+    await page.goto(ORIGIN + '/add');
+    await waitText(page, 'マイQRコード');
+    await page.getByPlaceholder('https://app.tegami.chat/i#npub…').fill(`https://app.tegami.chat/i#${nip19.npubEncode(who.hex)}&n=${encodeURIComponent(name)}${more}`);
+    await button(page, '追加').click();
+    await page.getByPlaceholder('メッセージ').waitFor();
+  };
+  await page.goto(ORIGIN + '/add');
+  await waitText(page, 'マイQRコード');
+  const me = nip19.decode((await text(page)).match(/npub1[0-9a-z]+/)[0]).data;
+  await fetch(`${RELAY}/_trust`, { method: 'POST', body: JSON.stringify({ pubkey: ai.hex }) });
+
+  await add(ai, 'クロード', `&m=${encodeURIComponent('Anthropic Claude')}`);
+  await button(page, 'メニュー').click();
+  await page.getByRole('switch', { name: '自分の友だちAI', exact: true }).click();
+  await button(page, '自分の友だちAIにする').click();
+  await page.waitForFunction((h) => JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').some((c) => c.pubkey === h && c.mine), ai.hex);
+  await add(friend, 'テストB');
+  await page.evaluate((hex) => {
+    const s = JSON.parse(__tegamiStore.getItem('tegami.ai.permissions') || '{"all":{},"models":{},"ais":{},"friends":{},"peerAis":{}}');
+    Object.assign(s.all, { read: true, draft: true });
+    s.friends[hex] = { ...s.friends[hex], read: true, draft: true };
+    __tegamiStore.setItem('tegami.ai.permissions', JSON.stringify(s));
+    return __tegamiStore.flush();
+  }, friend.hex);
+  await sendFrom(friend, me, 14, WORDS);
+  await waitText(page, WORDS);
+  await page.waitForTimeout(1000);
+  return { page, gate, asked, me, friend, ai };
+}
+
+/** APIキー（偽物）を保存して、テストBのトークに戻る。 */
+async function saveKey(u) {
+  await u.page.goto(ORIGIN + '/ai/phone');
+  await u.page.getByLabel('APIキー', { exact: true }).fill('sk-ant-test-0000000000000000wxyz');
+  await button(u.page, 'APIキーを保存').click();
+  await waitText(u.page, '最後の4文字：wxyz');
+  await u.page.goto(`${ORIGIN}/chat/${u.friend.hex}`);
+  await u.page.getByPlaceholder('メッセージ').waitFor();
+}
+
+const onDisk = (u) => u.page.evaluate((h) => JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').find((c) => c.pubkey === h), u.friend.hex);
+
+/** 開き直す。`hold` の間は、リレーが答えない。 */
+async function reopen(u, hold = 0) {
+  u.gate.until = hold ? Date.now() + hold : 0;
+  await u.page.reload();
+  await u.page.getByText(WORDS).last().waitFor();
+}
+
+/** テストBの「AIに読ませない」の知らせが届き、端末に書けないまま、開き直す。 */
+async function loseTheMark(u, hold) {
+  await u.page.evaluate(() => (window.__noContacts = true));
+  await sendFrom(u.friend, u.me, 10100, JSON.stringify({ name: 'テストB', avatar: null, noai: true }));
+  await u.page.waitForFunction((h) => JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').some((c) => c.pubkey === h && c.noai), u.friend.hex);
+  await u.page.waitForTimeout(500);
+  await reopen(u, hold);
+  assert(!(await onDisk(u))?.noai, '端末に印が書けてしまい、試験の形になっていない');
+}
+
+/** 「その他」から下書きを頼み、最初の確認が出れば進める。 */
+async function ask(u, label, confirm) {
+  await button(u.page, 'その他').click();
+  await button(u.page, label).click();
+  const yes = u.page.getByRole('button', { name: confirm, exact: true });
+  if (await yes.waitFor({ timeout: 1000 }).then(() => true, () => false)) await yes.click();
+  return Date.now();
+}
+const askFriendAi = (u) => ask(u, 'クロードに下書きを頼む', '読ませる');
+const askPhoneAi = (u) => ask(u, 'AIで返事の下書きを作る', '許可して送る');
+
+// ----- 試験 -----
+
+async function friendAiRefused(browser) {
+  const u = await start(browser);
+  await loseTheMark(u, HELD_MS);
+  await askFriendAi(u);
+  await waitText(u.page, '下書きを頼めません').catch(() => {});
+  await u.page.waitForTimeout(3000);
+  const sent = await asksTo(u.ai);
+  assert(sent === 0, `友だちAIへ依頼が ${sent} 通送られた`);
+  await waitText(u.page, '下書きを頼めません', 1000);
+}
+
+async function phoneAiRefused(browser) {
+  const u = await start(browser);
+  await saveKey(u);
+  await loseTheMark(u, HELD_MS);
+  await askPhoneAi(u);
+  await waitText(u.page, '下書きを頼めません').catch(() => {});
+  await u.page.waitForTimeout(3000);
+  assert(!u.asked.some((a) => a.body.includes(WORDS)), '相手の文が提供元へ送られた');
+  assert(u.asked.length === 0, `提供元へ ${u.asked.length} 回送られた`);
+  await waitText(u.page, '下書きを頼めません', 1000);
+}
+
+async function relaySilent(browser) {
+  const u = await start(browser);
+  await saveKey(u);
+  relay.kill();
+  try {
+    await askWithoutRelay(u);
+  } finally {
+    await startRelay();
+  }
+}
+
+async function askWithoutRelay(u) {
+  await reopen(u);
+  const pressed = await askPhoneAi(u);
+  for (let i = 0; i < 200 && !u.asked.length; i++) await sleep(100);
+  assert(u.asked.length === 1, 'リレーにつながらないと、下書きを頼めない');
+  const waited = u.asked[0].at - pressed;
+  assert(waited > 7000 && waited < 14000, `待った時間が ${waited}ms`);
+  await u.page.waitForFunction((d) => document.querySelector('textarea[placeholder="メッセージ"]')?.value === d, DRAFT);
+}
+
+async function noWait(browser) {
+  const u = await start(browser);
+  await saveKey(u);
+  await reopen(u);
+  await u.page.waitForTimeout(1500);
+  let pressed = await askPhoneAi(u);
+  for (let i = 0; i < 100 && !u.asked.length; i++) await sleep(100);
+  assert(u.asked.length === 1 && u.asked[0].at - pressed < 2000, `iPhone のAIが待たされた（${u.asked[0]?.at - pressed}ms）`);
+  await u.page.waitForFunction((d) => document.querySelector('textarea[placeholder="メッセージ"]')?.value === d, DRAFT);
+  await u.page.getByPlaceholder('メッセージ').fill('');
+  pressed = await askFriendAi(u);
+  while ((await asksTo(u.ai)) === 0 && Date.now() - pressed < 5000) await sleep(200);
+  assert((await asksTo(u.ai)) === 1, '友だちAIへの依頼がすぐに送られない');
+}
+
+async function forwardMarked(browser) {
+  const u = await start(browser);
+  await loseTheMark(u, HELD_MS);
+  await u.page.getByText(WORDS, { exact: true }).last().click({ button: 'right' });
+  await button(u.page, '転送').click();
+  await waitText(u.page, '転送先を選ぶ');
+  await button(u.page, 'クロード').click();
+  let copy;
+  for (let i = 0; i < 100 && !copy; i++) {
+    await sleep(200);
+    copy = (await inboxOf(u.ai)).find((r) => r.kind === 14 && r.content === WORDS);
+  }
+  assert(copy, '転送が届かない');
+  assert(copy.tags.some((t) => t[0] === 'noai'), '自分のAIへの転送に、AIに読ませない印が無い');
+}
+
+const results = [];
+async function test(id, name, fn) {
+  if (ONLY.length && !ONLY.includes(id)) return;
+  const started = Date.now();
+  try {
+    await fn();
+    results.push(true);
+    console.log(`  ok    ${id} ${name}（${Math.round((Date.now() - started) / 1000)}秒）`);
+  } catch (e) {
+    results.push(false);
+    console.log(`  FAIL  ${id} ${name}（${Math.round((Date.now() - started) / 1000)}秒）\n        ${e.message.split('\n').slice(0, 8).join('\n        ')}`);
+  } finally {
+    for (const c of contexts) await c.close().catch(() => {});
+    contexts.clear();
+  }
+}
+
+if (!process.argv.includes('--skip-build')) await build();
+let server;
+let browser;
+try {
+  await startRelay();
+  server = await serve();
+  browser = await chromium.launch({ executablePath: CHROME, args: ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost'] });
+  await test('1', '開き直してすぐ友だちAIに頼んでも、依頼は送られない', () => friendAiRefused(browser));
+  await test('2', '開き直してすぐ iPhone のAIに頼んでも、提供元に送られない', () => phoneAiRefused(browser));
+  await test('3', 'リレーにつながらない時は、約10秒の後に端末の物で頼める', () => relaySilent(browser));
+  await test('4', 'ふつうの時は待たされない', () => noWait(browser));
+  await test('5', '自分のAIへの転送に、AIに読ませない印が付く', () => forwardMarked(browser));
+} finally {
+  await browser?.close();
+  server?.close();
+  relay?.kill();
+}
+console.log(`${results.filter(Boolean).length} passed, ${results.filter((r) => !r).length} failed`);
+process.exit(results.length && results.every(Boolean) ? 0 : 1);

@@ -449,6 +449,12 @@ type TegamiState = {
    * Returns the ask's id.
    */
   askAiDraft: (ai: string, friend: string, confirmed?: boolean) => Promise<string>;
+  /**
+   * The messages and friends to decide on before words of others go to an AI: after what waits on the
+   * relay is read, so that a mark against AIs still on its way counts. Without an answer in 10 seconds,
+   * or offline, what is on this device. Throws when the account was closed meanwhile.
+   */
+  chatForAi: () => Promise<{ messages: Message[]; contacts: Contact[] }>;
   /** Answers the one-time code in an AI's invite link (lib/ai-pair.ts): the AI then replies to me. */
   pairAi: (ai: string, code: string, myInvite: string) => Promise<void>;
   /** Listens for drafts coming back from AI friends. Returns the function that stops listening. */
@@ -3419,17 +3425,36 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     [secret, me],
   );
 
+  const chatForAi = useCallback(async () => {
+    const chat = { messages: messagesRef.current, contacts: contactsRef.current };
+    // Read at the end of the state queues: the refs can be behind until the next render.
+    const read = inboxRead.current().then(() =>
+      Promise.all([
+        new Promise<void>((done) => setMessages((prev) => ((chat.messages = prev), done(), prev))),
+        new Promise<void>((done) => setContacts((prev) => ((chat.contacts = prev), done(), prev))),
+      ]),
+    );
+    let late: ReturnType<typeof setTimeout> | undefined;
+    const answered = await Promise.race([
+      read.then(() => true),
+      new Promise<false>((done) => (late = setTimeout(done, globalThis.navigator?.onLine === false ? 0 : 10_000, false))),
+    ]);
+    clearTimeout(late);
+    scope.check();
+    return answered ? chat : { messages: messagesRef.current, contacts: contactsRef.current };
+  }, []);
+
   const askAiDraft = useCallback(
     async (ai: string, friend: string, confirmed = false) => {
       if (!secret || !me || !pool.current) throw new Error('not open');
-      const people = contactsRef.current;
+      const { messages: all, contacts: people } = await chatForAi();
       const aiContact = people.find((c) => c.pubkey === ai && isMyAi(c));
       const friendContact = people.find((c) => c.pubkey === friend && isPerson(c));
       // Only a friend (a person, not another AI) in a 1:1 chat, not blocked. Never a stranger.
       const isFriend = (pk: string) => people.some((c) => c.pubkey === pk && isPerson(c)) && !blockedRef.current.includes(pk);
       if (!aiContact || !friendContact || isGroup(friend)) throw new AiNotAllowedError('not an AI friend and a friend');
       // Only what may be read (lib/ai-optout.ts): not marked, not from a friend who said no.
-      const chat = messagesRef.current.filter((m) => m.peer === friend);
+      const chat = all.filter((m) => m.peer === friend);
       const why = nothingToRead(chat, friendContact, me);
       if (why) throw new AiNothingToReadError(why);
       const { ask, range } = draftAsk(aiReadable(chat, people, me), friend, me, { friend: displayName(friendContact), me: myName || '自分' });
@@ -4853,6 +4878,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     callIceServers,
     onSignal,
     askAiDraft,
+    chatForAi,
     pairAi,
     onAiDraft,
     aiProposals,

@@ -103,6 +103,7 @@ export default function Chat() {
     cancelSend,
     retrySend,
     askAiDraft,
+    chatForAi,
     onAiDraft,
     myNoAi,
     aiGroups,
@@ -120,6 +121,10 @@ export default function Chat() {
   const [aiNotice, setAiNotice] = useState<string | null>(null);
   // The reply draft from the AI that runs on this phone with my own key (lib/phone-ai): waiting, and the company waiting for permission.
   const [phoneBusy, setPhoneBusy] = useState(false);
+  // Asking for a draft first waits for the relay (chatForAi): the chat on screen may change meanwhile.
+  const peerNow = useRef(peer);
+  peerNow.current = peer;
+  const askingFor = useRef<string | null>(null);
   const [phoneNotice, setPhoneNotice] = useState<ProviderId | null>(null);
   // The gate wants this one ask confirmed by the person (per-ask permission).
   const [aiConfirm, setAiConfirm] = useState<string | null>(null);
@@ -333,15 +338,17 @@ export default function Chat() {
   const askDraft = useCallback(
     async (ai: string, confirmed = false) => {
       setPlusOpen(false);
-      if (!peer) return;
+      if (!peer || askingFor.current === peer) return;
       if (!readNoticeSeen()) {
         setAiNotice(ai);
         return;
       }
+      askingFor.current = peer;
       try {
         const id = await askAiDraft(ai, peer, confirmed);
-        setAiWaiting({ id, ai });
+        if (peerNow.current === peer) setAiWaiting({ id, ai });
       } catch (e) {
+        if (peerNow.current !== peer) return;
         if (e instanceof AiConfirmNeededError) {
           setAiConfirm(ai);
           return;
@@ -351,6 +358,8 @@ export default function Chat() {
           return;
         }
         showToast(e instanceof AiNotAllowedError ? 'AIの権限で止めました。「AI」のタブで許可を変えられます。' : '頼めませんでした。もう一度試してください。');
+      } finally {
+        if (askingFor.current === peer) askingFor.current = null;
       }
     },
     [peer, askAiDraft, showToast, contact],
@@ -364,19 +373,23 @@ export default function Chat() {
         setPhoneNotice(provider);
         return;
       }
-      const built = buildDraft(
-        messages.filter((m) => m.peer === peer),
-        contact,
-        me,
-        contacts,
-      );
-      if ('refused' in built) {
-        setAiNothing(nothingToReadText(built.refused, contact ? displayName(contact) : ''));
-        return;
-      }
       setPhoneBusy(true);
       try {
+        const now = await chatForAi();
+        if (peerNow.current !== peer) return;
+        const friend = now.contacts.find((x) => x.pubkey === peer);
+        const built = buildDraft(
+          now.messages.filter((m) => m.peer === peer),
+          friend,
+          me,
+          now.contacts,
+        );
+        if ('refused' in built) {
+          setAiNothing(nothingToReadText(built.refused, friend ? displayName(friend) : ''));
+          return;
+        }
         const answer = await askPhoneAi({ peer, system: built.system, messages: built.messages });
+        if (peerNow.current !== peer) return;
         const text = answer.trim();
         if (!text) {
           showToast('返事の下書きが届きませんでした。もう一度試してください。');
@@ -392,7 +405,7 @@ ${text}` : text));
         setPhoneBusy(false);
       }
     },
-    [peer, me, phoneBusy, messages, contact, contacts, showToast],
+    [peer, me, phoneBusy, chatForAi, showToast],
   );
   // A different chat: a draft asked for in the last one does not belong here.
   useEffect(() => setAiWaiting(null), [peer]);
@@ -593,7 +606,10 @@ ${text}` : text));
     const m = forwarding;
     setForwarding(null);
     // Someone else's words must not reach an AI as mine (lib/forward.ts).
-    const keep = !me || forwardKeepsFromAi(m, { me, contacts, target, blocked, permissions: aiPermissions });
+    // To my own AIs only: the friends' marks against AIs are taken after the relay is read.
+    const toMyAis = m.from !== me && target.split(',').every((ai) => contacts.some((x) => x.pubkey === ai && x.mine));
+    const friends = toMyAis ? (await chatForAi()).contacts : contacts;
+    const keep = !me || forwardKeepsFromAi(m, { me, contacts: friends, target, blocked, permissions: aiPermissions });
     if (m.file) await forwardFile(target, m.file, m.stamp, keep);
     else await send(target, m.text, undefined, keep);
     if (target !== peer) router.replace({ pathname: '/chat/[peer]', params: { peer: target } });
