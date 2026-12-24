@@ -518,4 +518,24 @@ test('taking back a backup with only group marks in the ledger here: the same as
   assert.deepEqual(Object.keys(got.localMarks), ['g:g-abc']);
 });
 
+test('taking back a backup: a group joined again on another device after it was deleted here comes back', () => {
+  const group = { id: `${X},${Y}`, name: 'ふる', members: [X, Y] };
+  const moved = (at) => ({ contacts: [], groups: [group], blocked: [], ai: EMPTY_AI, sync: { [`g:${group.id}`]: [at, { n: group.name }] } });
+  const mark = { at: 2000, local: true };
+  // With the rest of a ledger on this device, and with the marks alone.
+  for (const ledger of [{ ...all(null, lists(), 1000), [`g:${group.id}`]: mark }, { [`g:${group.id}`]: mark }]) {
+    const device = { ...lists(), stamps: [], ledger };
+    const got = S.joinDevice(moved(3000), device);
+    assert.deepEqual(got.groups.map((g) => g.id), [group.id], 'the group joined again is hidden');
+    assert.deepEqual(got.localMarks, {});
+    assert.equal(got.sync[`g:${group.id}`][1].n, group.name);
+    for (const old of [1000, 2000]) {
+      const kept = S.joinDevice(moved(old), device);
+      assert.deepEqual(kept.groups, []);
+      assert.deepEqual(kept.localMarks, { [`g:${group.id}`]: mark });
+      if (ledger['#c']) assert.ok(!(`g:${group.id}` in kept.sync), 'the deletion is sent');
+    }
+  }
+});
+
 console.log(`${n} passed`);

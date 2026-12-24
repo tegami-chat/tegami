@@ -405,11 +405,13 @@ export function joinDevice<T extends { contacts: Contact[]; groups: Group[]; blo
 ): T & { localMarks?: Ledger } {
   const has = new Set((moved.stamps ?? []).map((s) => s.sha256));
   const stamps = [...device.stamps.filter((s) => !has.has(s.sha256)), ...(moved.stamps ?? [])] as T['stamps'];
-  // What this device deleted and has not been given again. The marks stay its own: they are not sent,
-  // so no other device loses a group by them.
+  // What this device deleted and has not been given again, here or (the backup's entry is newer) on another
+  // device. The marks stay its own: they are not sent, so no other device loses a group by them.
+  const theirs = cleanEntries(moved.sync);
+  const joinedSince = (key: string, mark: Entry) => theirs[key]?.v !== undefined && theirs[key].at > mark.at;
   const onDevice = new Set(device.groups.map((g) => g.id));
   const localMarks = Object.fromEntries(
-    Object.entries(device.ledger ?? {}).filter(([key, e]) => key.startsWith('g:') && e.local && e.v === undefined && !onDevice.has(key.slice(2))),
+    Object.entries(device.ledger ?? {}).filter(([key, e]) => key.startsWith('g:') && e.local && e.v === undefined && !onDevice.has(key.slice(2)) && !joinedSince(key, e)),
   );
   const kept = (groups: Group[]) => groups.filter((g) => !localMarks[`g:${g.id}`]);
   const added = withDeviceOnly(moved, device);
@@ -418,7 +420,6 @@ export function joinDevice<T extends { contacts: Contact[]; groups: Group[]; blo
   // Marks of deleted groups alone say nothing about which side is newer.
   if (!moved.sync || !device.ledger || !Object.keys(device.ledger).some((key) => !key.startsWith('g:')))
     return { ...base, blocked: [...new Set([...(moved.blocked ?? []), ...device.blocked])], ai: narrowerAi(cleanAiPermissions(moved.ai), device.ai) };
-  const theirs = cleanEntries(moved.sync as Record<string, unknown>);
   // The recovery code stays the backup's (the 'r' entry).
   const mine = Object.fromEntries(Object.entries(device.ledger).filter(([key]) => !/^[#r]/.test(key)));
   const { ledger } = merge(theirs, mine);
@@ -437,7 +438,7 @@ export function joinDevice<T extends { contacts: Contact[]; groups: Group[]; blo
     contacts: union(device.contacts, moved.contacts, (c) => c.pubkey),
     groups: union(device.groups, moved.groups, (g) => g.id),
   });
-  for (const [key, mark] of Object.entries(localMarks)) if (ledger[key]?.v === undefined) ledger[key] = mark;
+  for (const [key, mark] of Object.entries(localMarks)) ledger[key] = mark;
   return { ...base, contacts: lists.contacts, groups: kept(lists.groups), blocked: lists.blocked, ai: lists.ai, sync: shareable(ledger) };
 }
 
