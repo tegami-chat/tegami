@@ -465,6 +465,84 @@ await test('a first answer of which nothing arrives: the connection is closed an
   }
 });
 
+/**
+ * A pool that only notes: what was subscribed, and how long after the latest subscription the connection was
+ * closed. Closing calls no `onclose`, as for a subscription that is not on a connection yet.
+ */
+function notingPool() {
+  const p = { subs: [], waits: [] };
+  p.subscribe = (_relays, f, h) => {
+    p.subs.push({ f, h, at: performance.now() });
+    return { close: () => {} };
+  };
+  p.close = () => p.waits.push(performance.now() - p.subs.at(-1).at);
+  return p;
+}
+
+async function wired(pool, ms) {
+  const { inboxWire, inboxReading } = await import('../src/lib/inbox-read.ts');
+  return inboxWire({
+    pool,
+    relays: ['x'],
+    me: 'me',
+    reading: inboxReading(),
+    afterThese: (then) => queueMicrotask(then),
+    take: () => {},
+    retryMs: 60_000,
+    ms,
+    connected: () => {},
+    hold: () => {},
+    synced: () => {},
+    release: () => {},
+  });
+}
+
+const about = (waited, ms) => assert.ok(waited > ms * 0.8 && waited < ms * 1.6, `waited ${Math.round(waited)} ms, not ${ms}`);
+
+await test('each time the connection is closed for silence the next wait is longer, up to 4 times', async () => {
+  const pool = notingPool();
+  const wire = await wired(pool, 200);
+  const gaveUp = async (n) => assert.ok(await until(() => pool.waits.length === n, 5000), `gave up ${pool.waits.length} times, not ${n}`);
+  const asked = async (n) => assert.ok(await until(() => pool.subs.length === n, 5000), `asked ${pool.subs.length} times, not ${n}`);
+  try {
+    wire.open();
+    await gaveUp(1);
+    about(pool.waits[0], 200);
+    // The next ask is the wire's own: the first answer comes, the page behind it says nothing.
+    await asked(2);
+    pool.subs[1].h.onevent({ id: 'a', created_at: NOW - 100 });
+    pool.subs[1].h.oneose();
+    await asked(3);
+    await gaveUp(2);
+    about(pool.waits[1], 400);
+    pool.subs[1].h.onclose([{ reason: 'closed' }]);
+    await asked(4);
+    await gaveUp(3);
+    about(pool.waits[2], 800);
+    await asked(5);
+    await gaveUp(4);
+    about(pool.waits[3], 800);
+    // Read to the end (the first answer and the pages behind it): back to the first wait.
+    await asked(6);
+    pool.subs[5].h.oneose();
+    for (let k = 6; await until(() => pool.subs.length > k, 100); k++) {
+      assert.ok(k < 10, 'reading does not end');
+      pool.subs[k].h.oneose();
+    }
+    pool.subs[5].h.onclose([{ reason: 'closed' }]);
+    await gaveUp(5);
+    about(pool.waits[4], 200);
+    // Longer again, and `open` from outside starts over.
+    await gaveUp(6);
+    about(pool.waits[5], 400);
+    wire.open();
+    await gaveUp(7);
+    about(pool.waits[6], 200);
+  } finally {
+    wire.dispose();
+  }
+});
+
 // After `dispose`, a clock that is still running must leave the connection alone: it may be another account's
 // by then. One case for the clock of the first answer, one for the clock of a page.
 for (const [which, begin] of [

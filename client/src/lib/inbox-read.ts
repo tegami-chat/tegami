@@ -256,6 +256,14 @@ export function inboxWire(o: {
   // to the screen or the network returns, subscribe again (the pool logs in first).
   let sub: { close: () => void } | null = null;
   let disposed = false;
+  // The silence an answer is given up after. On a slow line what the app is sending goes first, and an ask
+  // waits behind it: each time the connection was closed for silence, the next one gets longer.
+  const initial = o.ms ?? ANSWER_MS;
+  let quiet = initial;
+  const shut = () => {
+    quiet = Math.min(quiet * 2, 4 * initial);
+    pool.close(relays);
+  };
   const retry = earliestTimer(() => open());
   const openAfter = retry.after;
   const open = () => {
@@ -276,7 +284,7 @@ export function inboxWire(o: {
       new Promise<Page>((resolve) => {
         const events: Page['events'] = [];
         const heard = hearAnswer({
-          ms: o.ms,
+          ms: quiet,
           answered: () => {
             // A copy: what a subscription that did not close still sends must not move the place reached.
             const got = events.slice();
@@ -292,7 +300,7 @@ export function inboxWire(o: {
             if (!got.length) {
               resolve({ events: got, closed: why });
               // Not one envelope: the connection itself may be dead.
-              if (!stopped()) pool.close(relays);
+              if (!stopped()) shut();
               return;
             }
             afterThese(() => resolve({ events: got, closed: null, partial: true }));
@@ -309,7 +317,7 @@ export function inboxWire(o: {
         });
       });
     const heard = hearFirst({
-      ms: o.ms,
+      ms: quiet,
       answered: (first) => {
         if (stopped()) return;
         const at = Date.now();
@@ -319,6 +327,7 @@ export function inboxWire(o: {
             if (stopped()) return;
             // A page was refused or did not come: go on later, and the asks stay held.
             if (!all) return openAfter(o.retryMs);
+            quiet = initial;
             afterThese(() => {
               o.synced(at);
               if (stopped()) return;
@@ -332,7 +341,7 @@ export function inboxWire(o: {
       // not called: ask again from here too.
       silent: () => {
         if (stopped()) return;
-        pool.close(relays);
+        shut();
         openAfter(2000);
       },
     });
@@ -355,7 +364,11 @@ export function inboxWire(o: {
     sub = s;
   };
   return {
-    open,
+    /** The app came back to the screen or the network returned: another line, maybe. */
+    open() {
+      quiet = initial;
+      open();
+    },
     /** No more asking: the account is closed. */
     dispose() {
       disposed = true;
