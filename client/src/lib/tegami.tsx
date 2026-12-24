@@ -123,7 +123,7 @@ import { disablePush, enablePush, refreshPush, replaceSubscription, watchPushTok
 import { DEVICE_KIND, DEVICE_LOGOUT_KIND, DEVICE_REFRESH_MS, DEVICE_SHOW_SECONDS, deviceId, mergeDevice, parseDevice, parseLogout, thisDevice, type DeviceInfo } from './devices';
 import { SIGNAL_KIND, freshSignal, wrapQuiet, wrapSignal } from './signal';
 import type { Page } from './catch-up';
-import { ANSWER_MS, hearAnswer, hearFirst, inboxReading, type Range } from './inbox-read';
+import { ANSWER_MS, earliestTimer, hearAnswer, hearFirst, inboxReading, type Range } from './inbox-read';
 import {
   BackupGoneError,
   type BackupRef,
@@ -1423,14 +1423,11 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     // to the screen or the network returns, subscribe again (the pool logs in first).
     let sub: { close: () => void } | null = null;
     let disposed = false;
-    let retry: ReturnType<typeof setTimeout> | undefined;
-    const openAfter = (ms: number) => {
-      clearTimeout(retry);
-      retry = setTimeout(open, ms);
-    };
+    const retry = earliestTimer(() => open());
+    const openAfter = retry.after;
     const open = () => {
       if (disposed) return;
-      clearTimeout(retry);
+      retry.clear();
       const old = sub;
       sub = null;
       old?.close();
@@ -1541,7 +1538,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       disposed = true;
       inbox.close();
       app?.remove();
-      clearTimeout(retry);
+      retry.clear();
       globalThis.document?.removeEventListener?.('visibilitychange', onVisible);
       globalThis.removeEventListener?.('online', onOnline);
       sub?.close();

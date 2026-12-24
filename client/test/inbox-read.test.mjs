@@ -242,6 +242,20 @@ await test('a first answer cut off by the time limit: reading goes on from what 
   assert.equal(got.size, 6, `read ${got.size} of 6`);
 });
 
+await test('of two times to ask again, the earlier one stands', async () => {
+  const { earliestTimer } = await import('../src/lib/inbox-read.ts');
+  let ran = 0;
+  const retry = earliestTimer(() => ran++);
+  retry.after(50); // the subscription closed
+  retry.after(5000); // then the page that was waiting on it
+  await new Promise((ok) => setTimeout(ok, 200));
+  assert.equal(ran, 1, 'the later time took the place of the earlier one');
+  retry.after(50);
+  retry.clear();
+  await new Promise((ok) => setTimeout(ok, 200));
+  assert.equal(ran, 1);
+});
+
 await test('a page cut off with nothing new in it is not the end', async () => {
   const { catchUp } = await import('../src/lib/catch-up.ts');
   let ended = false;

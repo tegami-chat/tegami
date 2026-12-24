@@ -68,6 +68,28 @@ export function hearFirst(h: { answered: (head: Page['events']) => void; again: 
   };
 }
 
+/** One timer for asking again. Of two times asked for, the earlier one stands. */
+export function earliestTimer(run: () => void) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let due = Infinity;
+  const clear = () => {
+    clearTimeout(timer);
+    due = Infinity;
+  };
+  return {
+    clear,
+    after(ms: number) {
+      if (Date.now() + ms >= due) return;
+      clear();
+      due = Date.now() + ms;
+      timer = setTimeout(() => {
+        due = Infinity;
+        run();
+      }, ms);
+    },
+  };
+}
+
 /** `until_id`, with `until`: go on after that envelope. A relay that does not know it sends the whole second. */
 export type Range = { since?: number; until?: number; until_id?: string };
 
