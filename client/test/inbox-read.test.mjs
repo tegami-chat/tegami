@@ -26,7 +26,7 @@ const DAY = 86400;
 
 /** `refuse` returns why a REQ is refused; `size` is how many envelopes one answer holds; `silent` answers nothing. */
 async function relay() {
-  const r = { events: [], size: 2, refuse: null, silent: false, untilId: false, asked: [] };
+  const r = { events: [], size: 2, refuse: null, silent: false, slow: false, untilId: false, asked: [] };
   const server = new WebSocketServer({ port: 0, host: '127.0.0.1' });
   await new Promise((ok) => server.on('listening', ok));
   server.on('connection', (ws) => {
@@ -44,6 +44,8 @@ async function relay() {
         .sort((a, b) => b.created_at - a.created_at || (a.id < b.id ? -1 : 1))
         .slice(0, r.size)
         .forEach((e) => ws.send(JSON.stringify(['EVENT', id, e])));
+      // A slow line: the end of the first answer does not come in time.
+      if (r.slow && f.until === undefined) return;
       ws.send(JSON.stringify(['EOSE', id]));
     });
   });
@@ -203,6 +205,54 @@ await test('a relay with until_id: reading stopped inside a second goes on insid
   r.refuse = null;
   assert.equal(await connect(reading, pool, r.url, got), true);
   assert.equal(got.size, 6, `read ${got.size} of 6`);
+});
+
+/** The app's own subscription: what `hearFirst` calls, after `after` ms of waiting. */
+async function first(pool, url, after = 700) {
+  const { hearFirst } = await import('../src/lib/inbox-read.ts');
+  const heard = { answered: [], again: 0 };
+  const ensure = pool.ensureRelay.bind(pool);
+  pool.ensureRelay = async (u, o) => Object.assign(await ensure(u, o), { baseEoseTimeout: 300 });
+  pool.subscribe([url], { kinds: [1059] }, hearFirst({ ms: 300, answered: (head) => heard.answered.push(head), again: () => heard.again++ }));
+  await new Promise((r) => setTimeout(r, after));
+  pool.ensureRelay = ensure;
+  return heard;
+}
+
+await test('a first answer that never comes is asked again', async (r, pool) => {
+  r.silent = true;
+  const heard = await first(pool, r.url);
+  assert.deepEqual([heard.answered.length, heard.again], [0, 1], `answered ${heard.answered.length}, asked again ${heard.again}`);
+});
+
+await test('a first answer cut off by the time limit: reading goes on from what arrived', async (r, pool) => {
+  r.events = [0, 1, 2, 3, 4, 5].map((i) => note(NOW - 10 * DAY - i * 100, `old${i}`));
+  r.slow = true;
+  const reading = await read();
+  const ask = reading.ask();
+  const heard = await first(pool, r.url);
+  assert.equal(heard.answered.length, 1, `asked again ${heard.again}, read on ${heard.answered.length}`);
+  const got = new Set(heard.answered[0].map((e) => e.id));
+  const page = async (range) => {
+    const res = await once(pool, r.url, { kinds: [1059], ...range }, new Set());
+    for (const e of res.events) got.add(e.id);
+    return res;
+  };
+  assert.equal(await ask.read(heard.answered[0], page, { stopped: () => false }), true);
+  assert.equal(got.size, 6, `read ${got.size} of 6`);
+});
+
+await test('a page cut off with nothing new in it is not the end', async () => {
+  const { catchUp } = await import('../src/lib/catch-up.ts');
+  let ended = false;
+  await catchUp({
+    seen: new Set(['b']),
+    oldest: 100,
+    past: true,
+    onEnd: () => (ended = true),
+    page: async (until) => ({ events: until === 100 ? [{ id: 'b', created_at: 100 }] : [], closed: null, partial: true }),
+  });
+  assert.equal(ended, false, 'counted as read to the end');
 });
 
 console.log(failed ? `${failed} failed` : 'all passed');

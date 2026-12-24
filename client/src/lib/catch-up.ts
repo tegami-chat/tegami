@@ -6,7 +6,8 @@
 // (`until` includes its own second), which is how the app knows the end was reached without being told.
 // When the relay says it is rate-limited (it gives each key a budget of rows), the app waits and asks again.
 
-export type Page = { events: { id: string; created_at: number }[]; closed: string | null };
+/** `partial`: cut off by a time limit, so these are only the newest of the answer. */
+export type Page = { events: { id: string; created_at: number }[]; closed: string | null; partial?: boolean };
 
 export type CatchUp = {
   /** Ids already handed to the app (the first answer); new ones are added as pages arrive. */
@@ -63,6 +64,8 @@ export async function catchUp(c: CatchUp): Promise<number> {
     }
     added += fresh;
     if (!fresh) {
+      // Cut off before anything new: the rest of this answer is not known.
+      if (res.partial) return added;
       if (!c.past || !res.events.length) {
         c.onEnd?.();
         return added;

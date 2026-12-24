@@ -123,7 +123,7 @@ import { disablePush, enablePush, refreshPush, replaceSubscription, watchPushTok
 import { DEVICE_KIND, DEVICE_LOGOUT_KIND, DEVICE_REFRESH_MS, DEVICE_SHOW_SECONDS, deviceId, mergeDevice, parseDevice, parseLogout, thisDevice, type DeviceInfo } from './devices';
 import { SIGNAL_KIND, freshSignal, wrapQuiet, wrapSignal } from './signal';
 import type { Page } from './catch-up';
-import { ANSWER_MS, hearAnswer, inboxReading, type Range } from './inbox-read';
+import { ANSWER_MS, hearAnswer, hearFirst, inboxReading, type Range } from './inbox-read';
 import {
   BackupGoneError,
   type BackupRef,
@@ -1437,8 +1437,6 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       // The whole mailbox until it has been read to the end once, then only what is new (lib/inbox-read.ts).
       const ask = reading.ask();
       const base = { kinds: [1059], '#p': [me] };
-      const head: Page['events'] = [];
-      let answered = false;
       // Until what waited on the relay is read, my AI's asks to send wait: another of my devices may
       // have handled them already, or changed the settings they are sent with.
       holdAsksRef.current = true;
@@ -1453,7 +1451,13 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
               afterThese(() => resolve({ events, closed: null }));
               q.close();
             },
-            failed: (why) => resolve({ events, closed: why }),
+            failed: (why, late) => {
+              if (!late) return resolve({ events, closed: why });
+              q.close();
+              // What arrived in time counts, as the newest part of the answer.
+              if (!events.length) return resolve({ events, closed: why });
+              afterThese(() => resolve({ events, closed: null, partial: true }));
+            },
           });
           const q = p.subscribe(RELAYS, { ...base, ...range }, {
             onauth,
@@ -1464,12 +1468,10 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
             ...heard,
           });
         });
-      const heard = hearAnswer({
-        answered: () => {
-          answered = true;
+      const heard = hearFirst({
+        answered: (first) => {
           if (stopped()) return;
           const at = Date.now();
-          const first = head.slice();
           // Read on once the first answer is opened.
           afterThese(() => {
             void ask.read(first, page, { stopped }).then((all) => {
@@ -1485,13 +1487,15 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
             });
           });
         },
-        // Refused, or not reached: nothing was read. `onclose` below asks again.
-        failed: () => {},
+        // Nothing came in time and the connection stays open: nothing else would ask again.
+        again: () => {
+          if (!stopped()) openAfter(UNREAD_RETRY_MS);
+        },
       });
       const s = p.subscribe(RELAYS, ask.since === undefined ? base : { ...base, since: ask.since }, {
         onauth,
         onevent: (ev) => {
-          if (!answered) head.push({ id: ev.id, created_at: ev.created_at });
+          heard.onevent(ev);
           take(ev);
         },
         // Connected (again): send what is waiting, and read the older envelopes.

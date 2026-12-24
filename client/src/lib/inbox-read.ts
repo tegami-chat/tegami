@@ -15,9 +15,10 @@ export const ANSWER_MS = 30_000;
 /**
  * Callbacks for one subscription of the pool. The pool reports the end of the stored events also when the
  * relay refused or could not be reached (before it calls `onclose`), and after its own time limit. `answered`
- * is called for the relay's own end only, `failed` otherwise.
+ * is called for the relay's own end only, `failed` otherwise. `late`: the time limit, so the subscription is
+ * still open and nothing else will tell.
  */
-export function hearAnswer(h: { answered: () => void; failed: (why: string) => void; ms?: number }) {
+export function hearAnswer(h: { answered: () => void; failed: (why: string, late?: boolean) => void; ms?: number }) {
   const asked = Date.now();
   let answered = false;
   let closed = false;
@@ -26,7 +27,7 @@ export function hearAnswer(h: { answered: () => void; failed: (why: string) => v
       queueMicrotask(() => {
         if (closed) return;
         // 100ms: a timer may fire a little early by the clock.
-        if (Date.now() - asked >= (h.ms ?? ANSWER_MS) - 100) return h.failed('no answer');
+        if (Date.now() - asked >= (h.ms ?? ANSWER_MS) - 100) return h.failed('no answer', true);
         answered = true;
         h.answered();
       }),
@@ -34,6 +35,36 @@ export function hearAnswer(h: { answered: () => void; failed: (why: string) => v
       closed = true;
       if (!answered) h.failed(reasons.map((r) => r.reason).join(' ') || 'closed');
     },
+  };
+}
+
+/**
+ * The callbacks of the app's own subscription: the envelopes of the first answer, then what to do. An answer
+ * cut off by the time limit is the newest part of the whole one, so reading goes on from what arrived.
+ * With nothing arrived, `again`. When the subscription is closed, the caller asks again by itself.
+ */
+export function hearFirst(h: { answered: (head: Page['events']) => void; again: () => void; ms?: number }) {
+  const head: Page['events'] = [];
+  let answered = false;
+  const heard = hearAnswer({
+    ms: h.ms,
+    answered: () => {
+      answered = true;
+      h.answered(head.slice());
+    },
+    failed: (_why, late) => {
+      if (!late) return;
+      if (!head.length) return h.again();
+      answered = true;
+      h.answered(head.slice());
+    },
+  });
+  return {
+    onevent: (ev: Page['events'][number]) => {
+      if (!answered) head.push({ id: ev.id, created_at: ev.created_at });
+    },
+    oneose: heard.oneose,
+    onclose: heard.onclose,
   };
 }
 
