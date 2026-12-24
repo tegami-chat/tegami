@@ -1182,7 +1182,12 @@ async function newOverPlainLeftover(browser) {
   const { page } = await newUser(browser);
   const mark = 'テストまえのともだち';
   await page.evaluate(
-    ({ pubkey, name }) => localStorage.setItem('tegami.contacts', JSON.stringify([{ pubkey, name }])),
+    ({ pubkey, name }) => {
+      localStorage.setItem('tegami.contacts', JSON.stringify([{ pubkey, name }]));
+      localStorage.setItem('tegami.ai.phoneChat', JSON.stringify([{ id: name, text: name }]));
+      localStorage.setItem('tegami.strangerCards', JSON.stringify({ [pubkey]: { name } }));
+      localStorage.setItem('tegami.ai.apiKeys', JSON.stringify({ openai: 'test-not-a-key' }));
+    },
     { pubkey: getPublicKey(generateSecretKey()), name: mark },
   );
   await page.reload();
@@ -1192,9 +1197,12 @@ async function newOverPlainLeftover(browser) {
   await sleep(1500);
   const names = await page.evaluate(async () => {
     await __tegamiStore.flush();
-    return { contacts: __tegamiStore.getItem('tegami.contacts') || '', aside: __tegamiStore.getItem('tegami.aside') || '', plain: localStorage.getItem('tegami.aside') };
+    const own = ['contacts', 'ai.phoneChat', 'strangerCards', 'ai.apiKeys'].map((n) => __tegamiStore.getItem(`tegami.${n}`) || '').join();
+    return { contacts: __tegamiStore.getItem('tegami.contacts') || '', own, aside: __tegamiStore.getItem('tegami.aside') || '', plain: localStorage.getItem('tegami.aside') };
   });
   assert(!names.contacts.includes(mark) && !(await text(page)).includes(mark), '前の友だちが新しいアカウントに出る');
+  assert(!names.own.includes(mark), '前の人の記録が新しいアカウントから読める');
+  assert(!(names.own + names.aside).includes('test-not-a-key'), '前の人の API キーが残る');
   assert(names.aside.includes(mark), '前の友だちが退避されていない');
   assert(names.plain === null, '退避した物が平文で置かれている');
 }

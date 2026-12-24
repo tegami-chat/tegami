@@ -95,7 +95,7 @@ import { announceOutbox, followNotice, lookBeforeSend, noticeQueue, otherTabsPos
 import { isScopeClosed, keyFor, load, openScope, rawOf, save as saveDeviceWide, setAside, watchKeySlot, type Scope } from './storage';
 import { DeviceKeyUnreadable } from './store-names';
 import { moveToDeviceVault, rewriteVaultIfUnchanged, saveKeyRecord } from './key-record';
-import { checkAtRest, closeAtRest, flushAtRest, heldText, holdAtRest, openAtRest, openedOwnRecords, type Held, peekStored, peekStoredLater, readStored, written , cancelledHere, cancelledStored, markCancelled, unmarkCancelled } from './at-rest';
+import { checkAtRest, closeAtRest, flushAtRest, heldText, holdAtRest, openAtRest, openedOwnRecords, SEALED_NAMES, type Held, peekStored, peekStoredLater, readStored, written , cancelledHere, cancelledStored, markCancelled, unmarkCancelled } from './at-rest';
 import { replaceAiPermissions, useAiPermissionsNow } from './ai-permissions';
 import { adoptChatDefaults, chatDefaultsDone, freezeBeforeAccountChange, migrateChatDefaults } from './ai-chat-defaults';
 import { chatReadTable, onChatReadChanged, replaceChatReadTable } from './ai-optout';
@@ -1606,7 +1606,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     const lists = ['contacts', 'groups', 'blocked', 'stamps', 'ai.permissions', 'ai.mark', 'noaiChats', 'sync', 'syncSent', 'historyPending'];
     // What the new key cannot read is removed.
     const unreadable = lists.filter((name) => rawOf(k(name)) === null);
-    await setAside(scope, [...lists, 'messages']);
+    // A key of the earlier one is not put aside: nothing would ever use it.
+    remove(k('ai.apiKeys'));
+    await setAside(scope, SEALED_NAMES.filter((name) => name !== 'aside'));
     for (const name of unreadable) remove(k(name));
     for (const name of ['myName', 'noai', 'ai.stopped', 'ai.chatDefaults', 'stampsAt']) remove(k(name));
     sentNameRef.current = '';
