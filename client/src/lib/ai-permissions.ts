@@ -292,7 +292,8 @@ export function aiWidened(prev: AiPermissions, next: AiPermissions, at = now()):
 /**
  * What both settings allow, for two copies of which neither is known to be the newer one: each switch takes
  * the narrower value (of two time limits the one that ends first), a permission for another person's AI
- * stays only when both have it, and each limit is the lower one.
+ * stays only when both have it, and each limit is the lower one. Asking each time against a time limit that
+ * still runs becomes off: either one alone would allow more than the other after, or before, the limit ends.
  */
 export function narrowerAi(a: AiPermissions, b: AiPermissions, at = now()): AiPermissions {
   // How much a switch allows: its level, then how long. Not set: off, or (follows) whatever the layer above says.
@@ -301,9 +302,17 @@ export function narrowerAi(a: AiPermissions, b: AiPermissions, at = now()): AiPe
     const l = level(v, at);
     return [l, l !== 2 ? 0 : typeof v === 'object' ? v.until : Infinity];
   };
-  const switches = (x: Switches = {}, y: Switches = {}, follows: boolean) => {
+  const timed = (v: SwitchValue | undefined) => typeof v === 'object' && at < v.until;
+  // What is not set follows the layer above, as the gate reads it (decideAi), except on the account itself
+  // and, for a chat, sending without asking.
+  const switches = (x: Switches = {}, y: Switches = {}, layer: 'all' | 'ais' | 'friends') => {
     const out: Switches = {};
     for (const act of AI_ACTIONS) {
+      if ((x[act] === 'ask' && timed(y[act])) || (y[act] === 'ask' && timed(x[act]))) {
+        out[act] = false;
+        continue;
+      }
+      const follows = layer === 'ais' || (layer === 'friends' && act !== 'autosend');
       const [lx, ux] = rank(x[act], follows);
       const [ly, uy] = rank(y[act], follows);
       // A set value rather than none when both allow the same.
@@ -314,7 +323,7 @@ export function narrowerAi(a: AiPermissions, b: AiPermissions, at = now()): AiPe
   };
   const table = (field: 'ais' | 'friends') =>
     Object.fromEntries(
-      [...new Set([...Object.keys(a[field]), ...Object.keys(b[field])])].map((id) => [id, switches(a[field][id], b[field][id], field !== 'friends')]),
+      [...new Set([...Object.keys(a[field]), ...Object.keys(b[field])])].map((id) => [id, switches(a[field][id], b[field][id], field)]),
     );
   const peerAis: AiPermissions['peerAis'] = {};
   for (const [id, g] of Object.entries(a.peerAis)) if (b.peerAis[id]) peerAis[id] = { until: Math.min(g.until, b.peerAis[id].until) };
@@ -322,7 +331,7 @@ export function narrowerAi(a: AiPermissions, b: AiPermissions, at = now()): AiPe
   const lb = aiLimits(b);
   const limits: Partial<AiLimits> = {};
   for (const key of AI_LIMIT_KEYS) if (Math.min(la[key], lb[key]) !== DEFAULT_AI_LIMITS[key]) limits[key] = Math.min(la[key], lb[key]);
-  return cleanAiPermissions({ all: switches(a.all, b.all, false), ais: table('ais'), friends: table('friends'), peerAis, limits });
+  return cleanAiPermissions({ all: switches(a.all, b.all, 'all'), ais: table('ais'), friends: table('friends'), peerAis, limits });
 }
 
 /** Replaces every switch at once (an account moved or restored from another device). The log stays. */

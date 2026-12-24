@@ -424,7 +424,8 @@ test('taking back a backup with no ledger on one side: blocks of both, and each 
   const want = {
     all: { send: false, read: { until: soon }, draft: 'ask', contacts: { until: soon } },
     ais: { [X]: { send: false, read: 'ask' } },
-    friends: { [Y]: { send: 'ask', read: true } },
+    // A chat that only one side set: the other follows the account, so it stays.
+    friends: { [Y]: { send: 'ask', read: true }, [Z]: { read: true } },
     peerAis: { [`${X}>${Y}`]: { until: soon } },
     limits: { minute: 2 },
   };
@@ -468,6 +469,45 @@ test('taking back a backup: a group deleted here stays deleted, and no other dev
   assert.deepEqual(S.joinDevice(moved, { ...device, groups: [tegami] }).groups, [tegami]);
   // Without the backup's record of changes too.
   assert.deepEqual(S.joinDevice({ ...moved, sync: undefined }, device).groups.filter((g) => g.gid), []);
+});
+
+test('the narrower AI settings: asking each time against a time limit that still runs is off', () => {
+  const at = 1000;
+  const a = { ...EMPTY_AI, all: { read: true }, friends: { [Y]: { read: 'ask' } } };
+  const b = { ...EMPTY_AI, all: { read: true } };
+  for (const got of [P.narrowerAi(a, b, at), P.narrowerAi(b, a, at)]) assert.deepEqual(got.friends[Y], { read: 'ask' }, 'a chat that set nothing follows the account');
+  const c = { ...EMPTY_AI, all: { read: { until: at + 100 } } };
+  const d = { ...EMPTY_AI, all: { read: 'ask' } };
+  for (const got of [P.narrowerAi(c, d, at), P.narrowerAi(d, c, at)]) assert.equal(got.all.read, false);
+});
+
+test('the narrower AI settings are never wider than either side, now or after the time limits', () => {
+  let seed = 12345;
+  const rand = (k) => {
+    seed = (seed * 48271) % 2147483647;
+    return seed % k;
+  };
+  const at = 100_000;
+  const values = [undefined, false, true, 'ask', { until: at - 100 }, { until: at + 100 }, { until: at + 200 }];
+  const switches = () => Object.fromEntries(P.AI_ACTIONS.map((a) => [a, values[rand(values.length)]]).filter(([, v]) => v !== undefined));
+  const side = () => ({
+    all: switches(),
+    ais: rand(2) ? { [X]: switches() } : {},
+    friends: rand(2) ? { [Y]: switches() } : {},
+    peerAis: rand(2) ? { [`${X}>${Z}`]: { until: at + 100 + rand(200) } } : {},
+  });
+  const rank = { deny: 0, ask: 1, allow: 2 };
+  for (let i = 0; i < 3000; i++) {
+    const a = side();
+    const b = side();
+    const got = P.narrowerAi(a, b, at);
+    for (const when of [at, at + 1000])
+      for (const action of P.AI_ACTIONS) {
+        const r = { ai: X, action, friend: Y, peer: { pubkey: Z }, content: { kind: 'text', text: 'はい' }, readOthers: false };
+        const may = (p) => rank[P.decideAi(p, r, () => true, when, 3).verdict];
+        assert.ok(may(got) <= Math.min(may(a), may(b)), `wider: ${action} at ${when - at}: ${JSON.stringify({ a, b, got })}`);
+      }
+  }
 });
 
 console.log(`${n} passed`);
