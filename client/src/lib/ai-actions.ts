@@ -132,11 +132,15 @@ export function parsePeerAsk(content: string): { pubkey: string; name?: string; 
 export type AiProposal = { id: string; ai: string; to: string; text: string; at: number; askAt?: number };
 
 /**
- * The waiting send that a copy of my own message (from another of my devices) answers. With the mark it names
- * the AI; a copy without it is the same send when it has the same words at the time the AI asked.
+ * The waiting sends that a copy of my own message (from another of my devices) answers, and those left; null
+ * when it answers none. With the mark it names the AI, and the send is at the time the AI asked or later (an
+ * older copy of the same words is another send); a copy without it is at exactly that time.
  */
-export function proposalSent(list: AiProposal[], copy: { to: string; text: string; at: number; ai?: string }) {
-  return list.find((x) => x.to === copy.to && x.text === copy.text && (copy.ai ? x.ai === copy.ai : x.askAt === copy.at));
+export function takeSent(list: AiProposal[], copy: { to: string; text: string; at: number; ai?: string }) {
+  const answers = (x: AiProposal) =>
+    x.to === copy.to && x.text === copy.text && (copy.ai ? x.ai === copy.ai && (x.askAt === undefined || copy.at >= x.askAt) : x.askAt === copy.at);
+  const gone = list.find(answers);
+  return gone ? { gone, left: list.filter((x) => !answers(x)) } : null;
 }
 export function loadProposals(now = Math.floor(Date.now() / 1000)): AiProposal[] {
   return load<AiProposal[]>(k('ai.proposals'), []).filter((p) => p && now - p.at < PROPOSAL_TTL);

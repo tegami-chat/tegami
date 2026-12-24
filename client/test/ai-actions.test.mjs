@@ -135,20 +135,28 @@ test('the people my AI may answer: friends who are people, when the account, the
   assert.ok(A.ALLOW_RENEW < A.ALLOW_TTL);
 });
 
-test('a copy of my own message answers the waiting send it was made from', () => {
+test('a copy of my own message takes the waiting sends it answers, and no others', () => {
   const p = (id, o) => ({ id, ai: AI, to: B, text: 'hi', at: 500, askAt: 400, ...o });
+  const ids = (list, copy) => A.takeSent(list, { to: B, text: 'hi', ...copy })?.left.map((x) => x.id);
   const list = [p('1'), p('2', { text: 'other' }), p('3', { to: C })];
-  // With the mark: the same AI. Without: the same words at the time the AI asked.
-  assert.equal(A.proposalSent(list, { to: B, text: 'hi', at: 900, ai: AI })?.id, '1');
-  assert.equal(A.proposalSent(list, { to: B, text: 'hi', at: 400 })?.id, '1');
-  assert.equal(A.proposalSent(list, { to: B, text: 'hi', at: 401 }), undefined);
-  assert.equal(A.proposalSent(list, { to: B, text: 'hi', at: 400, ai: C }), undefined);
+  // With the mark: the same AI, at the time it asked or later. Without: exactly that time.
+  assert.deepEqual(ids(list, { at: 400, ai: AI }), ['2', '3']);
+  assert.deepEqual(ids(list, { at: 900, ai: AI }), ['2', '3']);
+  assert.equal(ids(list, { at: 399, ai: AI }), undefined, 'the copy of an earlier send closed the window');
+  assert.equal(ids(list, { at: 400, ai: C }), undefined);
+  assert.deepEqual(ids(list, { at: 400 }), ['2', '3']);
+  assert.equal(ids(list, { at: 401 }), undefined);
+  // Two asks of one AI with the same words: a copy without the mark answers one of them.
+  assert.deepEqual(ids([p('1'), p('2', { askAt: 450 })], { at: 400 }), ['2']);
+  assert.deepEqual(ids([p('1'), p('2', { askAt: 950 })], { at: 900, ai: AI }), ['2']);
+  // A record from before askAt was kept.
+  assert.deepEqual(ids([p('1', { askAt: undefined })], { at: 1, ai: AI }), []);
 });
 
 // Where a copy is looked at is in lib/tegami.tsx, which does not load here: the order is read in its text.
 const app = (await import('node:fs')).readFileSync(new URL('../src/lib/tegami.tsx', import.meta.url), 'utf8');
 test('the window of a waiting send closes also when the copy is in a chat cleared since', () => {
-  const looked = app.indexOf('proposalSent(');
+  const looked = app.indexOf('takeSent(');
   assert.ok(looked > 0 && looked < app.indexOf('const read = chatMessage(rumor, reader);'), 'looked at only after the cleared chat is left out');
 });
 

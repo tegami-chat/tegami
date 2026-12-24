@@ -62,7 +62,7 @@ import {
   handledAsk,
   loadAiGroups,
   loadProposals,
-  proposalSent,
+  takeSent,
   markHandled,
   myAiMayRead,
   parseAiGroup,
@@ -1381,15 +1381,14 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
             const copy = chatMessage(rumor, { ...reader, cleared: {}, deleted: new Set() });
             if (copy && !('waitFor' in copy)) {
               const { peer: to, ai: marked } = copy.message;
-              const gone = proposalSent(aiProposalsRef.current, { to, text: rumor.content, at: rumor.created_at, ai: marked?.pubkey });
-              if (gone) {
+              const taken = takeSent(aiProposalsRef.current, { to, text: rumor.content, at: rumor.created_at, ai: marked?.pubkey });
+              if (taken) {
+                const { gone, left } = taken;
                 // A copy without the mark names no AI: this device keeps the mark itself.
                 if (!marked) {
                   const ai = contactsRef.current.find((c) => c.pubkey === gone.ai);
                   rememberMarked(rumor.id, { pubkey: gone.ai, ...(ai?.model ? { model: ai.model } : {}), ...(ai?.name ? { name: ai.name } : {}) });
                 }
-                const sent = (x: AiProposal) => x.to === gone.to && x.text === gone.text && x.ai === gone.ai;
-                const left = aiProposalsRef.current.filter((x) => !sent(x));
                 aiProposalsRef.current = left;
                 saveProposals(left);
                 setAiProposals(left);
