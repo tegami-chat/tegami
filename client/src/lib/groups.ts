@@ -335,12 +335,37 @@ export function readMovedStates<R extends StateRumor & { kind: number }, T exten
 }
 
 /**
- * How far a chat is cleared when it is deleted here: up to now, or the last message in it if that is later.
- * With `until` (a group left at that time, read later) it goes no further than that.
+ * How far a chat is cleared when it is deleted here: up to now, and never back from an earlier clear. A time
+ * ahead of now is not taken, or what is sent afterwards would be cleared too: what carries one goes by its id
+ * (`aheadOf`). With `until` (a group left at that time, read later) it goes no further than that.
  */
 export function clearedUpTo(messages: { peer: string; at: number }[], room: string, cleared: Record<string, number>, until?: number) {
   if (until !== undefined) return Math.max(cleared[room] ?? 0, until);
-  let upTo = Math.floor(Date.now() / 1000);
-  for (const m of messages) if (m.peer === room) upTo = Math.max(upTo, m.at);
-  return upTo;
+  return Math.max(cleared[room] ?? 0, Math.floor(Date.now() / 1000));
+}
+
+/** The messages of a chat that are later than the time it is cleared up to. */
+export function aheadOf(messages: { id: string; peer: string; at: number }[], room: string, upTo: number) {
+  return messages.filter((m) => m.peer === room && m.at > upTo).map((m) => m.id);
+}
+
+/**
+ * The time on a message I send: `at`, or now. When the chat is cleared up to now or later, one that is not
+ * after that time would be gone at the next start: then it is one second after the clear and after my own
+ * messages there (two of the same words must not be one message), unless that is over a day ahead.
+ */
+export function sendTime(
+  messages: { from?: string; peer: string; at: number }[],
+  peer: string,
+  cleared: Record<string, number>,
+  me: string,
+  at?: number,
+) {
+  const now = Math.floor(Date.now() / 1000);
+  const want = at ?? now;
+  const gone = cleared[peer] ?? 0;
+  if (now > gone || want > gone) return want;
+  let last = gone;
+  for (const m of messages) if (m.peer === peer && (m.from ?? me) === me) last = Math.max(last, m.at);
+  return last + 1 > now + 86400 ? want : last + 1;
 }

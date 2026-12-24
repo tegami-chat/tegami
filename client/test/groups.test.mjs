@@ -177,8 +177,46 @@ test('a group left during a move and not joined again is cleared up to now', () 
 test('a deleted chat is cleared up to now, and a later clear is never moved back', () => {
   const now = Math.floor(Date.now() / 1000);
   assert.ok(G.clearedUpTo([], 'r', {}) >= now);
-  assert.equal(G.clearedUpTo([{ peer: 'r', at: now + 50 }], 'r', {}), now + 50);
+  assert.ok(G.clearedUpTo([], 'r', {}) <= now + 1);
+  assert.equal(G.clearedUpTo([], 'r', { r: now + 900 }), now + 900);
   assert.equal(G.clearedUpTo([], 'r', { r: 500 }, 200), 500);
+});
+
+// A message I send stays when the app is opened again: its time is after the time the chat was cleared up to.
+const kept = (m, cleared) => m.at > (cleared[m.peer] ?? 0);
+
+test('a friend whose clock is ahead: what I send after deleting the chat stays', () => {
+  const now = Math.floor(Date.now() / 1000);
+  const chat = [{ id: 'theirs', from: 'f', peer: 'r', at: now + 600 }];
+  const cleared = { r: G.clearedUpTo(chat, 'r', {}) };
+  assert.ok(cleared.r <= now + 1, `cleared ${cleared.r - now} s ahead`);
+  assert.ok(kept({ peer: 'r', at: G.sendTime([], 'r', cleared, 'me') }, cleared));
+  // What is ahead of that time goes by its id, so that the relay does not bring it back.
+  assert.deepEqual(G.aheadOf(chat, 'r', cleared.r), ['theirs']);
+});
+
+test('sent in the second the chat was deleted in: it stays, and the same words twice are two messages', () => {
+  const now = Math.floor(Date.now() / 1000);
+  const cleared = { r: G.clearedUpTo([], 'r', {}) };
+  const first = G.sendTime([], 'r', cleared, 'me');
+  assert.ok(kept({ peer: 'r', at: first }, cleared));
+  const second = G.sendTime([{ from: 'me', peer: 'r', at: first }], 'r', cleared, 'me');
+  assert.ok(second !== first, 'the same time, so the same id');
+  // Of a friend's later time nothing is taken.
+  assert.equal(G.sendTime([{ from: 'f', peer: 'r', at: now + 5000 }], 'r', cleared, 'me'), first);
+});
+
+test('a time ahead that an earlier version left: what is sent stays, up to a day', () => {
+  const now = Math.floor(Date.now() / 1000);
+  assert.ok(kept({ peer: 'r', at: G.sendTime([], 'r', { r: now + 600 }, 'me') }, { r: now + 600 }));
+  assert.ok(G.sendTime([], 'r', { r: now + 2 * 86400 }, 'me') <= now + 1);
+  assert.ok(G.sendTime([], 'r', {}, 'me') <= now + 1);
+});
+
+test('a time given for a send stands unless the chat is cleared up to now or later', () => {
+  const now = Math.floor(Date.now() / 1000);
+  assert.equal(G.sendTime([], 'r', { r: now - 100 }, 'me', now - 500), now - 500);
+  assert.equal(G.sendTime([], 'r', { r: now + 100 }, 'me', now - 500), now + 101);
 });
 
 console.log(`${passed} passed`);

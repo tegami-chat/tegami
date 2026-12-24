@@ -152,7 +152,7 @@ import { TURNSTILE_SITEKEY, askRelay, forgetInviteCode, keptInviteCode, type Reg
 import { signedFetch } from './relay-http';
 import { STUN, iceServers } from './turn';
 import { RELAYS } from './relays';
-import { GROUP_KIND, GROUP_TAG, acceptsMessage, applyGroupState, canManage, changeText, clearedUpTo, everyone, gidOf, groupRoom, groupTagOf, judgeGroupState, leftElsewhere, newGid, parseGroupState, readMovedStates, rekeyed, stateOf, type GroupMode, type GroupOp } from './groups';
+import { GROUP_KIND, GROUP_TAG, acceptsMessage, aheadOf, applyGroupState, canManage, changeText, clearedUpTo, everyone, gidOf, groupRoom, groupTagOf, judgeGroupState, leftElsewhere, newGid, parseGroupState, readMovedStates, rekeyed, sendTime, stateOf, type GroupMode, type GroupOp } from './groups';
 
 export type Message = {
   id: string;
@@ -2313,8 +2313,14 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     return v === true ? 'deny' : v === false ? 'allow' : 'follow';
   }, []);
 
+  /** The time on a message of mine in this chat (lib/groups.ts, sendTime). */
+  const timeFor = useCallback(
+    (peer: string, at?: number) => sendTime([...messagesRef.current, ...outbox.current], peer, clearedRef.current, me ?? '', at),
+    [me],
+  );
+
   const build = useCallback(
-    (peer: string, kind: 14 | 15, content: string, extra: string[][] = [], at = Math.floor(Date.now() / 1000), keep = false) => {
+    (peer: string, kind: 14 | 15, content: string, extra: string[][] = [], at = timeFor(peer), keep = false) => {
       if (!secret || !me) throw new Error('not open');
       // One rumor with a p tag for everyone in the chat, sealed and wrapped once
       // per person and once for myself, so my other devices see it too.
@@ -2343,7 +2349,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       const wraps = [...members, ...ais, me].map((to) => nip59.createWrap(nip59.createSeal(rumor, secret, to), to));
       return { rumor, wraps };
     },
-    [secret, me, groupAiCopies],
+    [secret, me, groupAiCopies, timeFor],
   );
 
   // ---------- outbox ----------
@@ -3054,7 +3060,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   /** Taken when a send starts, before anything it waits for: the time and the chat's switch as the person sees it. */
-  const beginSend = useCallback((peer: string) => ({ at: Math.floor(Date.now() / 1000), choice: choiceOf(peer) }), [choiceOf]);
+  const beginSend = useCallback((peer: string) => ({ at: timeFor(peer), choice: choiceOf(peer) }), [choiceOf, timeFor]);
 
   // The photo is kept on this device and put in the outbox before the upload, so it is not lost
   // when the upload outlasts the screen (a switch of account, the app closed).
@@ -3388,7 +3394,6 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       counted(async () => {
         if (!secret || !me) throw new Error('not open');
         if (!isGroup(peer) && blockedRef.current.includes(peer)) return;
-        const now = Math.floor(Date.now() / 1000);
         const { uploadedAt: _, ...file }: Stamp = await keepStamp(stamp).catch((e) => {
           if (scope.alive()) throw e;
           return stamp; // switched: it goes from where it is now
@@ -3399,6 +3404,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
           return next;
         });
         const reply = replyTo ? replyTag(15, replyTo) : [];
+        const now = timeFor(peer);
         const { rumor, wraps } = build(peer, 15, file.url, [...fileTags(file, true), ...reply], now);
         const kept = await keptFile(`stamp:${file.sha256}`);
         if (kept) await keepSent(rumor.id, new Uint8Array(await kept.arrayBuffer()), file.type);
@@ -3419,13 +3425,17 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         addMessage(message);
         void flush();
       }),
-    [secret, me, build, saveBox, addMessage, flush, keepStamp, leave],
+    [secret, me, build, saveBox, addMessage, flush, keepStamp, leave, timeFor],
   );
 
   const deleteChat = useCallback(
     (room: string, until?: number) => {
       const upTo = clearedUpTo(messagesRef.current, room, clearedRef.current, until);
       clearedRef.current = { ...clearedRef.current, [room]: upTo };
+      if (until === undefined) {
+        const ahead = aheadOf(messagesRef.current, room, upTo);
+        if (ahead.length) deletedRef.current = new Set([...deletedRef.current, ...ahead].slice(-MAX_DELETED_IDS));
+      }
       const erasedStored = saveErased();
       const waiting = outbox.current.filter((o) => o.peer === room);
       if (waiting.length) {
@@ -3626,7 +3636,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       const by = { pubkey: ai.pubkey, ...(ai.model ? { model: ai.model } : {}), ...(ai.name ? { name: ai.name } : {}) };
       // Whether the friend's screen gets the mark is my taste (lib/ai-mark.ts); my own screen keeps it either way.
       const marked = aiMarkWanted(getAiMark(), ai.pubkey, peer);
-      const { rumor, wraps } = build(peer, 14, text, marked ? [aiTag(by)] : [], at);
+      const { rumor, wraps } = build(peer, 14, text, marked ? [aiTag(by)] : [], timeFor(peer, at));
       if (messagesRef.current.some((m) => m.id === rumor.id) || outbox.current.some((o) => o.id === rumor.id)) return;
       const put = () => {
         if (!marked) rememberMarked(rumor.id, by);
@@ -3643,7 +3653,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         if (!messagesRef.current.some((m) => m.id === rumor.id) && !outbox.current.some((o) => o.id === rumor.id)) put();
       });
     },
-    [build, saveBox, addMessage, me, flush],
+    [build, saveBox, addMessage, me, flush, timeFor],
   );
 
   const putProposals = useCallback((next: AiProposal[]) => {
