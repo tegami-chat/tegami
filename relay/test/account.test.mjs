@@ -1,7 +1,7 @@
 // Deleting an account (DELETE /account): everything the relay keeps under the key goes.
 // Against `wrangler dev` with DEV_LOCAL=1 (or DEV_PUSH=1) and the test admin key in .dev.vars.
 // Usage: RELAY=ws://127.0.0.1:8787 HTTP=http://127.0.0.1:8787 node test/account.test.mjs
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import * as nip42 from 'nostr-tools/nip42';
 import * as nip59 from 'nostr-tools/nip59';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure';
@@ -146,6 +146,46 @@ const reports = await admin('reports', carolPub);
 check('the report about carol stays for the operator (90 days)', reports.status === 200 && reports.json?.reports?.length === 1);
 const counts = await signedPost('/admin', (await import('./join.mjs')).ADMIN, { action: 'members' });
 check('the operator counts deleted accounts', counts.status === 200 && counts.json?.deleted >= 1);
+
+// ---------- what arrives while an account is being deleted does not stay ----------
+{
+  const anyIp = () => `10.${[...randomBytes(3)].join('.')}`;
+  const stampAs = (sk) => {
+    const file = randomBytes(64);
+    return fetch(`${HTTP}/stamp`, { method: 'PUT', body: file, headers: { 'X-Test-Ip': anyIp(), Authorization: stampAuth(sk, sha(file)) } }).then((r) => r.status);
+  };
+  const remove = async (sk) => {
+    const text = JSON.stringify({ delete: 'account' });
+    const ev = finalizeEvent({ kind: 27235, created_at: Math.floor(Date.now() / 1000), content: '', tags: [['u', `${HTTP}/account`], ['method', 'DELETE'], ['payload', sha(text)]] }, sk);
+    return (await fetch(`${HTTP}/account`, { method: 'DELETE', body: text, headers: { 'X-Test-Ip': anyIp(), Authorization: 'Nostr ' + Buffer.from(JSON.stringify(ev)).toString('base64') } })).json();
+  };
+  const left = [];
+  for (const delay of [0, 5, 15, 30, 60]) {
+    const sender = generateSecretKey();
+    const gone = generateSecretKey();
+    await trust(sender);
+    await trust(gone);
+    for (let i = 0; i < 100; i += 10) await Promise.all(Array.from({ length: 10 }, () => stampAs(gone)));
+    const s = await connect();
+    await login(s, sender);
+    const to = getPublicKey(gone);
+    const envelopes = Array.from({ length: 150 }, () => finalizeEvent({ kind: 1059, created_at: Math.floor(Date.now() / 1000), tags: [['p', to]], content: 'x' }, generateSecretKey()));
+    const stamps = Array.from({ length: 30 }, () => stampAs(gone));
+    await wait(delay);
+    const first = remove(gone);
+    for (const e of envelopes) {
+      s.send(['EVENT', e]);
+      await wait(1);
+    }
+    await first;
+    await Promise.all(stamps);
+    await wait(500);
+    const again = await remove(gone);
+    left.push(`${again.envelopes}/${again.stamps}`);
+    s.ws.close();
+  }
+  check(`nothing sent during a deletion stays (envelopes/stamps left: ${left.join(' ')})`, left.every((x) => x === '0/0'));
+}
 
 for (const x of [c, c2, d]) x.ws.close();
 console.log(failures ? `\n${failures} failed` : '\nall passed');

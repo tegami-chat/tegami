@@ -215,6 +215,23 @@
     }
   }
 
+  /**
+   * One action on an AI friend. A failure shows under that friend; once one works, an older failure goes.
+   * done(r) runs after a success.
+   */
+  function attempt(id, call, done) {
+    return act(async () => {
+      const r = await call();
+      if (!r.ok) {
+        notes.set(id, { text: r.error || 'Error', error: true });
+        drawn = ''; // the same failure twice still redraws, so a ticked box goes back
+      } else {
+        if (notes.get(id)?.error) notes.delete(id);
+        done?.(r);
+      }
+    });
+  }
+
   // ---------- instructions and settings of one AI friend ----------
 
   // The panel of an AI friend is built once and kept (the screen is drawn again now and then), so
@@ -407,7 +424,7 @@
     const st = stateOf(f);
     const connected = !!accountKey && f.owner === accountKey;
     if (!panels.has(f.id)) panels.set(f.id, buildPanel(f.id));
-    const auto = el('label', { class: 'row' }, el('input', { type: 'checkbox', checked: f.autostart, 'data-act': 'auto', onchange: (e) => act(async () => void (await api.autostart({ id: f.id, on: e.target.checked }))) }), text(S.auto));
+    const auto = el('label', { class: 'row' }, el('input', { type: 'checkbox', checked: f.autostart, 'data-act': 'auto', onchange: (e) => attempt(f.id, () => api.autostart({ id: f.id, on: e.target.checked })) }), text(S.auto));
     return el(
       'div',
       { class: 'card-wrap', 'data-id': f.id },
@@ -420,15 +437,15 @@
           ? el('div', { class: 'connected', 'data-connected': '', text: S.connected(accountName || '') })
           : [
               accountName && el('div', { class: 'as', 'data-as': '', text: S.asOwner(accountName) }),
-              el('button', { class: 'primary', text: S.connect, 'data-act': 'connect', onclick: () => act(async () => void (await api.connect({ id: f.id }))) }),
+              el('button', { class: 'primary', text: S.connect, 'data-act': 'connect', onclick: () => attempt(f.id, () => api.connect({ id: f.id })) }),
             ],
         el(
           'div',
           { class: 'pair' },
           st.running
-            ? el('button', { text: S.stop, 'data-act': 'stop', onclick: () => act(async () => void (await api.stop({ id: f.id }))) })
-            : el('button', { text: S.start, 'data-act': 'start', onclick: () => act(async () => void (await api.start({ id: f.id }))) }),
-          f.login === 'out' && (f.backend === 'claude-code' || f.backend === 'codex') && el('button', { text: S.login, 'data-act': 'login', onclick: () => act(async () => void (await api.login({ kind: f.backend }))) }),
+            ? el('button', { text: S.stop, 'data-act': 'stop', onclick: () => attempt(f.id, () => api.stop({ id: f.id })) })
+            : el('button', { text: S.start, 'data-act': 'start', onclick: () => attempt(f.id, () => api.start({ id: f.id })) }),
+          f.login === 'out' && (f.backend === 'claude-code' || f.backend === 'codex') && el('button', { text: S.login, 'data-act': 'login', onclick: () => attempt(f.id, () => api.login({ kind: f.backend })) }),
         ),
         el(
           'div',
@@ -469,12 +486,10 @@
         text: S.remove,
         'data-act': 'remove',
         onclick: () =>
-          act(async () => {
-            const r = await api.remove({ id: f.id });
-            if (r.ok && r.removed) {
-              notes.delete(f.id);
-              sel = null;
-            }
+          attempt(f.id, () => api.remove({ id: f.id }), (r) => {
+            if (!r.removed) return;
+            notes.delete(f.id);
+            sel = null;
           }),
       })),
     );

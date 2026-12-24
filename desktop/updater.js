@@ -5,8 +5,11 @@ const { app } = require('electron');
 
 const EVERY = 4 * 60 * 60 * 1000;
 
-/** Starts checking. onReady(version) runs once a new version is downloaded and waits for a restart. */
-function startUpdates({ onReady, log = () => {} }) {
+/**
+ * Starts checking. onReady(version) runs once a new version is downloaded and waits for a restart.
+ * onError() runs on every error of the updater, also one from starting the installer.
+ */
+function startUpdates({ onReady, onError = () => {}, log = () => {} }) {
   if (!app.isPackaged || process.env.TEGAMI_TEST) return null;
   let autoUpdater;
   try {
@@ -17,7 +20,10 @@ function startUpdates({ onReady, log = () => {} }) {
   }
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
-  autoUpdater.on('error', (e) => log(`update error: ${e?.message ?? e}`));
+  autoUpdater.on('error', (e) => {
+    log(`update error: ${e?.message ?? e}`);
+    onError();
+  });
   autoUpdater.on('update-downloaded', (info) => onReady(info?.version));
   const check = () => autoUpdater.checkForUpdates().catch((e) => log(`update check failed: ${e?.message ?? e}`));
   check();
