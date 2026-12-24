@@ -46,3 +46,22 @@ assert.deepEqual(await Promise.all([first, second]), [false, false]);
 clearTimeout(late);
 assert.equal(P.useAiAsk(), null);
 console.log('ok 1 a switch of account closes the window and refuses what was waiting');
+
+// An answer that comes after another account was opened: nothing of it is written on the device.
+S.setStorageAccount('main');
+await A.openAtRest('main', new Uint8Array(32).fill(1));
+const third = P.askAi(request, () => true);
+await new Promise((r) => setTimeout(r, 10));
+const shown = P.useAiAsk();
+assert.ok(shown, 'preparation: the window asks again');
+S.setStorageAccount('cd34ef56');
+await A.openAtRest('cd34ef56', new Uint8Array(32).fill(2));
+await A.flushAtRest();
+const everything = () => JSON.stringify([...store.entries()].sort());
+const before = everything();
+shown.answer('day');
+assert.equal(await third, false);
+await new Promise((r) => setTimeout(r, 10));
+await A.flushAtRest();
+assert.equal(everything(), before, 'something was written for the account opened since');
+console.log('ok 2 an answer that comes after a switch of account writes nothing');
