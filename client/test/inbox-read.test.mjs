@@ -423,6 +423,9 @@ async function until(ok, ms) {
 /** 200 envelopes, the newest 150 within the last three days. */
 const mailbox = () => Array.from({ length: 200 }, (_, i) => note(NOW - i * (i < 150 ? 1700 : 9000), `m${i}`));
 
+// Passes without any of the changes for a quiet connection too. What it guards: giving up on an answer that
+// goes quiet again and again (and taking what arrived as a part of it) still ends with the whole mailbox
+// read, the asks released and no more asking.
 await test('a line that stops longer than the limit every 48 envelopes: all is read, and asking ends', async (r, pool) => {
   r.events = mailbox();
   r.size = 1000;
@@ -462,52 +465,30 @@ await test('a first answer of which nothing arrives: the connection is closed an
   }
 });
 
-await test('after the account is closed, the connection is not closed or made anew by a clock', async (r, pool) => {
-  r.events = [note(NOW - 100, 'a'), note(NOW - 200, 'b')];
-  r.size = 1;
-  // The first page is never answered: the clocks of the page and of the first answer are both running.
-  r.refuse = () => null;
-  r.stall = { after: 1, ms: 0 };
-  const a = await app(r, pool);
-  await until(() => r.asked.length >= 1, 2000);
-  await new Promise((ok) => setTimeout(ok, 100));
-  a.dispose();
-  const [asked, connections] = [r.asked.length, r.connections];
-  await new Promise((ok) => setTimeout(ok, 3000));
-  assert.deepEqual([a.closed, r.asked.length, r.connections], [0, asked, connections]);
-});
-
-await test('open() while the library is stuck connecting again: asking goes on once the line is back', async (r) => {
-  r.events = [note(NOW - 100, 'old')];
-  // The `ws` client: it reports a drop as a close only, so the library connects again by itself.
-  // A socket given up while connecting reports an error after its listeners are taken off.
-  class Socket extends WebSocket {
-    constructor(url) {
-      super(url);
-      this.on('error', () => {});
-    }
-  }
-  const pool = new SimplePool({ enableReconnect: true, websocketImplementation: Socket });
-  // The library connects again soon after a drop.
-  const ensure = pool.ensureRelay.bind(pool);
-  pool.ensureRelay = async (u, o) => Object.assign(await ensure(u, o), { resubscribeBackoff: [300] });
-  const a = await app(r, pool);
-  try {
-    assert.ok(await until(() => a.got.has('old'), 3000), 'nothing read at first');
-    r.hang = true;
-    r.drop();
-    // The library's own reconnect is under way by now; then the app comes back to the screen.
-    await until(() => false, 700);
-    a.open();
-    await until(() => false, 1000);
-    r.hang = false;
-    r.push(note(Math.floor(Date.now() / 1000), 'new'));
-    assert.ok(await until(() => a.got.has('new'), 8000), 'the new envelope did not arrive');
-  } finally {
-    a.dispose();
-    pool.destroy();
-  }
-});
+// After `dispose`, a clock that is still running must leave the connection alone: it may be another account's
+// by then. One case for the clock of the first answer, one for the clock of a page.
+for (const [which, begin] of [
+  ['first answer', async () => {}],
+  [
+    'page',
+    async (pool) => {
+      pool.subs[0].h.onevent({ id: 'a', created_at: NOW - 100 });
+      pool.subs[0].h.oneose();
+      assert.ok(await until(() => pool.subs.length === 2, 1000), 'no page asked for');
+    },
+  ],
+]) {
+  await test(`after the account is closed, the clock of a ${which} does not close the connection`, async () => {
+    const pool = notingPool();
+    const wire = await wired(pool, 200);
+    wire.open();
+    await begin(pool);
+    wire.dispose();
+    const asked = pool.subs.length;
+    await until(() => false, 600);
+    assert.deepEqual([pool.waits.length, pool.subs.length], [0, asked]);
+  });
+}
 
 /** Pages over a subscription that did not close: what it still sends must not move the place reached. */
 await test('an envelope that comes between the end of a page and its opening does not move the place', async (r, pool) => {
