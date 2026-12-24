@@ -10,6 +10,8 @@
 //   8. 友だちに加える前に届いた「AIに読ませない」は、加えた後も効く
 //   9. すでに友だちの人を加え直しても（AIをつなぐ画面）、「AIに読ませない」は残る
 //  10. 印を持たないタブで友だちの引っ越しを受け入れても、印を持つタブでは残り、開き直しても残る
+//  11. 削除して加え直しても「AIに読ませない」は残り、残すのは印だけ
+//  12. ほかのタブの削除が同期で届いた端末でも、印は残る
 //
 // 使い方：node test/noai-reload-web.test.mjs [--skip-build] [--only=1,3]
 //   番地は RELAY_PORT（既定 7485）と WEB_PORT（既定 7486）で変える。書き出しに番地が焼き込まれるので、
@@ -506,6 +508,87 @@ async function markAfterMove(browser) {
   assert((await other.evaluate(row, nextHex))?.noai === true, '開き直すと印が消えた');
 }
 
+const cardOnDisk = (page, h) => page.evaluate((h) => JSON.parse(__tegamiStore.getItem('tegami.strangerCards') || '{}')[h], h);
+
+/** いま開いているページで、テストBを友だちから削除する（開き直さない）。 */
+async function removeFriend(u, page) {
+  await page.evaluate(() => document.querySelector('[aria-label="戻る"]')?.click());
+  await page.waitForTimeout(500);
+  const tab = page.getByRole('tab', { name: /友だち/ }).last();
+  if (await tab.count()) await tab.click();
+  else await page.getByText('友だち', { exact: true }).last().click();
+  await page.getByText('テストB', { exact: true }).last().click({ button: 'right' });
+  await button(page, '削除').click();
+  await waitText(page, '友だちから削除しますか');
+  await button(page, '削除').click();
+  await page.waitForFunction((h) => !JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').some((c) => c.pubkey === h), u.friend.hex);
+}
+
+/** 残ったトークから、知らない人になったテストBを友だちに加える。 */
+async function addBack(u, page, before = async () => {}) {
+  await page.getByText('トーク', { exact: true }).first().click();
+  await page.waitForTimeout(500);
+  if (await page.getByText('知らない人から').count()) await page.getByText('知らない人から').last().click();
+  await page.getByText(WORDS).last().click();
+  await before();
+  await button(page, '友だちに追加').click();
+  await page.waitForFunction((h) => JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').some((c) => c.pubkey === h), u.friend.hex);
+}
+
+async function removedAndAdded(browser) {
+  const u = await start(browser);
+  await saveKey(u);
+  await sendFrom(u.friend, u.me, 10100, JSON.stringify({ name: 'テストB', avatar: null, noai: true }));
+  await u.page.waitForFunction((h) => JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').some((c) => c.pubkey === h && c.noai), u.friend.hex);
+  await u.page.waitForTimeout(1000);
+  await removeFriend(u, u.page);
+  const kept = await cardOnDisk(u.page, u.friend.hex);
+  assert(JSON.stringify(kept) === '{"noai":true}', `削除の後に残ったカード：${JSON.stringify(kept)}`);
+  await addBack(u, u.page, async () => {
+    // Blocking and unblocking keeps the mark too.
+    // The button to block is on the warning a stranger's link brings.
+    await sendFrom(u.friend, u.me, 14, 'https://example.com を見て');
+    await button(u.page, 'ブロック').click();
+    await waitText(u.page, 'をブロックしますか');
+    await button(u.page, 'ブロック').click();
+    await button(u.page, 'ブロック解除').click();
+    await waitText(u.page, 'ブロックを解除しますか');
+    await button(u.page, 'ブロック解除').click();
+    const still = await cardOnDisk(u.page, u.friend.hex);
+    assert(JSON.stringify(still) === '{"noai":true}', `ブロックの後に残ったカード：${JSON.stringify(still)}`);
+  });
+  await u.page.waitForTimeout(1000);
+  assert((await contactOnDisk(u, u.friend))?.noai === true, '加え直すと印が消えた');
+  await askPhoneAi(u);
+  await waitText(u.page, '下書きを頼めません', 6000).catch(() => {});
+  await u.page.waitForTimeout(2000);
+  assert(!u.asked.some((a) => a.body.includes(WORDS)), '相手の文が提供元へ送られた');
+}
+
+async function removedElsewhere(browser) {
+  const u = await start(browser);
+  const other = await u.page.context().newPage();
+  other.on('pageerror', (e) => console.log('    page error:', e.message));
+  other.setDefaultTimeout(20000);
+  await other.goto(`${ORIGIN}/chat/${u.friend.hex}`);
+  await other.getByText(WORDS).last().waitFor();
+  await other.waitForTimeout(2000);
+  // The first tab never gets the card, and removes the friend without knowing the mark.
+  u.gate.until = Infinity;
+  await sendFrom(u.friend, u.me, 10100, JSON.stringify({ name: 'テストB', avatar: null, noai: true }));
+  await other.waitForFunction((h) => JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').some((c) => c.pubkey === h && c.noai), u.friend.hex);
+  await other.waitForTimeout(1500);
+  await removeFriend(u, u.page);
+  await other.waitForFunction((h) => !JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').some((c) => c.pubkey === h), u.friend.hex);
+  await other.waitForTimeout(3000);
+  await other.evaluate(() => document.querySelector('[aria-label="戻る"]')?.click());
+  await other.waitForTimeout(500);
+  await addBack(u, other);
+  await other.waitForTimeout(1000);
+  const row = await other.evaluate((h) => JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').find((c) => c.pubkey === h), u.friend.hex);
+  assert(row?.noai === true, 'ほかのタブで削除した後、加え直すと印が消えた');
+}
+
 const results = [];
 async function test(id, name, fn) {
   if (ONLY.length && !ONLY.includes(id)) return;
@@ -540,6 +623,8 @@ try {
   await test('8', '友だちに加える前の「AIに読ませない」は、加えた後も効く', () => strangerMark(browser));
   await test('9', '加え直しても「AIに読ませない」は残る', () => addedAgainMark(browser));
   await test('10', '友だちの引っ越しの後も「AIに読ませない」は残る', () => markAfterMove(browser));
+  await test('11', '削除して加え直しても「AIに読ませない」は残る', () => removedAndAdded(browser));
+  await test('12', 'ほかのタブで削除した後も「AIに読ませない」は残る', () => removedElsewhere(browser));
 } finally {
   await browser?.close();
   server?.close();

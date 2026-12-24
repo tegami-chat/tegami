@@ -650,6 +650,15 @@ const STRANGER_CARDS = 200;
 export type StrangerCard = { name?: string; avatar?: FileRef; noai?: true };
 let strangerCardsNow: Record<string, StrangerCard> = {};
 
+/** The cards with this person's one as the newest, or without it when it says nothing. At most STRANGER_CARDS. */
+function withStrangerCard(cards: Record<string, StrangerCard>, pubkey: string, card: StrangerCard) {
+  const { [pubkey]: had, ...others } = cards;
+  if (!card.name && !card.avatar && !card.noai) return had ? others : cards;
+  const keys = Object.keys(others);
+  for (const old of keys.slice(0, Math.max(0, keys.length - (STRANGER_CARDS - 1)))) delete others[old];
+  return { ...others, [pubkey]: card };
+}
+
 /** What to call a person: my name for them, their own name, or a short id. */
 export function personName(pubkey: string, contacts: Contact[]) {
   const c = contacts.find((x) => x.pubkey === pubkey);
@@ -790,6 +799,12 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const strangerCardsRef = useRef<Record<string, StrangerCard>>({});
   strangerCardsRef.current = strangerCards;
   strangerCardsNow = strangerCards;
+  const keepStrangerCards = useCallback((next: Record<string, StrangerCard>) => {
+    if (next === strangerCardsRef.current) return;
+    strangerCardsRef.current = next;
+    save(k('strangerCards'), next);
+    setStrangerCards(next);
+  }, []);
   // The name last sent in my profile card (what the debounced effect below compares with).
   const sentNameRef = useRef<string | null>(null);
   const sendProfileToRef = useRef<(recipients: string[], avatar: FileRef | null) => Promise<void>>(async () => {});
@@ -1345,13 +1360,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
                 ...(avatar ? { avatar } : {}),
                 ...(off ? { noai: true as const } : {}),
               };
-              const { [rumor.pubkey]: _gone, ...others } = strangerCardsRef.current;
-              const keys = Object.keys(others);
-              for (const old of keys.slice(0, Math.max(0, keys.length - (STRANGER_CARDS - 1)))) delete others[old];
-              const nextCards = card.name || card.avatar || card.noai ? { ...others, [rumor.pubkey]: card } : others;
-              strangerCardsRef.current = nextCards;
-              save(k('strangerCards'), nextCards);
-              setStrangerCards(nextCards);
+              keepStrangerCards(withStrangerCard(strangerCardsRef.current, rumor.pubkey, card));
               return;
             }
             // A card from before「AIに読ませない」says nothing: the friend's choice stays as it was.
@@ -2254,6 +2263,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
 
   const removeContact = useCallback((pubkey: string) => {
     profileAt.current.delete(pubkey);
+    // Only their mark against AIs stays, so that adding them again keeps it.
+    if (contactsRef.current.find((c) => c.pubkey === pubkey)?.noai) keepStrangerCards(withStrangerCard(strangerCardsRef.current, pubkey, { noai: true }));
     setContacts((prev) => {
       const old = prev.find((c) => c.pubkey === pubkey);
       if (!old) return prev;
@@ -2266,12 +2277,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const block = useCallback((pubkey: string) => {
-    if (strangerCardsRef.current[pubkey]) {
-      const { [pubkey]: _gone, ...others } = strangerCardsRef.current;
-      strangerCardsRef.current = others;
-      save(k('strangerCards'), others);
-      setStrangerCards(others);
-    }
+    const card = strangerCardsRef.current[pubkey];
+    if (card) keepStrangerCards(withStrangerCard(strangerCardsRef.current, pubkey, card.noai ? { noai: true } : {}));
     setBlocked((prev) => {
       if (prev.includes(pubkey)) return prev;
       const next = [...prev, pubkey];
@@ -4197,20 +4204,20 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       const next = materialize(ledger, current);
       if (changed.has('c')) {
         // A friend added on my other device: this device may already hold their card as a stranger's.
-        const cards = { ...strangerCardsRef.current };
+        let cards = strangerCardsRef.current;
         next.contacts = next.contacts.map((c) => {
           const card = cards[c.pubkey];
           if (!card || current.contacts.some((o) => o.pubkey === c.pubkey)) return c;
-          delete cards[c.pubkey];
+          cards = withStrangerCard(cards, c.pubkey, {});
           return { ...c, ...(card.name ? { profileName: card.name } : {}), ...(card.avatar ? { avatar: card.avatar } : {}), ...(card.noai ? { noai: true as const } : {}) };
         });
-        if (Object.keys(cards).length !== Object.keys(strangerCardsRef.current).length) {
-          strangerCardsRef.current = cards;
-          save(k('strangerCards'), cards);
-          setStrangerCards(cards);
+        // Removed on my other device: only their mark against AIs stays, as when removed here.
+        for (const c of current.contacts) {
+          if (next.contacts.some((n) => n.pubkey === c.pubkey)) continue;
+          if (c.noai) cards = withStrangerCard(cards, c.pubkey, { noai: true });
+          if (c.avatar?.sha256) void forgetFile(`avatar:${c.avatar.sha256}`);
         }
-        for (const c of current.contacts)
-          if (c.avatar?.sha256 && !next.contacts.some((n) => n.pubkey === c.pubkey)) void forgetFile(`avatar:${c.avatar.sha256}`);
+        keepStrangerCards(cards);
         contactsRef.current = next.contacts;
         save(k('contacts'), next.contacts);
         setContacts(next.contacts);
