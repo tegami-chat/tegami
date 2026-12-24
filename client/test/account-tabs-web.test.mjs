@@ -299,8 +299,8 @@ async function shot(page, name) {
 // ---------- 場合 ----------
 
 /** 友だちの鍵で1通を作り、手元のリレーに置く。 */
-async function sendAsFriend(friend, to, words) {
-  const wrap = nip59.wrapEvent({ kind: 14, content: words, tags: [['p', to]] }, friend.secret, to);
+async function sendAsFriend(friend, to, words, kind = 14) {
+  const wrap = nip59.wrapEvent({ kind, content: words, tags: [['p', to]] }, friend.secret, to);
   // 手元のリレーだけの窓口で、友だちの鍵を登録する。
   await fetch(`${RELAY}/_trust`, { method: 'POST', body: JSON.stringify({ pubkey: friend.hex }) });
   const url = `ws://localhost:${RELAY_PORT}`;
@@ -1308,6 +1308,76 @@ async function savedBeforeWord(browser) {
   assert(!(await text(a)).includes('とりけすぶん'), `取り消した文が画面に残った（画面：${await screen(a)}）`);
 }
 
+/** 片方のタブで取り消した友だちAIの依頼は、もう片方のタブで「送る」を押しても送り直さない。 */
+async function cancelledAiAsk(browser) {
+  const u = await newUser(browser);
+  let friend;
+  let me = null;
+  let swallow = false; // 友だち宛ての封筒を飲み込む（送信待ちのままになる）
+  const words = [];
+  await u.context.routeWebSocket(new RegExp(`localhost:${RELAY_PORT}`), (ws) => {
+    const server = ws.connectToServer();
+    ws.onMessage((m) => {
+      const [type, event] = JSON.parse(String(m));
+      if (type === 'AUTH') me = event.pubkey;
+      if (type === 'EVENT' && event.kind === 1059 && event.tags.some((t) => t[0] === 'p' && t[1] === friend?.hex)) {
+        words.push(nip59.unwrapEvent(event, friend.secret).content);
+        if (swallow) return;
+      }
+      server.send(m);
+    });
+  });
+  const a = u.page;
+  await a.reload(); // 上の窓口を通す
+  await createPlain(a);
+  friend = await befriend(a, 'ともだち');
+  const ai = await befriend(a, 'えーあい');
+  await a.evaluate(async ([hex, to]) => {
+    const list = JSON.parse(__tegamiStore.getItem('tegami.contacts'));
+    __tegamiStore.setItem('tegami.contacts', JSON.stringify(list.map((c) => (c.pubkey === hex ? { ...c, mine: true, model: 'Claude' } : c))));
+    // 「確認なしで送る」は毎回確かめる：依頼が来ると確認の窓が出る。
+    const on = { contacts: true, read: true, draft: true, send: true, autosend: 'ask' };
+    const v = JSON.parse(__tegamiStore.getItem('tegami.ai.permissions') || '{}');
+    __tegamiStore.setItem('tegami.ai.permissions', JSON.stringify({ ...v, all: { ...v.all, ...on }, friends: { ...v.friends, [to]: on } }));
+    await __tegamiStore.flush();
+  }, [ai.hex, friend.hex]);
+  await a.goto(ORIGIN + '/');
+  await waitOpen(a);
+  const b = await u.context.newPage();
+  b.on('pageerror', (e) => console.log('    page error:', e.message));
+  b.setDefaultTimeout(20000);
+  await b.goto(ORIGIN + '/');
+  await waitOpen(b);
+  const quiet = (page) => page.evaluate(() => (BroadcastChannel.prototype.postMessage = () => {}));
+  await quiet(a); // A の知らせは B に届かない
+  await a.waitForTimeout(3000);
+  assert(me, '準備：自分の公開鍵が分からない');
+  swallow = true;
+  await sendAsFriend(ai, me, JSON.stringify({ v: 1, to: friend.hex, text: 'AIのぶん', readOthers: false }), 25062);
+  const confirm = (page) => page.getByTestId('ai-confirm').getByRole('button', { name: '送る', exact: true });
+  await confirm(a).waitFor();
+  await confirm(b).waitFor();
+  await confirm(a).click();
+  await a.waitForTimeout(2000);
+  await a.reload();
+  await waitOpen(a);
+  await openChatFromList(a, 'ともだち');
+  await quiet(a);
+  await a.getByLabel('未送信のメッセージ').click();
+  await button(a, '削除する').click();
+  await a.waitForTimeout(2000);
+  swallow = false;
+  const before = words.length;
+  await confirm(b).click();
+  await b.waitForTimeout(8000);
+  assert(!words.slice(before).includes('AIのぶん'), `取り消した文を送り直した（届いた文：${words.slice(before)}）`);
+  await a.reload();
+  await waitOpen(a).catch(() => {});
+  if (!(await a.getByPlaceholder('メッセージ').isVisible().catch(() => false))) await openChatFromList(a, 'ともだち');
+  await a.waitForTimeout(3000);
+  assert(!(await text(a)).includes('AIのぶん'), `取り消した文が戻った（画面：${await screen(a)}）`);
+}
+
 // ---------- 実行 ----------
 
 async function main() {
@@ -1356,6 +1426,7 @@ async function main() {
     await test('14', 'パスキーのログインに失敗した画面で別のアカウントを受け取っても、戻した鍵の控えは変わらない', () => restoredKeysStay(browser));
     await test('15', 'ロック画面の「復旧する」を2回押しても、パスキーは1回だけ作る', () => restorePressedTwice(browser));
     await test('22', '知らせより先に保存しても、取り消した文は送らない', () => savedBeforeWord(browser));
+    await test('23', '片方で取り消した友だちAIの依頼は、もう片方で許可しても送り直さない', () => cancelledAiAsk(browser));
     await test('17', '別のタブが知らせずに取り消した文は、自動では送らない', () => cancelledWithoutWord(browser));
     await test('21', '保存し損ねた文を待っている間に閉じても「未送信」で残り、選べば1通だけ届く', () => closedWhileWaiting(browser));
   } finally {

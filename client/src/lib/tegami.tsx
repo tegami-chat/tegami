@@ -3542,17 +3542,26 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
    * one of them (懸念の6番: the AI's asks reach every one of my devices).
    */
   const sendFromAi = useCallback(
-    (peer: string, text: string, ai: Contact, at?: number) => {
+    (peer: string, text: string, ai: Contact, at?: number, asked?: boolean) => {
       const by = { pubkey: ai.pubkey, ...(ai.model ? { model: ai.model } : {}), ...(ai.name ? { name: ai.name } : {}) };
       // Whether the friend's screen gets the mark is my taste (lib/ai-mark.ts); my own screen keeps it either way.
       const marked = aiMarkWanted(getAiMark(), ai.pubkey, peer);
       const { rumor, wraps } = build(peer, 14, text, marked ? [aiTag(by)] : [], at);
       if (messagesRef.current.some((m) => m.id === rumor.id) || outbox.current.some((o) => o.id === rumor.id)) return;
-      if (!marked) rememberMarked(rumor.id, by);
-      recordAiSent(peer);
-      saveBox([...outbox.current, { id: rumor.id, peer, at: rumor.created_at, wraps, done: [] }]);
-      addMessage({ id: rumor.id, from: me!, peer, text, at: rumor.created_at, pending: 'sending', ai: by });
-      void flush();
+      const put = () => {
+        if (!marked) rememberMarked(rumor.id, by);
+        recordAiSent(peer);
+        saveBox([...outbox.current, { id: rumor.id, peer, at: rumor.created_at, wraps, done: [] }]);
+        addMessage({ id: rumor.id, from: me!, peer, text, at: rumor.created_at, pending: 'sending', ai: by });
+        void flush();
+      };
+      if (!asked) return put();
+      // Cancelled or deleted, here or in another tab, since the AI asked: it is not sent again. False then.
+      if (dropped.current.has(rumor.id) || deletedRef.current.has(rumor.id)) return false;
+      return cancelledOf([{ id: rumor.id }], cancelledStored).then((gone) => {
+        if (gone.size || !scope.alive()) return false;
+        if (!messagesRef.current.some((m) => m.id === rumor.id) && !outbox.current.some((o) => o.id === rumor.id)) put();
+      });
     },
     [build, saveBox, addMessage, me, flush],
   );
@@ -3673,7 +3682,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         const yes = await askAi({ ...r, action: 'autosend' }, isPersonFriend);
         if (!scope.alive()) return; // the answer and the log below belong to this account
         if (yes) {
-          sendFromAi(ask.to, ask.text, ai, rumor.created_at);
+          if ((await sendFromAi(ask.to, ask.text, ai, rumor.created_at, true)) === false) return;
           return void tellAi(ai.pubkey, AI_SEND_RESULT_KIND, { re: rumor.id, status: 'sent' });
         }
         if (auto.verdict === 'ask') return void tellAi(ai.pubkey, AI_SEND_RESULT_KIND, { re: rumor.id, status: 'declined' });
