@@ -107,5 +107,34 @@ const make = () => new Gateways({ script: '/agent/agent.mjs', fork, env: () => (
   await g.stopAll();
 }
 
+{
+  const g = make();
+  g.start('h');
+  const before = procs.length;
+  g.hold?.('h'); // its removal began
+  await g.stop('h');
+  g.start('h');
+  g.resume(['h'], ['h']);
+  check('one that is being removed is not started', procs.length === before && g.statusOf('h') === 'stopped');
+  g.release?.('h'); // the removal failed
+  g.start('h');
+  check('and can be started again when the removal failed', procs.length === before + 1 && g.statusOf('h') === 'running');
+  await g.stopAll();
+}
+{
+  const g = make();
+  g.start('i');
+  procs.at(-1).emit('exit', 1); // waiting to start again
+  g.start('j');
+  const running = procs.at(-1);
+  const before = procs.length;
+  g.drop('i');
+  g.drop('j');
+  await wait(80);
+  check('dropping one cancels its next start', procs.length === before);
+  check('and stops its running process', running.messages.some((m) => m.type === 'stop'));
+  check('and forgets both', !('i' in g.snapshot()) && !('j' in g.snapshot()) && g.wanted().length === 0);
+}
+
 console.log(failures ? `${failures} failed` : 'all passed');
 process.exit(failures ? 1 : 0);

@@ -47,6 +47,7 @@
         made: '友だちにしました。「Tegamiでつなぐ」を押してください。',
         asking: '尋ねています…',
         loggedOut: 'ログインが切れています',
+        broken: '設定が読めません。使うAIを選び直してください。',
         detail: '指示と設定',
         fixed: '書き換えられない決まり',
         mine: 'このAIへの指示',
@@ -108,6 +109,7 @@
         made: 'Made. Press "Connect in Tegami".',
         asking: 'Asking…',
         loggedOut: 'Signed out',
+        broken: 'The setting cannot be read. Choose the AI again.',
         detail: 'Instructions and settings',
         fixed: 'Rules that cannot be changed',
         mine: 'Instructions for this AI',
@@ -298,6 +300,7 @@
   const stateOf = (f) => {
     const running = f.status === 'running' || f.status === 'waiting' || f.status === 'trouble';
     const out = f.login === 'out' && running;
+    if (f.login === 'broken') return { running, cls: 'out', label: S.broken }; // said whether it runs or not
     return { running, cls: out ? 'out' : f.status, label: out ? S.out : S[f.status] };
   };
 
@@ -428,7 +431,11 @@
     return el(
       'div',
       { class: 'card-wrap', 'data-id': f.id },
-      el('div', { class: 'head' }, avatar(f, true), el('span', { class: 'name', text: f.name }), el('span', { class: `status ${st.cls}`, text: st.label, 'data-status': f.status }), ...facts(f)),
+      el('div', { class: 'head' }, avatar(f, true), el('span', { class: 'name', text: f.name }), f.login === 'broken'
+        // The words that say what is wrong are also the way to it: they open the choice of the AI.
+        ? el('button', { class: `status ${st.cls}`, text: st.label, 'data-status': f.status, 'data-act': 'choose-ai', onclick: () => openChooser(f.id) })
+        : el('span', { class: `status ${st.cls}`, text: st.label, 'data-status': f.status }), ...facts(f)),
+      f.login === 'broken' && choosers.get(f.id),
       el(
         'div',
         { class: 'actions' },
@@ -488,6 +495,7 @@
         onclick: () =>
           attempt(f.id, () => api.remove({ id: f.id }), (r) => {
             if (!r.removed) return;
+            leftover = r.leftover || leftover;
             notes.delete(f.id);
             sel = null;
           }),
@@ -498,8 +506,10 @@
   // The old Task Scheduler registrations: one line naming them, and the button that removes them (nothing is removed without it).
   let oldIds = [];
   let oldFailed = [];
+  let leftover = ''; // files of a removed friend that could not be deleted
   function renderNotice() {
     $('notice').replaceChildren(
+      ...(leftover ? [el('div', { class: 'card' }, el('div', { class: 'note error', text: leftover }))] : []),
       ...(oldIds.length
         ? [
             el(
@@ -523,6 +533,8 @@
 
   let friends = [];
   function render() {
+    // A setting that reads again needs no choice; what was typed there, an API key too, goes with the card.
+    for (const id of [...choosers.keys()]) if (!friends.some((f) => f.id === id && f.login === 'broken')) choosers.delete(id);
     for (const id of [...panels.keys()]) if (!friends.some((f) => f.id === id)) panels.delete(id);
     for (const id of [...profiles.keys()]) if (!friends.some((f) => f.id === id)) profiles.delete(id);
     if (!friends.some((f) => f.id === sel)) sel = null;
@@ -538,20 +550,37 @@
   }
 
   let drawn = '';
-  async function refresh() {
-    const r = await api.friends();
+  // One round of questions at a time: the timer does not ask again while the app has not answered. A call
+  // during a round gets one more round after it (what it just changed may not be in this one).
+  let round = null;
+  let after = null;
+  function refresh() {
+    if (round) return (after ??= round.catch(() => {}).then(() => ((after = null), refresh())));
+    round = ask().finally(() => (round = null));
+    return round;
+  }
+  // An answer that never comes must not stop the screen: after ASK_MS the round goes on without it, and
+  // one that comes later is not used.
+  const ASK_MS = 10_000;
+  const within = (call) =>
+    new Promise((resolve) => {
+      const late = setTimeout(() => resolve({ ok: false }), ASK_MS);
+      call.catch(() => ({ ok: false })).then((r) => (clearTimeout(late), resolve(r)));
+    });
+  async function ask() {
+    const r = await within(api.friends());
     if (!r.ok) return;
     friends = r.list;
     for (const [id, q] of qrs) if (Date.now() - q.at > QR_MS) qrs.delete(id);
-    const old = await api.oldTasks();
+    const old = await within(api.oldTasks());
     if (old.ok) oldIds = old.ids;
     // Not drawn again when nothing shown has changed (the heartbeat time changes every minute).
-    const acc = await api.account();
+    const acc = await within(api.account());
     if (acc.ok) {
       accountName = acc.name || '';
       accountKey = acc.pubkey || '';
     }
-    const sign = JSON.stringify([r.list.map(({ alive, ...rest }) => rest), [...notes.entries()], sel, adding, [...qrs.keys()], oldIds, oldFailed, accountName, accountKey]);
+    const sign = JSON.stringify([r.list.map(({ alive, ...rest }) => rest), [...notes.entries()], sel, adding, [...qrs.keys()], [...choosers.keys()], oldIds, oldFailed, leftover, accountName, accountKey]);
     if (sign === drawn) return;
     drawn = sign;
     renderNotice();
@@ -560,10 +589,11 @@
 
   // ---------- adding one ----------
 
-  let choice = null;
-  const form = { name: '', model: {}, key: {}, run: '', arg: false };
+  const form = { choice: null, name: '', model: {}, key: {}, run: '', arg: false };
 
-  function pickRow(id, title, extra, disabled) {
+  // The rows to choose which AI writes the replies, for a new friend and for one whose setting cannot be
+  // read. `picked` holds what is chosen and typed; `group` keeps the two sets of radio buttons apart.
+  function pickRow(picked, group, id, title, extra, disabled) {
     return el(
       'div',
       {},
@@ -572,13 +602,13 @@
         { class: 'pick' },
         el('input', {
           type: 'radio',
-          name: 'ai',
+          name: group,
           value: id,
           disabled,
-          checked: choice === id,
+          checked: picked.choice === id,
           onchange: () => {
-            choice = id;
-            if (!form.name || form.suggested) {
+            picked.choice = id;
+            if (picked === form && (!form.name || form.suggested)) {
               form.name = title.split('（')[0].split(' (')[0];
               form.suggested = true;
               $('nameInput').value = form.name;
@@ -591,18 +621,29 @@
     );
   }
 
-  async function renderAdd(list) {
-    const box = $('add');
+  // What was typed goes into the field made anew (the value, not an attribute: a key stays out of the markup).
+  const filled = (input, value) => ((input.value = value ?? ''), input);
+
+  function aiRows(list, picked, group, rescan) {
     const rows = [];
     const find = (id) => list.find((a) => a.id === id);
-    if (!choice) choice = ['claude-code', 'codex', 'ollama'].find((id) => find(id)?.found && find(id)?.loggedIn !== false) ?? null;
+    const usable = (id) => !!find(id)?.found && find(id)?.loggedIn !== false;
+    // A choice with no row to pick (signed out, or gone from this PC) cannot be seen, so it is not kept. Nor is
+    // the name suggested from it; a typed name stays.
+    const noRow = (id) => (id === 'ollama' ? !find(id)?.found : (id === 'claude-code' || id === 'codex') && !usable(id));
+    if (picked.choice && noRow(picked.choice)) {
+      picked.choice = null;
+      if (picked === form && form.suggested) form.name = '';
+    }
+    if (!picked.choice) picked.choice = ['claude-code', 'codex', 'ollama'].find((id) => find(id)?.found && find(id)?.loggedIn !== false) ?? null;
+    const row = (...a) => pickRow(picked, group, ...a);
 
     for (const id of ['claude-code', 'codex']) {
       const a = find(id);
-      if (a.found && a.loggedIn !== false) rows.push(pickRow(id, a.name, null, false));
+      if (a.found && a.loggedIn !== false) rows.push(row(id, a.name, null, false));
       else if (a.found) {
         rows.push(
-          el('div', { class: 'row' }, el('span', { class: 'grow', text: `${a.name}：${S.loggedOut}` }), el('button', { text: S.login, 'data-act': `login-${id}`, onclick: async () => (await api.login({ kind: id }), setTimeout(scan, 4000)) }))
+          el('div', { class: 'row' }, el('span', { class: 'grow', text: `${a.name}：${S.loggedOut}` }), el('button', { text: S.login, 'data-act': `login-${id}`, onclick: async () => (await api.login({ kind: id }), setTimeout(rescan, 4000)) }))
         );
       } else {
         rows.push(
@@ -612,36 +653,98 @@
     }
     const ollama = find('ollama');
     if (ollama.found) {
-      const select = el('select', { id: 'ollamaModel', onchange: (e) => (form.model.ollama = e.target.value) });
+      const select = el('select', { id: group === 'ai' ? 'ollamaModel' : undefined, onchange: (e) => (picked.model.ollama = e.target.value) });
       for (const m of ollama.models) select.append(el('option', { value: m, text: m }));
       if (!ollama.models.length) select.append(el('option', { value: '', text: S.noModels }));
-      form.model.ollama = ollama.models[0] ?? '';
-      rows.push(pickRow('ollama', 'Ollama', select, false));
+      if (!ollama.models.includes(picked.model.ollama)) picked.model.ollama = ollama.models[0] ?? '';
+      select.value = picked.model.ollama;
+      rows.push(row('ollama', 'Ollama', select, false));
     }
     for (const [id, title] of KEYED) {
       rows.push(
-        pickRow(
+        row(
           id,
           title,
           [
-            el('input', { type: 'text', placeholder: S.model, 'data-field': `model-${id}`, oninput: (e) => (form.model[id] = e.target.value) }),
-            el('input', { type: 'password', placeholder: S.key, autocomplete: 'off', 'data-field': `key-${id}`, oninput: (e) => (form.key[id] = e.target.value) }),
+            filled(el('input', { type: 'text', placeholder: S.model, 'data-field': `model-${id}`, oninput: (e) => (picked.model[id] = e.target.value) }), picked.model[id]),
+            filled(el('input', { type: 'password', placeholder: S.key, autocomplete: 'off', 'data-field': `key-${id}`, oninput: (e) => (picked.key[id] = e.target.value) }), picked.key[id]),
           ],
           false,
         ),
       );
     }
     rows.push(
-      pickRow(
+      row(
         'command',
         S.other_,
         [
-          el('input', { type: 'text', placeholder: S.command, 'data-field': 'run', oninput: (e) => (form.run = e.target.value) }),
-          el('label', { class: 'row' }, el('input', { type: 'checkbox', 'data-field': 'arg', onchange: (e) => (form.arg = e.target.checked) }), text(S.lastArg)),
+          filled(el('input', { type: 'text', placeholder: S.command, 'data-field': 'run', oninput: (e) => (picked.run = e.target.value) }), picked.run),
+          el('label', { class: 'row' }, el('input', { type: 'checkbox', 'data-field': 'arg', checked: picked.arg, onchange: (e) => (picked.arg = e.target.checked) }), text(S.lastArg)),
         ],
         false,
       ),
     );
+    return rows;
+  }
+
+  /** What the chosen row asks for, as the app takes it. */
+  function asked(picked) {
+    const { choice } = picked;
+    const keyed = KEYED.some(([id]) => id === choice);
+    const backend = { type: choice };
+    if (choice === 'ollama') backend.model = picked.model.ollama;
+    else if (choice === 'command') Object.assign(backend, { run: picked.run, promptArg: picked.arg });
+    else if (keyed) backend.model = picked.model[choice];
+    return { backend, apiKey: keyed ? picked.key[choice] : undefined };
+  }
+
+  // Choosing again, opened from the words that say the setting cannot be read: id -> the card (kept while it
+  // is open, so what is typed stays).
+  const choosers = new Map();
+  async function openChooser(id) {
+    if (choosers.has(id)) return;
+    const picked = { choice: null, model: {}, key: {}, run: '', arg: false };
+    const box = el('div', { 'data-chooser': id });
+    const result = el('div', { class: 'note' });
+    const say = (t) => {
+      result.textContent = t;
+      result.className = 'note error';
+    };
+    const draw = async () => {
+      const found = await api.discover();
+      if (!found.ok) {
+        say(found.error);
+        // The first look failed: the card is still empty, so the words and "look again" are put in it.
+        if (!box.contains(result)) box.replaceChildren(el('div', { class: 'row' }, el('button', { text: S.rescan, 'data-act': 'rescan-again', onclick: draw })), result);
+        return;
+      }
+      say('');
+      const save = el('button', {
+        class: 'primary',
+        text: S.save,
+        'data-act': 'save-ai',
+        onclick: () =>
+          now(async () => {
+            if (!picked.choice || save.disabled) return;
+            save.disabled = true;
+            const r = await api.choose({ id, ...asked(picked) });
+            save.disabled = false;
+            if (r.ok) choosers.delete(id);
+            else say(r.error);
+          }),
+      });
+      box.replaceChildren(el('div', { class: 'card' }, ...aiRows(found.list, picked, 'ai-again', draw)), el('div', { class: 'row' }, save, el('button', { text: S.rescan, 'data-act': 'rescan-again', onclick: draw })), result);
+    };
+    choosers.set(id, box);
+    await draw();
+    drawn = '';
+    await refresh();
+  }
+
+  async function renderAdd(list) {
+    const box = $('add');
+    const find = (id) => list.find((a) => a.id === id);
+    const rows = aiRows(list, form, 'ai', scan);
 
     const result = el('div', { class: 'note', id: 'addNote' });
     const make = el('button', {
@@ -649,15 +752,11 @@
       id: 'make',
       text: S.make,
       onclick: async () => {
-        if (busy || !choice) return;
+        if (busy || !form.choice) return;
         busy = true;
         make.disabled = true;
         try {
-          const backend = { type: choice };
-          if (choice === 'ollama') backend.model = form.model.ollama;
-          else if (choice === 'command') Object.assign(backend, { run: form.run, promptArg: form.arg });
-          else if (KEYED.some(([id]) => id === choice)) backend.model = form.model[choice];
-          const r = await api.create({ name: $('nameInput').value, backend, apiKey: KEYED.some(([id]) => id === choice) ? form.key[choice] : undefined });
+          const r = await api.create({ name: $('nameInput').value, ...asked(form) });
           result.textContent = r.ok ? S.made : r.error;
           result.className = `note${r.ok ? '' : ' error'}`;
           if (r.ok) {
@@ -681,8 +780,8 @@
       el('div', { class: 'row' }, make, el('button', { text: S.rescan, id: 'rescan', onclick: scan })),
       result,
     );
-    if (choice && !form.name) {
-      form.name = (find(choice)?.name ?? '').trim();
+    if (form.choice && !form.name) {
+      form.name = (find(form.choice)?.name ?? '').trim();
       form.suggested = true;
       $('nameInput').value = form.name;
     }
@@ -690,7 +789,11 @@
 
   async function scan() {
     const r = await api.discover();
-    if (r.ok) await renderAdd(r.list);
+    if (r.ok) return renderAdd(r.list);
+    // Said where the result of making is said; before the first rows there is only that and "look again".
+    if (!$('addNote')) $('add').replaceChildren(el('div', { class: 'row' }, el('button', { text: S.rescan, id: 'rescan', onclick: scan })), el('div', { id: 'addNote' }));
+    $('addNote').textContent = r.error;
+    $('addNote').className = 'note error';
   }
 
   const openAdd = () => {
@@ -702,5 +805,12 @@
   api.onShow?.((which) => which === 'add' && openAdd());
   refresh();
   scan();
-  setInterval(refresh, 2000);
+  // Every 2 seconds, only while someone can see the screen; at once when it shows again.
+  let onScreen = true;
+  api.onSeen?.((on) => {
+    const back = on && !onScreen;
+    onScreen = on;
+    if (back) refresh();
+  });
+  setInterval(() => onScreen && refresh(), 2000);
 })();

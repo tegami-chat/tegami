@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('tegamiAi', {
   discover: call('ai:discover'),
   friends: call('ai:friends'),
   create: call('ai:create'),
+  choose: call('ai:choose'),
   start: call('ai:start'),
   stop: call('ai:stop'),
   autostart: call('ai:autostart'),
@@ -34,4 +35,9 @@ contextBridge.exposeInMainWorld('tegamiAi', {
     ipcRenderer.invoke('ai:rail-get').then((b) => cb(!!b), () => {});
   },
   onShow: (cb) => ipcRenderer.on('ai:show', (_e, which) => cb(which)),
+  // Whether someone can see this screen right now.
+  onSeen: (cb) => {
+    ipcRenderer.on('ai:seen', (_e, on) => cb(!!on));
+    ipcRenderer.invoke('ai:seen-get').then((on) => cb(!!on), () => {});
+  },
 });

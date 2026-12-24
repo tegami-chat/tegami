@@ -4,6 +4,7 @@
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { readHeaders } from '../web-serve.js';
 
 const DESKTOP = resolve(import.meta.dirname, '..');
 const CLIENT = join(DESKTOP, '..', 'client');
@@ -15,4 +16,9 @@ if (!existsSync(join(CLIENT, 'dist', 'index.html'))) {
 }
 rmSync(join(DESKTOP, 'web'), { recursive: true, force: true });
 cpSync(join(CLIENT, 'dist'), join(DESKTOP, 'web'), { recursive: true });
+// Read the way the app reads it: without the CSP it would answer the web app with none.
+if (!readHeaders(join(DESKTOP, 'web'))['content-security-policy']) {
+  console.error('No Content-Security-Policy can be read from desktop/web/_headers.');
+  process.exit(1);
+}
 console.log('\nOK: desktop/web is ready.');

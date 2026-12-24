@@ -31,6 +31,7 @@ class Gateways extends EventEmitter {
     this.limit = limit;
     this.grace = grace;
     this.items = new Map();
+    this.held = new Set(); // being removed: not started
   }
 
   item(id) {
@@ -58,6 +59,7 @@ class Gateways extends EventEmitter {
 
   /** Starts the gateway of one AI friend (nothing happens when it already runs). */
   start(id) {
+    if (this.held.has(id)) return;
     const it = this.item(id);
     it.want = true;
     clearTimeout(it.timer);
@@ -130,12 +132,33 @@ class Gateways extends EventEmitter {
     this.set(it, 'stopped');
   }
 
+  /** The AI friends that are meant to run right now (running, waiting to start again, or in trouble). */
+  wanted() {
+    return [...this.items.values()].filter((it) => it.want).map((it) => it.id);
+  }
+
+  /** Starts again the ones wanted() gave before they were stopped, those that are still in `listed`. */
+  resume(ids, listed) {
+    for (const id of ids) if (listed.includes(id)) this.start(id);
+  }
+
   async stopAll() {
     await Promise.all([...this.items.keys()].map((id) => this.stop(id)));
   }
 
-  /** Forgets an AI friend that was removed (stop it first). */
+  /** Until release(id) or drop(id), it is not started: its folder is being removed. */
+  hold(id) {
+    this.held.add(id);
+  }
+
+  release(id) {
+    this.held.delete(id);
+  }
+
+  /** Forgets an AI friend that was removed: what was to start it again is cancelled, and a process that runs is stopped. */
   drop(id) {
+    void this.stop(id); // asks the process to leave, and kills it if it does not
+    this.held.delete(id);
     this.items.delete(id);
     this.emit('change', id, 'removed');
   }

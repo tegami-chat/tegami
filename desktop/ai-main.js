@@ -8,26 +8,82 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
 const { setStartsAtLogin } = require('./login-item');
+const removal = require('./removal');
 
 const KINDS = new Set(['claude-code', 'codex', 'ollama', 'anthropic', 'openai', 'gemini', 'openrouter', 'command']);
+/** The kinds that answer only with an API key of the owner. */
+const KEY_NEEDED = new Set(['anthropic', 'openai', 'gemini', 'openrouter']);
 const INSTALL_PAGES = { 'claude-code': 'https://docs.claude.com/en/docs/claude-code/setup', codex: 'https://github.com/openai/codex' };
 const ID = /^[a-z0-9][a-z0-9-]*$/;
 const JA = (app) => app.getLocale().startsWith('ja');
 /** What a gateway's log says when the AI's own sign-in has run out (Claude Code, Codex). */
 const SIGNED_OUT = /OAuth session expired|Not logged in|Please run \/login/i;
 
-/** True when the last lines of a log say the sign-in ran out. Only the tail is read. */
+/** A line of the gateway's log that shows the AI wrote something (so it was signed in then). */
+const ANSWERED = /^\[[^\]]*\] (replied to |made a reply draft for |a reply to .* waits for your owner)/;
+
+/** Next to the log: how far it had got when a try of a reply last worked. */
+const markFile = (log) => path.join(path.dirname(log), 'signed-in.json');
+
+/** What the screen asks for as "which AI writes the replies", checked: for a new friend and for one chosen again. */
+function chosenAi(arg) {
+  const b = arg.backend ?? {};
+  if (!KINDS.has(b.type)) throw new Error('Choose which AI writes the replies.');
+  const backend = { type: b.type };
+  if (typeof b.model === 'string' && b.model.trim()) backend.model = b.model.trim();
+  if (b.type === 'command') {
+    backend.run = String(b.run ?? '');
+    backend.promptArg = !!b.promptArg;
+  }
+  const apiKey = typeof arg.apiKey === 'string' ? arg.apiKey.trim() : '';
+  if (KEY_NEEDED.has(b.type) && !apiKey) throw new Error(`No API key for ${b.type}.`);
+  return { backend, apiKey: apiKey || undefined };
+}
+
+/** The first bytes of a log: another file after it was rotated. */
+function headOf(fd) {
+  const buf = Buffer.alloc(64);
+  return buf.toString('base64', 0, fs.readSync(fd, buf, 0, 64, 0));
+}
+
+/** What the log says up to now no longer counts. */
+function markSignedIn(log) {
+  if (!log) return;
+  let fd;
+  try {
+    fd = fs.openSync(log, 'r');
+    fs.writeFileSync(markFile(log), JSON.stringify({ size: fs.fstatSync(fd).size, head: headOf(fd) }));
+  } catch {
+    // no log yet: nothing to set aside
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+/**
+ * True when the last lines of a log say the sign-in ran out, after the last reply that worked.
+ * Only the tail is read. The order of the lines decides, not their times (the gateway writes them in
+ * the words of this PC's region, which cannot be read back reliably).
+ */
 function loggedOutInLog(file) {
   if (!file) return false;
   let fd;
   try {
     fd = fs.openSync(file, 'r');
     const size = fs.fstatSync(fd).size;
-    const len = Math.min(size, 4096);
-    const buf = Buffer.alloc(len);
-    fs.readSync(fd, buf, 0, len, size - len);
-    return SIGNED_OUT.test(buf.toString('utf8').trimEnd().split('\n').slice(-8).join('\n'));
+    let from = Math.max(0, size - 4096);
+    try {
+      const mark = JSON.parse(fs.readFileSync(markFile(file), 'utf8'));
+      if (mark.size <= size && headOf(fd).startsWith(mark.head.slice(0, -4))) from = Math.max(from, mark.size);
+    } catch {
+      // never marked
+    }
+    const buf = Buffer.alloc(size - from);
+    fs.readSync(fd, buf, 0, buf.length, from);
+    const lines = buf.toString('utf8').trimEnd().split('\n').slice(-8);
+    return lines.findLastIndex((l) => SIGNED_OUT.test(l)) > lines.findLastIndex((l) => ANSWERED.test(l));
   } catch {
     return false;
   } finally {
@@ -58,18 +114,29 @@ function makeAiView({ WebContentsView, session }) {
 
 /**
  * deps: electron objects (app, dialog, ipcMain, shell), view (makeAiView), parent() the window that holds it, gateways (gateways.js),
- * agent() -> Promise of { friends, discover, qr } (the agent's modules, loaded when first needed),
+ * agent() -> Promise of { friends, discover, qr, backends } (the agent's modules, loaded when first needed),
  * openLink(link) opens a connecting link in Tegami's own window, account() -> { name, pubkey } of the account the window has open, oldTasks (old-tasks.js), logFor(id)
  * the log file of a friend, loginChanged() (the app's start at login was changed here), seen (the test hooks, or null).
  */
-function setupAi({ app, dialog, ipcMain, nativeImage, shell, view, parent, gateways, agent, oldTasks, logFor, openLink, account, loginChanged, seen }) {
+function setupAi({ app, dialog, ipcMain, nativeImage, shell, view, parent, gateways, agent, oldTasks, logFor, openLink, account, loginChanged, agentsRoot, seen }) {
   let found = { at: 0, list: [] };
+  let looking = null; // the look for AIs that is running now
 
   async function discovered(max = 60_000) {
-    if (Date.now() - found.at > max) {
-      found = { at: Date.now(), list: await (await agent()).discover.discoverAis() };
+    if (Date.now() - found.at <= max) return found.list;
+    // One look at a time: it starts programs and holds the app up while it reads the PATH, and the screen
+    // asks every 2 seconds, so looks that piled up on each other kept the app busy for tens of seconds.
+    if (!looking) {
+      const look = (async () => (await agent()).discover.discoverAis())();
+      looking = look;
+      const settle = (list) => {
+        if (looking !== look) return; // forgotten: a sign-in was started since
+        looking = null;
+        if (list) found = { at: Date.now(), list };
+      };
+      look.then(settle, () => settle(null));
     }
-    return found.list;
+    return looking;
   }
 
   /** Who may call: only the screen's own view, showing a file that ships with the app. */
@@ -102,11 +169,12 @@ function setupAi({ app, dialog, ipcMain, nativeImage, shell, view, parent, gatew
     const { friends } = await agent();
     const list = found.list;
     const status = gateways.snapshot();
-    return friends.listFriends().map((f) => {
+    return removal.listed(friends).map((f) => {
       const ai = list.find((a) => a.id === f.backend);
       // Signed out: the sign-in check says so, or the gateway's log says its session ran out.
       const out = (ai?.found && ai.loggedIn === false) || loggedOutInLog(logFor?.(f.id));
-      return { ...f, status: status[f.id] ?? 'stopped', login: out ? 'out' : 'ok' };
+      // No kind of AI: its setting cannot be read, so there is no sign-in to speak of.
+      return { ...f, status: status[f.id] ?? 'stopped', login: f.backend === '' ? 'broken' : out ? 'out' : 'ok' };
     });
   }
 
@@ -118,15 +186,8 @@ function setupAi({ app, dialog, ipcMain, nativeImage, shell, view, parent, gatew
 
   ipcMain.handle('ai:create', guard(async (arg) => {
     const { friends } = await agent();
-    const b = arg.backend ?? {};
-    if (!KINDS.has(b.type)) throw new Error('Choose which AI writes the replies.');
-    const backend = { type: b.type };
-    if (typeof b.model === 'string' && b.model.trim()) backend.model = b.model.trim();
-    if (b.type === 'command') {
-      backend.run = String(b.run ?? '');
-      backend.promptArg = !!b.promptArg;
-    }
-    const made = friends.createFriend({ name: arg.name, backend, apiKey: typeof arg.apiKey === 'string' ? arg.apiKey : undefined });
+    const { backend, apiKey } = chosenAi(arg);
+    const made = friends.createFriend({ name: arg.name, backend, apiKey });
     friends.saveShell(made.id, { autostart: true });
     gateways.start(made.id);
     // An AI that answers while the PC is on must start with the PC: Tegami opens (hidden) at login.
@@ -135,6 +196,79 @@ function setupAi({ app, dialog, ipcMain, nativeImage, shell, view, parent, gatew
       loginChanged?.();
     }
     return { id: made.id };
+  }));
+
+  // The AI chosen again for a friend whose setting cannot be read: backend.json and the API key, and what the friend
+  // says of itself (profile.json), so nobody is told the company used before. A gateway that runs reads all of it again
+  // at its next reply.
+  ipcMain.handle('ai:choose', guard(async (arg) => {
+    const { friends, backends, about, vault } = await agent();
+    const id = idOf(arg);
+    const { backend, apiKey } = chosenAi(arg);
+    if (!removal.listed(friends).some((f) => f.id === id)) return { saved: false };
+    const dir = path.join(agentsRoot(), id);
+    // Read here (the list reads once, without waiting): a setting that can be read is never written over.
+    const broken = () => {
+      try {
+        backends.loadBackend(dir);
+        return false;
+      } catch (e) {
+        if (e.code !== 'BACKEND') throw e;
+        return true;
+      }
+    };
+    if (!broken()) return { saved: false };
+    // What saveBackend refuses is refused before anything is written in the friend's folder: it is tried in a
+    // folder of its own, and what it returns is what will be saved.
+    const tried = fs.mkdtempSync(path.join(os.tmpdir(), 'tegami-desktop-tried-'));
+    let config;
+    try {
+      config = backends.saveBackend(tried, backend);
+    } finally {
+      try {
+        fs.rmSync(tried, { recursive: true, force: true });
+      } catch {
+        // Held by something else (EBUSY): a folder left in the temporary files stops nothing.
+      }
+    }
+    // Read before anything is written: a profile that cannot be read is never written over.
+    const profileFile = path.join(dir, 'profile.json');
+    let profileWas;
+    let profile;
+    try {
+      profileWas = fs.readFileSync(profileFile, 'utf8');
+      profile = JSON.parse(profileWas);
+    } catch {
+      profile = null;
+    }
+    if (!profile || typeof profile !== 'object' || Array.isArray(profile)) throw new Error('The AI profile (profile.json) cannot be read.');
+    // backend.json is written last: until then the setting stays broken, so a stop on the way (the app ends
+    // while the key is saved) leaves it to be chosen again, and no gateway answers with half of it.
+    let renamed = false;
+    const putBack = () => renamed && vault.replaceFile(profileFile, profileWas);
+    try {
+      // The same model and facts a new friend gets (friends.mjs createFriend). Name and the rest stay.
+      vault.replaceFile(profileFile, JSON.stringify({ ...profile, model: backends.backendLabel(config), about: about.aboutOf(config) }, null, 2));
+      renamed = true;
+      // The model the AI used before answered with: the list and the mark on messages would still say it.
+      fs.rmSync(path.join(dir, 'model.json'), { force: true });
+      if (apiKey) backends.saveKey(dir, config.type, apiKey); // kept even if what follows fails
+      // Saving the key takes a while: the setting may have been written by someone else meanwhile.
+      if (!broken()) {
+        putBack();
+        return { saved: false };
+      }
+      backends.saveBackend(dir, backend);
+    } catch (e) {
+      try {
+        putBack();
+      } catch {
+        // The first failure is the one to tell; the setting is still broken, so it can be chosen again.
+      }
+      throw e;
+    }
+    markSignedIn(logFor?.(id)); // "not logged in" up to now was said by the AI used before
+    return { saved: true };
   }));
 
   ipcMain.handle('ai:start', guard(async (arg) => {
@@ -254,18 +388,46 @@ function setupAi({ app, dialog, ipcMain, nativeImage, shell, view, parent, gatew
     const result = await oldTasks.remove();
     oldSeen = { at: 0, ids: [] };
     // The gateways of the app take over: every friend meant to run with the PC starts now (one that runs is left alone).
-    for (const f of (await agent()).friends.listFriends()) if (f.autostart) gateways.start(f.id);
+    for (const f of removal.listed((await agent()).friends)) if (f.autostart) gateways.start(f.id);
     return result;
   }));
 
+  /** The sign-in an AI friend uses: one per AI, and one per command for those with a command of their own. */
+  function signInOf(f) {
+    if (f.backend !== 'command') return f.backend;
+    try {
+      return `command ${JSON.parse(fs.readFileSync(path.join(agentsRoot(), f.id, 'backend.json'), 'utf8')).run}`;
+    } catch {
+      return `command of ${f.id}`; // not readable: only its own
+    }
+  }
+
+  /** A reply of `id` worked, so every AI friend that uses the same sign-in is signed in. */
+  async function signedIn(id) {
+    const list = removal.listed((await agent()).friends);
+    const tried = list.find((f) => f.id === id);
+    if (!tried?.backend) return;
+    const sign = signInOf(tried);
+    for (const f of list) if (signInOf(f) === sign) markSignedIn(logFor?.(f.id));
+  }
+
   ipcMain.handle('ai:try', guard(async (arg) => {
-    const text = await (await agent()).friends.tryFriend(idOf(arg), 'こんにちは');
+    const id = idOf(arg);
+    const { friends, discover } = await agent();
+    // The reply is written from here, not by a gateway: give it the PATH a gateway would start with.
+    const fresh = discover.freshEnv?.() ?? {};
+    const key = Object.keys(fresh).find((k) => k.toLowerCase() === 'path');
+    if (key) process.env.PATH = fresh[key];
+    const text = await friends.tryFriend(id, 'こんにちは');
+    await signedIn(id);
     return { text: String(text).slice(0, 2000) };
   }));
 
   ipcMain.handle('ai:login', guard(async (arg) => {
     if (!(await agent()).discover.startLogin(String(arg.kind))) throw new Error('Not found on this computer.');
     found.at = 0;
+    looking = null;
+    // Starting a sign-in proves nothing: the row says "signed out" until a reply works.
     return {};
   }));
 
@@ -278,7 +440,7 @@ function setupAi({ app, dialog, ipcMain, nativeImage, shell, view, parent, gatew
   ipcMain.handle('ai:remove', guard(async (arg) => {
     const id = idOf(arg);
     const { friends } = await agent();
-    const f = friends.listFriends().find((x) => x.id === id);
+    const f = removal.listed(friends).find((x) => x.id === id);
     if (!f) throw new Error('Unknown AI friend.');
     const ja = JA(app);
     // The question is asked here, in the app's own dialog, not by the screen: the screen cannot answer for the person.
@@ -298,17 +460,34 @@ function setupAi({ app, dialog, ipcMain, nativeImage, shell, view, parent, gatew
             })
           ).response === 0;
     if (!yes) return { removed: false };
-    await gateways.stop(id);
-    friends.removeFriend(id);
+    gateways.hold(id); // "start" pressed meanwhile, or a pending start, would work in the folder again
+    let aside = null;
+    try {
+      await gateways.stop(id);
+      aside = await removal.setAside(agentsRoot(), id);
+    } finally {
+      if (!aside) gateways.release(id);
+    }
+    if (!aside) {
+      // Left as it is, stopped: a program still works in its folder (a reply being written, or another one).
+      throw new Error(ja ? 'ほかのプログラムがフォルダを使っているので、外せませんでした。少し待ってから、もう一度お試しください。' : 'Another program is using the folder, so it was not removed. Wait a little and try again.');
+    }
     gateways.drop(id);
+    if (!removal.erase(friends, agentsRoot(), aside)) {
+      // It is off the list from here on, so this is said above the list, not beside the friend.
+      return { removed: true, leftover: ja ? '一部のファイルを消せませんでした。次にTegamiを開いた時に、もう一度消します。' : 'Some files could not be deleted. Tegami deletes them again the next time it opens.' };
+    }
     return { removed: true };
   }));
 
-  /** For the rail: how many AI friends run, and whether one is in trouble or signed out. */
+  /** For the rail: how many AI friends run, and whether one is in trouble, signed out or unreadable. */
   async function railInfo() {
     const list = await rows();
-    return { running: list.filter((f) => f.status === 'running').length, trouble: list.some((f) => f.status === 'trouble' || f.login === 'out') };
+    return { running: list.filter((f) => f.status === 'running').length, trouble: list.some((f) => f.status === 'trouble' || f.login !== 'ok') };
   }
+
+  // What a removal could not delete last time goes now.
+  void Promise.resolve(agent()).then(({ friends }) => removal.sweep(friends, agentsRoot?.() ?? ''), () => {});
 
   // Every handler is registered: the screen may load now.
   view.webContents.loadFile(path.join(__dirname, 'ai', 'index.html'));

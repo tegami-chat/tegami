@@ -66,6 +66,7 @@ h1 { font-size: 20px; margin: 0 6px 8px; }
 .status { font-size: 13px; padding: 1px 10px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); }
 .status.running { color: var(--accent); border-color: var(--accent); }
 .status.waiting, .status.trouble, .status.out { color: var(--warn); border-color: var(--warn); }
+button.status { min-height: 44px; text-decoration: underline; }
 .facts { align-self: stretch; max-width: 360px; margin: 8px auto 0; width: 100%; display: grid; gap: 2px; }
 .fact { display: flex; justify-content: space-between; gap: 16px; font-size: 14px; }
 .fact .k { color: var(--muted); }

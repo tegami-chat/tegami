@@ -24,6 +24,8 @@ const ORIGIN = 'https://app.tegami.chat';
 const SHOTS = process.env.SHOTS;
 // A separate profile of its own: this runs while an installed Tegami is open (it holds the single-instance lock).
 const USER_DATA = process.env.USER_DATA || mkdtempSync(join(tmpdir(), 'tegami-test-'));
+// No AI friend of this PC is read or started: the folder of the AI friends is a temporary one, too.
+const AGENTS = mkdtempSync(join(tmpdir(), 'tegami-test-agents-'));
 const electronPath = createRequire(import.meta.url)('electron');
 
 function assert(cond, msg) {
@@ -59,7 +61,7 @@ async function main() {
     executablePath: electronPath,
 
     args: [ROOT, `--user-data-dir=${USER_DATA}`],
-    env: { ...process.env, TEGAMI_WEB_DIR: DIST, TEGAMI_TEST: '1' },
+    env: { ...process.env, TEGAMI_WEB_DIR: DIST, TEGAMI_TEST: '1', TEGAMI_AGENTS_ROOT: AGENTS, TEGAMI_RELAYS: `ws://localhost:${RELAY_PORT}` },
   });
   try {
     await app.firstWindow();
@@ -358,7 +360,7 @@ async function main() {
     });
 
     await test('a second launch brings the running window back instead of starting again', async () => {
-      const second = spawn(electronPath, [ROOT, `--user-data-dir=${USER_DATA}`], { env: { ...process.env, TEGAMI_WEB_DIR: DIST, TEGAMI_TEST: '1' }, stdio: 'ignore' });
+      const second = spawn(electronPath, [ROOT, `--user-data-dir=${USER_DATA}`], { env: { ...process.env, TEGAMI_WEB_DIR: DIST, TEGAMI_TEST: '1', TEGAMI_AGENTS_ROOT: AGENTS, TEGAMI_RELAYS: `ws://localhost:${RELAY_PORT}` }, stdio: 'ignore' });
       const code = await new Promise((r) => second.on('exit', r));
       assert(code === 0, `second exited ${code}`);
       await until(async () => app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0].isVisible()), 'window not shown');
@@ -434,6 +436,7 @@ async function main() {
     relay.kill();
   }
   if (!process.env.USER_DATA) rmSync(USER_DATA, { recursive: true, force: true });
+  rmSync(AGENTS, { recursive: true, force: true });
   const failed = results.filter(([ok]) => !ok).length;
   console.log(`\n${results.length - failed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
