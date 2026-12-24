@@ -71,13 +71,20 @@ function pickWebFile(accept?: string, capture?: string): Promise<File | null> {
 /** How long a message stays marked after jumping to it. */
 const HIGHLIGHT_MS = 2000;
 
-// What a forward that has to wait says in the chat it goes to. Kept outside the screen: opening that chat makes a new one.
-const forwardNotes = new Map<string, string>();
+// What forwards that have to wait say in the chat they go to, by account and chat, the newest last.
+// Kept outside the screen: opening that chat makes a new one.
+const forwardNotes = new Map<string, { text: string }[]>();
 const forwardNoteListeners = new Set<() => void>();
-function setForwardNote(chat: string, note: string | null) {
-  if (note) forwardNotes.set(chat, note);
-  else forwardNotes.delete(chat);
-  for (const listener of forwardNoteListeners) listener();
+/** Shows a note there. Returns the function that takes away this one only. */
+function addForwardNote(key: string, text: string) {
+  const note = { text };
+  const put = (list: { text: string }[]) => {
+    if (list.length) forwardNotes.set(key, list);
+    else forwardNotes.delete(key);
+    for (const listener of forwardNoteListeners) listener();
+  };
+  put([...(forwardNotes.get(key) ?? []), note]);
+  return () => put((forwardNotes.get(key) ?? []).filter((n) => n !== note));
 }
 function onForwardNotes(listener: () => void) {
   forwardNoteListeners.add(listener);
@@ -170,7 +177,7 @@ export default function Chat() {
   }, []);
   const forwardNote = useSyncExternalStore(
     onForwardNotes,
-    () => forwardNotes.get(peer) ?? null,
+    () => forwardNotes.get(`${me}:${peer}`)?.at(-1)?.text ?? null,
     () => null,
   );
   // The message whose actions are shown: by long press/right click or by hovering (mouse).
@@ -631,7 +638,9 @@ ${text}` : text));
     const toMyAis = m.from !== me && target.split(',').every((ai) => contacts.some((x) => x.pubkey === ai && x.mine));
     // Nothing is sent when the account was closed during the wait (chatForAi throws then).
     // A wait that takes a while says so; a quick one does not flash.
-    const slow = toMyAis ? setTimeout(() => setForwardNote(target, '転送しています。'), 300) : undefined;
+    const noteKey = `${me}:${target}`;
+    let shown: (() => void) | undefined;
+    const slow = toMyAis ? setTimeout(() => (shown = addForwardNote(noteKey, '転送しています。')), 300) : undefined;
     let failed = false;
     try {
       const friends = toMyAis ? await chatForAi().then((now) => now.contacts, () => null) : contacts;
@@ -644,10 +653,8 @@ ${text}` : text));
       else await send(target, m.text, undefined, keep);
     } finally {
       clearTimeout(slow);
-      if (failed) {
-        setForwardNote(target, '転送できませんでした。もう一度試してください。');
-        setTimeout(() => setForwardNote(target, null), 3000);
-      } else if (toMyAis) setForwardNote(target, null);
+      shown?.();
+      if (failed) setTimeout(addForwardNote(noteKey, '転送できませんでした。もう一度試してください。'), 3000);
     }
   }
 

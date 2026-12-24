@@ -13,6 +13,8 @@
 //  11. 削除して加え直しても「AIに読ませない」は残り、残すのは印だけ
 //  12. ほかのタブの削除が同期で届いた端末でも、印は残る
 //  13. 転送で待つ間は「転送しています。」が出て、送ると消え、1通だけ届く
+//  14. 待つ間に別のアカウントへ切り替えても、同じ友だちAIのトークに転送の知らせは出ない
+//  15. 続けて2回転送すると、2回目が送られるまで「転送しています。」が残る
 //
 // 使い方：node test/noai-reload-web.test.mjs [--skip-build] [--only=1,3]
 //   番地は RELAY_PORT（既定 7485）と WEB_PORT（既定 7486）で変える。書き出しに番地が焼き込まれるので、
@@ -604,6 +606,101 @@ async function forwardSaysWaiting(browser) {
   assert(got.length === 1, `転送が ${got.length} 通`);
 }
 
+const NOTE = '転送しています。';
+const LOST = '転送できませんでした';
+
+/** テストBの文を、クロードへ転送する。 */
+async function forwardToAi(u) {
+  await u.page.getByText(WORDS, { exact: true }).last().waitFor();
+  await u.page.waitForTimeout(700);
+  await u.page.getByText(WORDS, { exact: true }).last().click({ button: 'right' });
+  await button(u.page, '転送').click();
+  await waitText(u.page, '転送先を選ぶ');
+  await button(u.page, 'クロード').click();
+}
+
+async function noteStaysInItsAccount(browser) {
+  const u = await start(browser);
+  const p = u.page;
+  const name = async (n) => {
+    await p.goto(ORIGIN + '/add');
+    await waitText(p, 'マイQRコード');
+    await p.getByPlaceholder('自分の名前').fill(n);
+    await p.waitForTimeout(1200);
+  };
+  await name('一つめ');
+  await p.goto(ORIGIN + '/');
+  await waitOpen(p);
+  await p.getByRole('tab', { name: /^設定/ }).click();
+  await button(p, 'アカウント').click();
+  await button(p, 'アカウントを追加').click();
+  await button(p, 'アカウントを作成').click();
+  await button(p, 'パスキーを使わずに始める').click();
+  await waitOpen(p);
+  await name('二つめ');
+  await p.getByPlaceholder('https://app.tegami.chat/i#npub…').fill(`https://app.tegami.chat/i#${nip19.npubEncode(u.ai.hex)}&n=${encodeURIComponent('クロード')}&m=${encodeURIComponent('Anthropic Claude')}`);
+  await button(p, '追加').click();
+  await p.getByPlaceholder('メッセージ').waitFor();
+  const swap = async (n) => {
+    if (await p.getByPlaceholder('メッセージ').isVisible().catch(() => false)) await p.getByRole('button', { name: '戻る', exact: true }).last().click();
+    await button(p, 'アカウントを切り替える').click();
+    await p.getByRole('button', { name: n, exact: true }).first().click();
+    await p.waitForFunction((n) => {
+      const i = JSON.parse(localStorage.getItem('tegami.accounts'));
+      return i.list.find((a) => a.id === i.current)?.name === n;
+    }, n);
+    await waitOpen(p);
+  };
+  await swap('一つめ');
+  u.gate.until = Infinity;
+  await p.goto(`${ORIGIN}/chat/${u.friend.hex}`);
+  await forwardToAi(u);
+  await waitText(p, NOTE, 5000);
+  await swap('二つめ');
+  await p.getByText('友だち', { exact: true }).filter({ visible: true }).first().click();
+  await p.waitForTimeout(300);
+  await p.getByText(/クロード/).filter({ visible: true }).last().click();
+  await p.waitForTimeout(500);
+  if (!(await p.getByPlaceholder('メッセージ').isVisible())) await p.getByText('トーク', { exact: true }).filter({ visible: true }).last().click();
+  await p.getByPlaceholder('メッセージ').waitFor();
+  // Past the end of the wait, where the first account's note changes.
+  for (const end = Date.now() + 12000; Date.now() < end; await p.waitForTimeout(100)) {
+    const t = await p.evaluate(() => document.body.innerText);
+    assert(!t.includes(NOTE) && !t.includes(LOST), '別のアカウントの画面に、転送の知らせが出た');
+  }
+}
+
+async function twoForwardsKeepTheNote(browser) {
+  const u = await start(browser);
+  u.gate.until = Infinity;
+  await u.page.reload();
+  await forwardToAi(u);
+  await u.page.waitForTimeout(4000);
+  await u.page.evaluate(() => document.querySelector('[aria-label="戻る"]')?.click());
+  await u.page.waitForTimeout(500);
+  await u.page.getByText('テストB', { exact: true }).last().click();
+  await forwardToAi(u);
+  const sent = (n) =>
+    u.page.waitForFunction(([h, n]) => JSON.parse(__tegamiStore.getItem('tegami.messages') || '[]').filter((m) => m.peer === h).length >= n, [u.ai.hex, n], { timeout: 20000 });
+  await sent(1);
+  await u.page.waitForTimeout(500);
+  const count = await u.page.evaluate((h) => JSON.parse(__tegamiStore.getItem('tegami.messages') || '[]').filter((m) => m.peer === h).length, u.ai.hex);
+  assert(count === 1, `1回目の後の文が ${count} 通`);
+  assert((await u.page.evaluate(() => document.body.innerText)).includes(NOTE), '1回目が送られると、2回目の知らせも消えた');
+  await sent(2);
+  await u.page.waitForFunction((s) => !document.body.innerText.includes(s), NOTE, { timeout: 5000 });
+  // Both were kept waiting to go out: they go once the relay answers again.
+  await u.page.evaluate(() => __tegamiStore.flush());
+  u.gate.until = 0;
+  await u.page.reload();
+  let got = [];
+  for (const end = Date.now() + 15000; Date.now() < end && got.length < 2; await u.page.waitForTimeout(300))
+    got = (await inboxOf(u.ai)).filter((r) => r.kind === 14 && r.content === WORDS);
+  await u.page.waitForTimeout(1500);
+  got = (await inboxOf(u.ai)).filter((r) => r.kind === 14 && r.content === WORDS);
+  assert(got.length === 2, `転送が ${got.length} 通`);
+}
+
 const results = [];
 async function test(id, name, fn) {
   if (ONLY.length && !ONLY.includes(id)) return;
@@ -641,6 +738,8 @@ try {
   await test('11', '削除して加え直しても「AIに読ませない」は残る', () => removedAndAdded(browser));
   await test('12', 'ほかのタブで削除した後も「AIに読ませない」は残る', () => removedElsewhere(browser));
   await test('13', '転送で待つ間は、そのことが画面に出る', () => forwardSaysWaiting(browser));
+  await test('14', '転送の知らせは、別のアカウントに出ない', () => noteStaysInItsAccount(browser));
+  await test('15', '続けて2回の転送で、知らせは2回目まで残る', () => twoForwardsKeepTheNote(browser));
 } finally {
   await browser?.close();
   server?.close();
