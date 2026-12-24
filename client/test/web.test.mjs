@@ -707,6 +707,11 @@ async function test(name, fn, { skip = false } = {}) {
     console.log(`  FAIL  ${name}\n        ${e.message.split("\n").slice(0, picked ? 8 : 1).join("\n        ")}${picked ? "\n" + String(e.stack).split("\n").filter((l) => l.includes("web.test.mjs")).slice(0, 2).join("\n") : ""}`);
   }
 }
+/** A choice is shown only once it is written to the device: wait for that before leaving the screen. */
+async function picked(radio) {
+  for (const end = Date.now() + 15000; Date.now() < end; await new Promise((r) => setTimeout(r, 100))) if ((await radio.getAttribute('aria-checked')) === 'true') return;
+  throw new Error('the choice did not become checked');
+}
 function assert(cond, msg) {
   if (!cond) throw new Error(msg);
 }
@@ -4401,14 +4406,17 @@ async function main() {
         const radio = (name) => p.getByRole('radio', { name, exact: true });
         await p.goto(ORIGIN + '/ai/level?layer=all');
         await radio('返事の下書きを作る').click();
+        await picked(radio('返事の下書きを作る'));
         await p.goto(ORIGIN + `/ai/level?layer=friend&id=${b.hex}`);
         await radio('このトークでは使わない').click();
+        await picked(radio('このトークでは使わない'));
         await p.goto(ORIGIN + `/chat/${b.hex}`);
         await openPlus();
         assert((await button(p, ASK).count()) === 0, 'the ask button shows while this chat is set to not use AI');
         await plusShut();
         await p.goto(ORIGIN + `/ai/level?layer=friend&id=${b.hex}`);
         await radio('返事の下書きを作る').click();
+        await picked(radio('返事の下書きを作る'));
         await p.waitForTimeout(500);
 
         // Allowed: the first ask tells once that the chat leaves Tegami's encryption.
@@ -4668,6 +4676,8 @@ async function main() {
           b.hex,
           { timeout: 15000 },
         );
+        // The page below is loaded again: what was just received must be on the device first.
+        await p.evaluate(() => __tegamiStore.flush());
 
         // Now nothing of テストB may be read: no ask goes out, and the chat says why.
         const later = await toAi();
@@ -7585,6 +7595,7 @@ async function main() {
       // The whole account lets AI draft replies: a chat that picked nothing follows it.
       await p.goto(ORIGIN + '/ai/level?layer=all');
       await p.getByRole('radio', { name: '返事の下書きを作る', exact: true }).click();
+      await picked(p.getByRole('radio', { name: '返事の下書きを作る', exact: true }));
 
       // In a chat: the ask button, the first-time notice, the draft in the composer and not sent.
       await p.goto(ORIGIN + `/chat/${b.hex}`);
@@ -7611,6 +7622,7 @@ async function main() {
       await p.getByPlaceholder('メッセージ').fill('');
       await p.goto(ORIGIN + `/ai/level?layer=friend&id=${b.hex}`);
       await p.getByRole('radio', { name: 'このトークでは使わない', exact: true }).click();
+      await picked(p.getByRole('radio', { name: 'このトークでは使わない', exact: true }));
       await p.goto(ORIGIN + `/chat/${b.hex}`);
       await waitText(p, '来週どこかで会える？');
       await button(p, 'その他').click();
@@ -7619,6 +7631,7 @@ async function main() {
       assert(asked.length === 3, 'an ask left the phone although the chat is set to not use AI');
       await p.goto(ORIGIN + `/ai/level?layer=friend&id=${b.hex}`);
       await p.getByRole('radio', { name: /^全体と同じ/ }).click();
+      await picked(p.getByRole('radio', { name: /^全体と同じ/ }));
       await p.goto(ORIGIN + `/chat/${b.hex}`);
       await waitText(p, '来週どこかで会える？');
       await p.getByPlaceholder('メッセージ').fill('');
