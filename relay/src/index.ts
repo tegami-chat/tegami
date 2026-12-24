@@ -1385,7 +1385,11 @@ export class Relay extends DurableObject<Env> {
     if (this.pendingMessages.size > 50_000) this.pendingMessages.clear();
     const n = kind === 'message' ? (this.pendingMessages.get(pubkey) ?? 1) : 0;
     if (kind === 'message') this.pendingMessages.delete(pubkey);
+    const started = now();
     const rows = this.sql.exec('SELECT endpoint, keys FROM push_devices WHERE pubkey = ?', pubkey).toArray();
+    // Removes an address the push service says is gone, but not a registration made since `before` (seconds),
+    // the start of this send or earlier. created_at is in seconds, so the same second is kept.
+    const forget = (endpoint: string, before: number) => this.sql.exec('DELETE FROM push_devices WHERE endpoint = ? AND (created_at IS NULL OR created_at < ?)', endpoint, before);
     // p: which account it is for, so a device with several accounts can say whose it is.
     // n: how many messages this push tells of.
     const payload = JSON.stringify(n ? { t: kind, p: pubkey, n } : { t: kind, p: pubkey });
@@ -1396,15 +1400,15 @@ export class Relay extends DurableObject<Env> {
           if (endpoint.startsWith('apns:')) {
             if (!this.apns) return;
             const tag = (JSON.parse(r.keys as string) as { tag: string }).tag;
-            const { status, reason } = await this.apns.send(endpoint.slice(5), tag, kind);
-            if (status === 410) this.sql.exec('DELETE FROM push_devices WHERE endpoint = ?', endpoint);
+            const { status, reason, timestamp } = await this.apns.send(endpoint.slice(5), tag, kind);
+            if (status === 410) forget(endpoint, timestamp === undefined ? started : Math.min(started, Math.floor(timestamp / 1000)));
             else if (status !== 200) console.warn(`apns ${status} ${reason ?? ''}`); // never the token, tag or key
             return;
           }
           if (!this.vapid) return;
           const keys = r.keys ? (JSON.parse(r.keys as string) as PushKeys) : null;
           const status = await this.vapid.send(endpoint, payload, keys);
-          if (status === 404 || status === 410) this.sql.exec('DELETE FROM push_devices WHERE endpoint = ?', endpoint);
+          if (status === 404 || status === 410) forget(endpoint, started);
         } catch (e) {
           // The push service is unreachable; try again with the next message. Only the kind of error is
           // logged: the message could name the address.
