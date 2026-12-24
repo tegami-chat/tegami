@@ -940,8 +940,17 @@ async function plainThenRetry(browser) {
   await refused(p, 'tegami.device', 'パスキーを使わずに始める');
   await button(p, 'パスキーを使わずに始める').click();
   await waitOpen(p);
-  const kept = await p.evaluate(() => __tegamiStore.getItem('tegami.readAt'));
-  assert(kept?.includes('plain'), `前の形の記録が残っていない（${kept}）`);
+  // 鍵の無い端末に残った記録はほかの人の物なので、'aside' にまとめて退ける。失われず、新しい鍵で読める。
+  const putAside = async () => {
+    const found = await p.evaluate(() => [__tegamiStore.getItem('tegami.aside'), localStorage.getItem('tegami.readAt')]);
+    assert(JSON.parse(found[0] || '{}').readAt?.plain === 1, `前の形の記録が残っていない（${found[0]}）`);
+    assert(found[1] === null, `暗号化していない記録が残っている（${found[1]}）`);
+  };
+  await putAside();
+  // 端末から読み直しても同じ。
+  await p.reload();
+  await waitOpen(p);
+  await putAside();
 }
 
 // ----- 9. 二度押し -----
@@ -1676,7 +1685,7 @@ async function main() {
     await test('11b', '復旧コードで戻す途中で保存に失敗しても、やり直せば復旧の設定が残る', () => restoreRetried(browser));
     await test('11c', 'パスキーを使わない場合も同じ', () => restoreRetriedWithoutPasskey(browser));
     await test('12', '「アカウントを作成」を2回押しても、パスキーは1回だけ作る', () => createdTwice(browser));
-    await test('13', '新しいアカウントの保存をやり直しても、前の形の記録が読める', () => plainThenRetry(browser));
+    await test('13', '新しいアカウントの保存をやり直しても、前の形の記録が失われない', () => plainThenRetry(browser));
     await test('10', '片方のタブだけにある受信済みの文は、そのタブの送信の後も残る', () => onlyOneTabHasIt(browser));
     await test('16', '復旧コードの確認が返らなければ時間切れで失敗になり、ボタンが戻る', () => restoreNeverAnswers(browser));
     await test('18', '復旧で通信に失敗した時は、コードの誤りと言わない', () => relayTroubleIsNotAWrongCode(browser));
