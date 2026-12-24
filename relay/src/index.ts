@@ -1456,7 +1456,15 @@ export class Relay extends DurableObject<Env> {
     const size = typeof data === 'string' ? data.length : data.byteLength;
     if (size > MAX_EVENT_BYTES) {
       const loggedIn = !!(ws.deserializeAttachment() as Attachment)?.pubkey;
-      if (loggedIn && size <= MAX_MESSAGE_BYTES) return this.notice(ws, 'error: message too large');
+      if (loggedIn && size <= MAX_MESSAGE_BYTES) {
+        // An envelope is answered by its id, so that the app can tell this one failed and stop waiting. The
+        // id is looked for in the text: a message this large is not read as JSON. (Quotes inside the content
+        // are escaped, so only a real "id" field matches.)
+        const text = typeof data === 'string' ? data : new TextDecoder().decode(data);
+        const id = /^\s*\[\s*"EVENT"\s*,/.test(text.slice(0, 100)) ? /"id"\s*:\s*"([0-9a-f]{64})"/.exec(text)?.[1] : undefined;
+        if (id) return ws.send(JSON.stringify(['OK', id, false, 'invalid: message too large']));
+        return this.notice(ws, 'error: message too large');
+      }
       return ws.close(1009, 'message too large');
     }
     const text = typeof data === 'string' ? data : new TextDecoder().decode(data);

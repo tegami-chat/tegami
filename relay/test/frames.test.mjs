@@ -64,6 +64,26 @@ for (const [kind, make] of [['text', (n) => 'x'.repeat(n)], ['binary', (n) => Bu
   check(`${kind}: 5 MB is refused (close ${big.code}, notices ${notices(big, 'error: message too large')})`, await closedTooLarge(big));
 }
 
+// An envelope too large to take is answered by its id.
+const c = await connect();
+await login(c);
+const signed = (length) => finalizeEvent({ kind: 1059, created_at: Math.floor(Date.now() / 1000), tags: [['p', 'a'.repeat(64)]], content: 'x'.repeat(length) }, generateSecretKey());
+const refusal = (id) => c.inbox.find((m) => m[0] === 'OK' && m[1] === id);
+for (const [kind, encode] of [['text', (s) => s], ['binary', (s) => Buffer.from(s)]]) {
+  const ev = signed(EVENT);
+  c.ws.send(encode(JSON.stringify(['EVENT', ev])));
+  check(`${kind}: an envelope that is too large gets OK false with its id`, (await until(() => refusal(ev.id))) && refusal(ev.id)[2] === false && refusal(ev.id)[3].startsWith('invalid:'));
+}
+const seen = notices(c, 'error: message too large');
+const last = signed(EVENT);
+const { id, ...rest } = last;
+c.ws.send(JSON.stringify(['EVENT', { ...rest, id }]));
+check('…also with the id after the content', (await until(() => refusal(id))) && refusal(id)[2] === false);
+c.ws.send(JSON.stringify(['EVENT', { content: `{"id":"${'b'.repeat(64)}"}`.padEnd(EVENT, 'x') }]));
+c.ws.send(JSON.stringify(['REQ', 'r', { ids: ['c'.repeat(64)], search: 'x'.repeat(EVENT), id: 'd'.repeat(64) }]));
+check('without an id of its own, or not an envelope: a notice as before', (await until(() => notices(c, 'error: message too large') === seen + 2)) && !refusal('b'.repeat(64)) && !refusal('d'.repeat(64)) && c.code === null);
+c.ws.close();
+
 console.log(failures ? `${failures} failed` : 'all passed');
 process.exitCode = failures ? 1 : 0;
 setTimeout(() => process.exit(), 1000).unref();
