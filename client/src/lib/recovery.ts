@@ -28,7 +28,7 @@
 
 import { getPublicKey } from 'nostr-tools/pure';
 
-import { k, load, remove, save } from './storage';
+import { isScopeClosed, load, storageAccount, type Scope } from './storage';
 import { relayHttp, signedAuth, signedFetch } from './relay-http';
 import { cleanBundle, fitBundle, type Bundle } from './transfer';
 import { fromB64u, toB64u } from './vault';
@@ -41,7 +41,7 @@ const CODE_LENGTH = 28;
 const GROUP = 4;
 const PAD = 1024;
 export const MAX_BACKUP_BYTES = 64 * 1024;
-const LOCAL = () => k('recovery');
+const LOCAL = 'recovery';
 
 export class RecoveryError extends Error {
   /** Milliseconds the relay asked to wait (Retry-After on a 503), when it said so. */
@@ -175,42 +175,80 @@ export async function putWrap(keys: RecoveryKeys, slotId: string, body: string) 
   if (!res.ok) throw refused(res.status, res);
 }
 
+// How long the backup or a wrapped code may take to arrive, body included (the same wait as for the inbox read).
+const RESTORE_WAIT_MS = 20_000;
+
 /** Fetches a wrapped code. Null when there is none for this slot. */
 export async function getWrap(slotId: string): Promise<string | null> {
-  let res: Response;
+  const give = new AbortController();
+  const late = setTimeout(() => give.abort(), RESTORE_WAIT_MS);
   try {
-    res = await fetch(`${relayHttp()}/wrap/${slotId}`);
-  } catch (e) {
-    throw new RecoveryError(`network: ${(e as Error)?.message ?? e}`);
+    let res: Response;
+    try {
+      res = await fetch(`${relayHttp()}/wrap/${slotId}`, { signal: give.signal });
+    } catch (e) {
+      throw new RecoveryError(`network: ${(e as Error)?.message ?? e}`);
+    }
+    if (res.status === 404) return null;
+    if (!res.ok) throw refused(res.status, res);
+    try {
+      return await res.text();
+    } catch (e) {
+      throw new RecoveryError(`network: ${(e as Error)?.message ?? e}`);
+    }
+  } finally {
+    clearTimeout(late);
   }
-  if (res.status === 404) return null;
-  if (!res.ok) throw refused(res.status, res);
-  return res.text();
 }
+
+/** The relay was not reached, or could not answer for now: says nothing about the code or the passkey. */
+export function isUnreachable(e: unknown) {
+  return /^(network|relay said (429|5\d\d)\b)/.test(String((e as Error)?.message));
+}
+
 
 /** On a new device: fetches and opens the backup for this code. */
 export async function restoreFromCode(code: string): Promise<{ bundle: Bundle; keys: RecoveryKeys }> {
   const keys = await deriveKeys(code);
-  let res: Response;
+  const give = new AbortController();
+  const late = setTimeout(() => give.abort(), RESTORE_WAIT_MS);
+  let body: string;
   try {
-    res = await fetch(`${relayHttp()}/backup/${keys.id}`);
-  } catch (e) {
-    throw new RecoveryError(`network: ${(e as Error)?.message ?? e}`);
+    let res: Response;
+    try {
+      res = await fetch(`${relayHttp()}/backup/${keys.id}`, { signal: give.signal });
+    } catch (e) {
+      throw new RecoveryError(`network: ${(e as Error)?.message ?? e}`);
+    }
+    if (!res.ok) throw new RecoveryError(res.status === 404 ? 'not found' : `relay said ${res.status}`);
+    try {
+      body = await res.text();
+    } catch (e) {
+      throw new RecoveryError(`network: ${(e as Error)?.message ?? e}`);
+    }
+  } finally {
+    clearTimeout(late);
   }
-  if (!res.ok) throw new RecoveryError(res.status === 404 ? 'not found' : `relay said ${res.status}`);
-  return { bundle: await openBackup(keys, await res.text()), keys };
+  return { bundle: await openBackup(keys, body), keys };
 }
 
 // A restore waiting for the person to protect the key on this device. Recovery stays on
 // with the same code afterwards, so the backup keeps being refreshed from here.
-let restored: RecoveryKeys | null = null;
-export function setRestoredKeys(keys: RecoveryKeys | null) {
-  restored = keys;
+// It is held in memory for the account it was restored into, with the public key of what was restored: only that
+// key can take it. Another one received on the same screen would otherwise be written over that backup.
+const restored = new Map<string, { pubkey: string; keys: RecoveryKeys }>();
+export function setRestoredKeys(keys: RecoveryKeys, pubkey: string, id = storageAccount()) {
+  restored.set(id, { pubkey, keys });
 }
-export function takeRestoredKeys() {
-  const k = restored;
-  restored = null;
-  return k;
+/** Gives what waits for this account to the key it was restored with; for another key it is thrown away. */
+export function takeRestoredKeys(pubkey: string, id = storageAccount()) {
+  const waiting = restored.get(id);
+  restored.delete(id);
+  return waiting?.pubkey === pubkey ? waiting.keys : null;
+}
+/** The person went elsewhere: nothing stays waiting for this account. */
+export function dropRestoredKeys(id = storageAccount()) {
+  restored.delete(id);
 }
 
 // ---------- what this device keeps while recovery is on ----------
@@ -231,11 +269,15 @@ async function localKey(secret: Uint8Array) {
   return aes(raw);
 }
 
-export function recoveryOnHere() {
-  return !!load<LocalRecord | null>(LOCAL(), null);
+// The record belongs to the account of `scope`: these wait, and the app may move to another account meanwhile.
+
+export function recoveryOnHere(scope: Scope) {
+  return !!load<LocalRecord | null>(scope.k(LOCAL), null);
 }
 
-export async function saveLocal(secret: Uint8Array, rec: LocalRecovery) {
+/** Throws ScopeClosed when the record could not be written because the account was switched. */
+export async function saveLocal(secret: Uint8Array, rec: LocalRecovery, scope: Scope) {
+  scope.check();
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const pt = enc.encode(
     JSON.stringify({
@@ -249,14 +291,18 @@ export async function saveLocal(secret: Uint8Array, rec: LocalRecovery) {
     }),
   );
   const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await localKey(secret), pt);
-  save(LOCAL(), { v: 1, iv: toB64u(iv), ct: toB64u(ct) } satisfies LocalRecord);
+  scope.check();
+  scope.save(scope.k(LOCAL), { v: 1, iv: toB64u(iv), ct: toB64u(ct) } satisfies LocalRecord);
 }
 
-export async function loadLocal(secret: Uint8Array): Promise<LocalRecovery | null> {
-  const r = load<LocalRecord | null>(LOCAL(), null);
+/** Throws ScopeClosed after a switch of account, so "no record" is never said about the wrong one. */
+export async function loadLocal(secret: Uint8Array, scope: Scope): Promise<LocalRecovery | null> {
+  scope.check();
+  const r = load<LocalRecord | null>(scope.k(LOCAL), null);
   if (!r) return null;
   try {
     const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64u(r.iv) }, await localKey(secret), fromB64u(r.ct));
+    scope.check();
     const o = JSON.parse(new TextDecoder().decode(pt)) as {
       id: string;
       key: string;
@@ -275,15 +321,17 @@ export async function loadLocal(secret: Uint8Array): Promise<LocalRecovery | nul
       ...(o.pending ? { pending: true } : {}),
       ...(wrap ? { wrap } : {}),
     };
-  } catch {
+  } catch (e) {
+    if (isScopeClosed(e)) throw e;
+    scope.check();
     return null;
   }
 }
 
-export function clearLocal() {
+export function clearLocal(scope: Scope) {
   try {
-    remove(LOCAL());
-    remove(k('recovery.failures'));
+    scope.remove(scope.k(LOCAL));
+    scope.remove(scope.k('recovery.failures'));
   } catch {
     // Storage unavailable: nothing to clear.
   }

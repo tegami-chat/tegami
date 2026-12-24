@@ -9,6 +9,7 @@ import { gcm } from '@noble/ciphers/aes.js';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 import * as SecureStore from 'expo-secure-store';
 
+import { DeviceKeyUnreadable, readRetried } from './store-names';
 import { fromB64u, toB64u } from './vault';
 
 export type DeviceVault = { v: 2; kind: 'device'; iv: string; ciphertext: string };
@@ -17,7 +18,13 @@ const KEY_ID = 'tegami.device-key';
 const OPTIONS: SecureStore.SecureStoreOptions = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
 
 async function deviceKey(create: boolean): Promise<Uint8Array | null> {
-  const found = await SecureStore.getItemAsync(KEY_ID, OPTIONS);
+  let found: string | null;
+  try {
+    // Throws, for example, while the phone is locked: not the same as "no key".
+    found = await readRetried(() => SecureStore.getItemAsync(KEY_ID, OPTIONS));
+  } catch (e) {
+    throw new DeviceKeyUnreadable(e);
+  }
   if (found) return hexToBytes(found);
   if (!create) return null;
   const key = crypto.getRandomValues(new Uint8Array(32));

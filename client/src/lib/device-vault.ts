@@ -10,6 +10,7 @@
 // code in this browser profile can still ask the browser to decrypt. That is weaker
 // than a passkey, and the start screen says so.
 
+import { DeviceKeyUnreadable, readRetried } from './store-names';
 import { fromB64u, toB64u } from './vault';
 
 export type DeviceVault = { v: 2; kind: 'device'; iv: string; ciphertext: string };
@@ -40,12 +41,38 @@ async function run<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRe
   }
 }
 
+/** Puts `key` unless one is there already, in one transaction (two tabs may make one at once). Returns the one kept. */
+async function keepFirst(key: CryptoKey): Promise<CryptoKey> {
+  const d = await db();
+  try {
+    return await new Promise<CryptoKey>((resolve, reject) => {
+      const tx = d.transaction(STORE, 'readwrite');
+      const s = tx.objectStore(STORE);
+      const get = s.get(KEY_ID);
+      let kept = key;
+      get.onsuccess = () => {
+        if (get.result) kept = get.result as CryptoKey;
+        else s.put(key, KEY_ID);
+      };
+      tx.oncomplete = () => resolve(kept);
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+  } finally {
+    d.close();
+  }
+}
+
+/** Throws DeviceKeyUnreadable when the store cannot be read: a new key is never made over one that may be there. */
 async function deviceKey(create: boolean): Promise<CryptoKey | null> {
-  const found = await run<CryptoKey | undefined>('readonly', (s) => s.get(KEY_ID));
+  let found: CryptoKey | undefined;
+  try {
+    found = await readRetried(() => run<CryptoKey | undefined>('readonly', (s) => s.get(KEY_ID)));
+  } catch (e) {
+    throw new DeviceKeyUnreadable(e);
+  }
   if (found || !create) return found ?? null;
-  const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
-  await run('readwrite', (s) => s.put(key, KEY_ID));
-  return key;
+  return keepFirst(await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']));
 }
 
 export function deviceVaultAvailable() {

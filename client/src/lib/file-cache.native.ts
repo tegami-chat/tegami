@@ -11,7 +11,7 @@
 
 import { Directory, File, Paths } from 'expo-file-system';
 
-import { atRestAccount, openBytes, sealBytes } from './at-rest';
+import { atRestAccount, openBytes, sealBytes, sealHeld, type Held, type SealedRecord, openBytesWith } from './at-rest';
 import { downloadPlain, sha256Hex } from './file-download';
 import type { FileRef } from './files';
 
@@ -72,19 +72,21 @@ function unpack(bytes: Uint8Array): { type: string; body: Uint8Array } | null {
   return { type: new TextDecoder().decode(bytes.subarray(2, 2 + n)), body: bytes.subarray(2 + n) };
 }
 
-async function placeOf(id: string): Promise<{ dir: Directory; file: File; aad: string } | null> {
-  const account = atRestAccount();
+async function placeOf(id: string, account = atRestAccount()): Promise<{ dir: Directory; file: File; aad: string; account: string } | null> {
   if (!account) return null; // no key: nothing here can be sealed or read
   const dir = await folderOf(account);
   const name = await sha256Hex(new TextEncoder().encode(id));
-  return { dir, file: new File(dir, name), aad: `file:${account}|${id}` };
+  return { dir, file: new File(dir, name), aad: `file:${account}|${id}`, account };
 }
 
-async function keep(id: string, type: string, body: Uint8Array) {
-  const place = await placeOf(id);
+async function keep(account: string | null, id: string, type: string, body: Uint8Array) {
+  const place = await placeOf(id, account);
   if (!place) return;
-  const sealed = await sealBytes(place.aad, pack(type, body));
-  if (!sealed) return;
+  const sealed = await sealBytes(place.aad, pack(type, body), place.account);
+  if (sealed) write(place, sealed);
+}
+
+function write(place: { dir: Directory; file: File }, sealed: SealedRecord) {
   const out = new Uint8Array(sealed.iv.length + sealed.ct.length);
   out.set(sealed.iv, 0);
   out.set(sealed.ct, sealed.iv.length);
@@ -126,11 +128,12 @@ function dropTemp(uri: string) {
 }
 
 async function plainOf(id: string, f?: FileRef): Promise<{ type: string; body: Uint8Array }> {
+  const account = atRestAccount(); // the download takes a while: keep it for the account that asked
   const hit = await kept(id).catch(() => undefined);
   if (hit) return hit;
   if (!f) throw new Error('not kept');
   const body = new Uint8Array(await downloadPlain(f));
-  await keep(id, f.type, body).catch(() => {});
+  await keep(account, id, f.type, body).catch(() => {});
   return { type: f.type, body };
 }
 
@@ -183,13 +186,51 @@ export async function openFile(id: string, f: FileRef): Promise<Blob> {
 
 /** Keeps a file I sent, so it shows without downloading it again. */
 export async function keepSent(id: string, bytes: Uint8Array<ArrayBuffer>, type: string) {
-  await keep(id, type, bytes).catch(() => {});
+  await keep(atRestAccount(), id, type, bytes).catch(() => {});
+}
+
+/** keepSent for an account that is no longer open (a send it began). Throws when the file is not kept. */
+export async function keepSentHeld(held: Held, id: string, bytes: Uint8Array<ArrayBuffer>, type: string) {
+  const place = await placeOf(id, held.account);
+  const sealed = place && (await sealHeld(held, place.aad, pack(type, bytes)));
+  if (!place || !sealed) throw new Error('could not keep the file');
+  write(place, sealed);
 }
 
 /** A file kept on this phone under this id, if any. */
 export async function keptFile(id: string): Promise<Blob | undefined> {
   const hit = await kept(id).catch(() => undefined);
   return hit ? blobOf(hit.type, hit.body).catch(() => undefined) : undefined;
+}
+
+/**
+ * The copy kept on this phone, for sending it: null when there is none (or none this account can read).
+ * Throws when it could not be read this time, so it may work later.
+ */
+export async function findKept(id: string): Promise<Blob | null> {
+  if (!atRestAccount()) throw new Error('not open');
+  const hit = await kept(id);
+  return hit ? blobOf(hit.type, hit.body) : null;
+}
+
+/**
+ * Copies a file kept for another account into account `to` (the open one), sealed with its key, and reads it
+ * back. False when there is nothing to copy; throws when it could not be copied.
+ */
+export async function copyKept(id: string, from: { account: string; secret: Uint8Array }, to: string): Promise<boolean> {
+  const old = await placeOf(id, from.account);
+  if (!old || !old.file.exists) return false;
+  const raw = await old.file.bytes();
+  if (raw.length < 13) return false;
+  const bytes = await openBytesWith(from.secret, old.aad, { v: 1, iv: raw.slice(0, 12), ct: raw.slice(12) });
+  const content = bytes && unpack(bytes);
+  if (!content) return false;
+  await keep(to, id, content.type, content.body);
+  const place = await placeOf(id, to);
+  if (!place?.file.exists) throw new Error('not copied');
+  const back = await place.file.bytes();
+  if ((await openBytes(place.aad, { v: 1, iv: back.slice(0, 12), ct: back.slice(12) }))?.length !== bytes.length) throw new Error('not copied');
+  return true;
 }
 
 /** Removes a file kept on this phone (a photo that was never sent). */

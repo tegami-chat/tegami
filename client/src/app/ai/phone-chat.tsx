@@ -19,6 +19,7 @@ import { givePhoneConsent, phoneConsented } from '@/lib/phone-ai/consent';
 import { PhoneAiRefused, phoneAiStopped, plainReply, refusalText, selfSystem } from '@/lib/phone-ai/guard';
 import { getKeyStore, type ProviderId } from '@/lib/phone-ai/key-store';
 import { ProviderError, getProvider } from '@/lib/phone-ai/providers';
+import { openScope } from '@/lib/storage';
 
 /** The owner's own chat with the AI that runs from this phone (no friend is involved). */
 export default function PhoneChatScreen() {
@@ -42,6 +43,8 @@ export default function PhoneChatScreen() {
   }, []);
   // Same as the chat screen: the navigation bar above is part of what the keyboard has to clear.
   const headerHeight = useContext(HeaderHeightContext) ?? 0;
+  // The reply takes a while: it is written only if the same account is still open.
+  const [scope] = useState(openScope);
   const [lines, setLines] = useState<PhoneLine[]>(() => loadPhoneChat());
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
@@ -114,7 +117,7 @@ export default function PhoneChatScreen() {
       });
       const done: PhoneLine[] = [...next, { role: 'assistant', text: plainReply(answer), at: Math.floor(Date.now() / 1000) }];
       setLines(done.slice(-50));
-      savePhoneChat(done);
+      if (scope.alive()) savePhoneChat(done);
     } catch (e) {
       // A question with no reply goes back to the box, so the next ask never carries two questions in a row.
       setLines(lines);

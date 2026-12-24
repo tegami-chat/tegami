@@ -5,7 +5,7 @@
 
 import { relayHttp, signedFetch } from './relay-http';
 import { otherAccountsHave } from './accounts';
-import { k, load, remove, save } from './storage';
+import { k, load, openScope, remove, save } from './storage';
 import type { NotificationTap } from './push-core';
 import { fromB64u } from './vault';
 
@@ -47,6 +47,8 @@ async function tellRelay(method: 'POST' | 'DELETE', endpoint: string, secret: Ui
 /** Asks for permission, subscribes this device and registers it with the relay. */
 export async function enablePush(secret: Uint8Array): Promise<PushState> {
   if (!pushSupported()) return pushState();
+  // The open account can change while this waits: keep to the one it started for.
+  const saveAt = k('push');
   const permission = await Notification.requestPermission();
   if (permission !== 'granted') return permission === 'denied' ? 'denied' : 'off';
   const reg = await navigator.serviceWorker.register('/sw.js');
@@ -54,7 +56,7 @@ export async function enablePush(secret: Uint8Array): Promise<PushState> {
   const { key } = (await (await fetch(`${relayHttp()}/push/key`)).json()) as { key: string };
   const sub = (await reg.pushManager.getSubscription()) ?? (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: fromB64u(key) }));
   await tellRelay('POST', sub.endpoint, secret, sub.toJSON?.().keys);
-  save(k('push'), sub.endpoint);
+  save(saveAt, sub.endpoint);
   return 'on';
 }
 
@@ -81,17 +83,20 @@ export async function refreshPush(secret: Uint8Array) {
  */
 export async function replaceSubscription(secret: Uint8Array | null, _id?: string) {
   if (!pushSupported()) return;
+  const here = openScope();
   try {
     const reg = await navigator.serviceWorker.getRegistration('/sw.js');
     await (await reg?.pushManager.getSubscription())?.unsubscribe();
   } catch {
     // No subscription: nothing to replace.
   }
-  if (secret) await refreshPush(secret);
+  // `secret` is the key of the account open at the call: never registered for another one.
+  if (secret && here.alive()) await refreshPush(secret);
 }
 
 /** Unregisters this device from the relay for this account, and stops the subscription when no account uses it. */
 export async function disablePush(secret: Uint8Array): Promise<PushState> {
+  const here = openScope();
   const endpoint = load<string | null>(k('push'), null);
   remove(k('push'));
   try {
@@ -99,7 +104,8 @@ export async function disablePush(secret: Uint8Array): Promise<PushState> {
     const sub = await reg?.pushManager.getSubscription();
     if (endpoint) await tellRelay('DELETE', endpoint, secret);
     // Another account on this browser still uses the same subscription: keep it.
-    if (!otherAccountsHave('push')) await sub?.unsubscribe();
+    // After a switch of account "other" means something else: the subscription is kept.
+    if (here.alive() && !otherAccountsHave('push')) await sub?.unsubscribe();
   } catch {
     // Already gone; the relay also forgets addresses the push service reports as gone.
   }

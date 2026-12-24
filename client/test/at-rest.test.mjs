@@ -268,5 +268,54 @@ test('records that name friends by key are encrypted per account, plain copies m
   A.closeAtRest(true);
 });
 
+/** Makes the first `times` reads of one record fail; returns the way to stop and the count of tries. */
+function breakReads(name, times) {
+  const get = globalThis.localStorage.getItem;
+  const seen = { tries: 0 };
+  globalThis.localStorage.getItem = (key) => {
+    if (key === `tegami-store:${name}` && ++seen.tries <= times) throw new Error('read failed');
+    return get(key);
+  };
+  return { seen, stop: () => (globalThis.localStorage.getItem = get) };
+}
+
+test('a read that fails once is tried again', async () => {
+  await A.openAtRest('main', SECRET);
+  save(k('messages'), [{ id: 'kept', text: WORDS }]);
+  await A.flushAtRest();
+  A.closeAtRest();
+  const broken = breakReads('tegami.messages', 1);
+  try {
+    await A.openAtRest('main', SECRET);
+  } finally {
+    broken.stop();
+  }
+  assert.equal(broken.seen.tries, 2);
+  assert.deepEqual(load(k('messages'), []), [{ id: 'kept', text: WORDS }]);
+  A.closeAtRest();
+});
+
+test('a read that keeps failing fails the opening and writes nothing', async () => {
+  // Plain copies from before: one for the unreadable record, one for a name read before it.
+  store.set('tegami.messages', JSON.stringify([{ id: 'old' }]));
+  store.set('tegami.contacts', JSON.stringify([{ pubkey: 'old' }]));
+  const before = everything();
+  const broken = breakReads('tegami.outbox', Infinity);
+  try {
+    await assert.rejects(A.openAtRest('main', SECRET), /read failed/);
+  } finally {
+    broken.stop();
+  }
+  assert.equal(broken.seen.tries, 3);
+  assert.ok(!A.atRestOpen());
+  save(k('messages'), []);
+  await A.flushAtRest();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(everything(), before, 'not one byte changed');
+  await A.openAtRest('main', SECRET);
+  assert.deepEqual(load(k('messages'), []), [{ id: 'kept', text: WORDS }], 'and it opens once reading works');
+  A.closeAtRest();
+});
+
 await chain;
 console.log(`${n} passed`);

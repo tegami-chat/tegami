@@ -1,6 +1,6 @@
 // Files kept on this device (browser: IndexedDB, encrypted). The phone apps use file-cache.native.ts.
 
-import { atRestAccount, openBytes, sealBytes } from './at-rest';
+import { atRestAccount, openBytes, sealBytes, sealHeld, type Held, openBytesWith } from './at-rest';
 import { downloadPlain } from './file-download';
 import type { FileRef } from './files';
 
@@ -61,7 +61,8 @@ function unpack(bytes: Uint8Array): Blob | null {
 
 async function seal(account: string, id: string, blob: Blob) {
   const place = placeOf(account, id);
-  return sealBytes(`file:${place}`, await pack(blob));
+  // The account is the one the caller began with: by now another may be open.
+  return sealBytes(`file:${place}`, await pack(blob), account);
 }
 
 async function cached(id: string): Promise<Blob | undefined> {
@@ -88,8 +89,7 @@ async function cached(id: string): Promise<Blob | undefined> {
   }
 }
 
-async function keep(id: string, blob: Blob) {
-  const account = atRestAccount();
+async function keep(account: string | null, id: string, blob: Blob) {
   if (!account) return; // no key: not kept (it is fetched again when needed)
   const sealed = await seal(account, id, blob);
   if (!sealed) return;
@@ -104,11 +104,12 @@ async function keep(id: string, blob: Blob) {
 /** Returns the decrypted file, from this device if kept, otherwise from the server. */
 // (openFile is also used for avatars, cached under avatar:<sha256>.)
 export async function openFile(id: string, f: FileRef): Promise<Blob> {
+  const account = atRestAccount(); // the download takes a while: keep it for the account that asked
   const hit = await cached(id).catch(() => undefined);
   if (hit) return hit;
   const plain = await downloadPlain(f);
   const blob = new Blob([plain], { type: f.type });
-  await keep(id, blob).catch(() => {});
+  await keep(account, id, blob).catch(() => {});
   return blob;
 }
 
@@ -123,12 +124,59 @@ export function releaseFileUri(uri: string) {
 
 /** Keeps a file I sent, so it shows without downloading it again. */
 export async function keepSent(id: string, bytes: Uint8Array<ArrayBuffer>, type: string) {
-  await keep(id, new Blob([bytes], { type })).catch(() => {});
+  await keep(atRestAccount(), id, new Blob([bytes], { type })).catch(() => {});
+}
+
+/** keepSent for an account that is no longer open (a send it began). Throws when the file is not kept. */
+export async function keepSentHeld(held: Held, id: string, bytes: Uint8Array<ArrayBuffer>, type: string) {
+  const place = placeOf(held.account, id);
+  const sealed = await sealHeld(held, `file:${place}`, await pack(new Blob([bytes], { type })));
+  if (!sealed) throw new Error('could not keep the file');
+  const d = await db();
+  try {
+    await idbPut(d, place, sealed);
+  } finally {
+    d.close();
+  }
 }
 
 /** A file kept on this device under this id, if any. */
 export async function keptFile(id: string): Promise<Blob | undefined> {
   return cached(id).catch(() => undefined);
+}
+
+/**
+ * The copy kept on this device, for sending it: null when there is none (or none this account can read).
+ * Throws when it could not be read this time, so it may work later.
+ */
+export async function findKept(id: string): Promise<Blob | null> {
+  const account = atRestAccount();
+  if (!account) throw new Error('not open');
+  const hit = await cached(id);
+  if (atRestAccount() !== account) throw new Error('not open');
+  return hit ?? null;
+}
+
+/**
+ * Copies a file kept for another account into account `to` (the open one), sealed with its key, and reads it
+ * back. False when there is nothing to copy; throws when it could not be copied.
+ */
+export async function copyKept(id: string, from: { account: string; secret: Uint8Array }, to: string): Promise<boolean> {
+  const d = await db();
+  try {
+    const rec = await idbGet(d, placeOf(from.account, id));
+    const bytes = rec ? await openBytesWith(from.secret, `file:${placeOf(from.account, id)}`, rec) : null;
+    if (!bytes) return false;
+    const place = placeOf(to, id);
+    const sealed = await sealBytes(`file:${place}`, bytes as Uint8Array<ArrayBuffer>, to);
+    if (!sealed) throw new Error('not open');
+    await idbPut(d, place, sealed);
+    const back = await openBytes(`file:${place}`, await idbGet(d, place));
+    if (back?.length !== bytes.length) throw new Error('not copied');
+    return true;
+  } finally {
+    d.close();
+  }
 }
 
 /** Removes a file kept on this device (a photo that was never sent), and a plain copy from before the encryption. */

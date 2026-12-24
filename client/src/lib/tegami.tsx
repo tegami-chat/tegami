@@ -9,9 +9,9 @@ import { bytesToHex, hexToBytes } from 'nostr-tools/utils';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, Platform } from 'react-native';
 
-import { accounts, addAccount, describeAccount, readyAccounts, removeAccountHere } from './accounts';
+import { accounts, addAccount, describeAccount, newAccountId, readyAccounts, removeAccountHere } from './accounts';
 import { passkeyStoreName } from './passkey-stores';
-import { MOVE_KIND, MOVE_MAX_AGE_SECONDS, clearPendingMove, getPendingMove, readMove, setPendingMove, signMove } from './move';
+import { deleteMailbox, MOVE_KIND, MOVE_MAX_AGE_SECONDS, UnsentError, clearPendingMove, discardMoveFrom, getPendingMove, mergeMoved, missingMoved, movedHistory, readFromOldMailbox, readMailbox, readMove, runMove, setPendingMove, signMove, type MoveSteps } from './move';
 import { FEEDBACK_NAME, FEEDBACK_PUBKEY } from './feedback';
 import { AI_DRAFT_ASK_KIND, AI_DRAFT_KIND, draftAsk, parseDraft, wrapExpiring } from './ai-draft';
 import { pairWrap } from './ai-pair';
@@ -20,7 +20,7 @@ import { rumorIdMatches } from './rumor-id';
 import { writtenBeforeAdded } from './added-since';
 import { aboutOfInvite, sameAbout, type AiAbout } from './ai-about';
 import { OWNER_CARD_KIND, OWNER_CARD_RENEW, aiSelfOf, ownerCardTemplate, ownerOfMessage, type AiSelf, type OwnerMark } from './ai-owner';
-import { aiReadable, allowedForAi, chatKeepsFromAi, chatNoAi, chatReadChoice, keptFromAi, myNoAi, nothingToRead, profileNoAi, saveMyNoAi, withNoAi, withReadOk, type NothingToRead } from './ai-optout';
+import { aiReadable, allowedForAi, chatReadChoice, keptFromAi, myNoAi, nothingToRead, profileNoAi, saveMyNoAi, withNoAi, withReadOk, type NothingToRead, type ReadChoice } from './ai-optout';
 import {
   aiStageAllows,
   aiWidened,
@@ -73,7 +73,7 @@ import {
   type AiGroups,
   type AiProposal,
 } from './ai-actions';
-import { aiMarkWanted, getAiMark, markedBy, rememberMarked, replaceAiMark, useAiMark } from './ai-mark';
+import { aiMarkWanted, getAiMark, markedBy, rememberMarked, replaceAiMark, useAiMark, type AiBy } from './ai-mark';
 import {
   AI_HOLD_RESULT_KIND,
   HOLD_TTL,
@@ -90,10 +90,12 @@ import {
 import { clearNewMark } from './sw-store';
 import { createDeviceVault, deviceVaultAvailable, openDeviceVault, type DeviceVault } from './device-vault';
 import { setCrashReports } from './crash';
-import { MAX_FILE_BYTES, deleteStampFile, encryptAndUpload, fileFromRumor, fileTags, forgetFile, isKeptStamp, isStampRumor, keepSent, keptFile, openFile, sealLegacyFiles, shrinkAvatar, shrinkImage, shrinkStamp, uploadStamp, validFileName, validFileRef, type FileRef } from './files';
-import { backoff, loadOutbox, publishOne, saveOutbox, type Outgoing } from './outbox';
-import { k, keyFor, load, remove, save, storageAccount } from './storage';
-import { openAtRest } from './at-rest';
+import { MAX_FILE_BYTES, deleteStampFile, encryptAndUpload, fileFromRumor, fileTags, forgetFile, isKeptStamp, isStampRumor, keepSent, keepSentHeld, keptFile, findKept, openFile, sealLegacyFiles, shrinkAvatar, shrinkImage, shrinkStamp, uploadStamp, validFileName, validFileRef, type FileRef, copyKept } from './files';
+import { announceOutbox, followNotice, lookBeforeSend, noticeQueue, otherTabsPossible, collectNotices, readCopy, type FollowNotice, type OutboxChange, announcePhoto, backoff, holdLock, leaveSend, judgedNotice, loadOutbox, onPhotoTaken, photoLock, publishOne, readyToSend, receiveLateSends, saveOutbox, sendRound, storedBox, takenPhoto, unseenWait, type Outgoing, type PhotoTaken, type Tried, type Unseen, writtenOrLate, storedElsewhere, lateRests } from './outbox';
+import { isScopeClosed, keyFor, load, openScope, rawOf, save as saveDeviceWide, watchKeySlot, type Scope } from './storage';
+import { DeviceKeyUnreadable } from './store-names';
+import { moveToDeviceVault, rewriteVault, saveKeyRecord } from './key-record';
+import { checkAtRest, closeAtRest, flushAtRest, heldText, holdAtRest, openAtRest, openedOwnRecords, type Held, peekStored, peekStoredLater, readStored, written } from './at-rest';
 import { replaceAiPermissions, useAiPermissions } from './ai-permissions';
 import { adoptChatDefaults, chatDefaultsDone, freezeBeforeAccountChange, migrateChatDefaults } from './ai-chat-defaults';
 import { chatReadTable, onChatReadChanged, replaceChatReadTable } from './ai-optout';
@@ -114,6 +116,7 @@ import {
   type AccountLists,
   type Ledger,
   type Section,
+  withDeviceOnly,
 } from './own-sync';
 import { arrival, bundleSecret, cleanStamps, sendTransfer, type Bundle } from './transfer';
 import { disablePush, enablePush, refreshPush, replaceSubscription, watchPushToken, type PushState } from './push';
@@ -137,6 +140,7 @@ import {
   recoveryOnHere,
   restoreFromCode,
   saveLocal,
+  setRestoredKeys,
   takeRestoredKeys,
 } from './recovery';
 import { backupIsMine, restoreWithPasskey, slotFor, wrapCode } from './passkey-login';
@@ -147,7 +151,7 @@ import { TURNSTILE_SITEKEY, askRelay, forgetInviteCode, keptInviteCode, type Reg
 import { signedFetch } from './relay-http';
 import { STUN, iceServers } from './turn';
 import { RELAYS } from './relays';
-import { GROUP_KIND, GROUP_TAG, acceptsMessage, applyGroupState, canManage, changeText, earlierJoin, everyone, gidOf, groupRoom, groupTagOf, newGid, parseGroupState, stateOf, type GroupMode, type GroupOp } from './groups';
+import { GROUP_KIND, GROUP_TAG, acceptsMessage, applyGroupState, canManage, changeText, clearedUpTo, everyone, gidOf, groupRoom, groupTagOf, judgeGroupState, leftElsewhere, newGid, parseGroupState, readMovedStates, rekeyed, stateOf, type GroupMode, type GroupOp } from './groups';
 
 export type Message = {
   id: string;
@@ -167,6 +171,8 @@ export type Message = {
   got?: number;
   /** My message not yet accepted by the relay: being sent now, or waiting for the connection. */
   pending?: 'sending' | 'unsent';
+  /** The "local:…" id a photo of mine had before it was uploaded. On this device only. */
+  was?: string;
   /** The id of the message this one replies to (NIP-17 `e` tag). It may not be on this device. */
   replyTo?: string;
   /** A line about a change to the group (someone added, the name changed). text holds it. */
@@ -298,6 +304,8 @@ const REPORT_MESSAGES = 20;
 const REPORT_TEXT = 2000;
 /** Deleted message ids kept per account so the relay's 30-day replay does not bring them back. */
 const MAX_DELETED_IDS = 500;
+/** How long a move waits for the inbox to be read before it gives up starting. */
+const INBOX_MS = 20_000;
 
 /** The messages from `pubkey` that a report will attach (around `messageId` when given, else the latest 20). */
 export function reportMessagesFor(all: Message[], pubkey: string, messageId?: string): Message[] {
@@ -508,7 +516,7 @@ type TegamiState = {
   /** Stops sending a message that is still waiting, and removes it from this device. */
   cancelSend: (id: string) => void;
   /** Tries to send what is waiting now, without waiting for the next automatic try. */
-  retrySend: () => void;
+  retrySend: (id?: string) => void;
   registration: RegistrationState;
   /** Registered with an invite (or before registration existed): my messages reach strangers. */
   trusted: boolean;
@@ -531,6 +539,9 @@ type TegamiState = {
    * first screen for it. Nothing is sent or deleted until the new account is open here.
    */
   startMove: () => Promise<void>;
+  /** A move to a new key that did not finish here ('running' while it is tried again). */
+  moveUnfinished: null | 'failed' | 'running';
+  retryMove: () => void;
   /** Friends who told me they moved to a new key, by their old key (the contact is not changed until I accept). */
   moves: Record<string, { to: string; at: number }>;
   /** Switches the contact to the new key and keeps the chat; returns the new key. */
@@ -699,7 +710,37 @@ export function inviteFromQr(text: string): string | null {
   return parsePubkey(trimmed) ? trimmed : null;
 }
 
+/** The kept files (lib/files.ts) for one account: after a switch they read nothing and keep nothing. */
+function filesOf(scope: Scope) {
+  return {
+    openFile: async (id: string, f: FileRef) => {
+      scope.check();
+      const blob = await openFile(id, f);
+      scope.check();
+      return blob;
+    },
+    keptFile: async (id: string) => {
+      if (!scope.alive()) return undefined;
+      const blob = await keptFile(id);
+      return scope.alive() ? blob : undefined;
+    },
+    keepSent: async (id: string, bytes: Uint8Array<ArrayBuffer>, type: string) => {
+      if (scope.alive()) await keepSent(id, bytes, type);
+    },
+    forgetFile: async (id: string) => {
+      if (scope.alive()) await forgetFile(id);
+    },
+  };
+}
+
 export function TegamiProvider({ children }: { children: React.ReactNode }) {
+  // The account this provider was made for (lib/storage.ts, openScope). Work that waits (a passkey, the
+  // network) can come back after a switch: everything stored from here goes through this scope, so nothing
+  // lands in another account. k, save, remove and the kept files below are this account's, not the open one's.
+  const [scope] = useState(openScope);
+  const { k, save, remove } = scope;
+  const [{ openFile, keptFile, keepSent, forgetFile }] = useState(() => filesOf(scope));
+  const [keySlot] = useState(() => watchKeySlot(scope));
   const [secret, setSecret] = useState<Uint8Array | null>(null);
   const [vault, setVault] = useState<Vault | null>(null);
   const vaultRef = useRef<Vault | null>(null);
@@ -759,13 +800,14 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   // My「AIに読ませない」as my other device changed it (set by the code after setMyNoAi).
   const takeMyNoAiRef = useRef<(on: boolean) => void>(() => {});
 
-  // What the account keeps on this device (messages, friends, groups …) is encrypted with a key
-  // made from its secret key (lib/at-rest.ts). So it can be read only once the secret key is
-  // here: this opens the encrypted records and puts what they hold on the screen. Everything
-  // that sets the secret key calls it first, and sets the secret key only after it finishes, so
-  // nothing can be saved from a screen that has not loaded yet.
-  const loadPrivate = useCallback(async (sk: Uint8Array) => {
-    await openAtRest(storageAccount(), sk);
+  /** Before the device is read: what another tab says from here on waits for the screen. */
+  const listen = () => {
+    heard.current?.close();
+    heard.current = collectNotices();
+  };
+
+  /** Puts what the open records hold on the screen. */
+  const showStored = useCallback(() => {
     const loadedContacts = load<Contact[]>(k('contacts'), []);
     contactsRef.current = loadedContacts;
     setContacts(loadedContacts);
@@ -793,6 +835,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     // Leaving a group has no message left on this device (lib/groups.ts), but must still go.
     outbox.current = box.filter((o) => ids.has(o.id) || o.peer.endsWith('#leave'));
     if (outbox.current.length !== box.length) saveOutbox(outbox.current);
+    loadedBox.current = outbox.current.map((o) => o.id);
+    for (const o of box) storedIds.current.add(o.id);
     const waiting = new Set(outbox.current.map((o) => o.id));
     setMessages(
       stored.map((m) => {
@@ -824,8 +868,27 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     );
   }, []);
 
+  // What the account keeps on this device (messages, friends, groups …) is encrypted with a key
+  // made from its secret key (lib/at-rest.ts). So it can be read only once the secret key is
+  // here: this opens the encrypted records and puts what they hold on the screen. Everything
+  // that sets the secret key calls it first, and sets the secret key only after it finishes, so
+  // nothing can be saved from a screen that has not loaded yet.
+  const loadPrivate = useCallback(async (sk: Uint8Array) => {
+    // Not after a switch: opening this account again would close the one now on the screen.
+    scope.check();
+    listen();
+    await openAtRest(scope.id, sk);
+    scope.check();
+    showStored();
+  }, [showStored]);
+
   useEffect(() => {
     let alive = true;
+    // Thrown while rendering: the failure screen (app/_layout.tsx), whose 「もう一度」 reads again.
+    const fail = (e: unknown) =>
+      setLoaded(() => {
+        throw e;
+      });
     (async () => {
       const v = load<Vault | null>(k('vault'), null);
       const device = load<DeviceVault | null>(k('device'), null);
@@ -834,26 +897,38 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       if (!v && device) {
         try {
           sk = await openDeviceVault(device);
-        } catch {
-          // The device key is gone (site data partly cleared). Nothing can open this account.
-          sk = null;
+        } catch (e) {
+          // The key in the old plain record, where one is still there, opens the account all the same.
+          if (plain) sk = hexToBytes(plain.secretHex);
+          // Could not be read just now: the failure screen below, as for the records. Nothing is written.
+          else if (e instanceof DeviceKeyUnreadable) {
+            if (alive) fail(e);
+            return;
+          }
+          // Otherwise the device key is gone (site data partly cleared). Nothing can open this account.
         }
       } else if (!v && plain) {
         sk = hexToBytes(plain.secretHex);
-        if (deviceVaultAvailable()) {
-          try {
-            save(k('device'), await createDeviceVault(sk as Uint8Array<ArrayBuffer>));
-            remove(k('account'));
-          } catch {
-            // Keep the legacy record; try again next time.
-          }
-        }
+      }
+      if (!v && plain && sk && deviceVaultAvailable()) {
+        // Unless a device record is stored and opens, the old record stays and this is tried again next time.
+        await moveToDeviceVault(scope, sk);
+        // Moved here or by another tab meanwhile: either way this screen has the key.
+        keySlot.refresh();
       }
       if (!alive) return;
       // The secret key is here (no passkey, or the device key): load what it protects first.
       // With a passkey it is not here yet, and unlock() does this once the passkey is used.
-      if (sk) await loadPrivate(sk);
-      if (!alive) return;
+      if (sk) {
+        try {
+          await loadPrivate(sk);
+        } catch (e) {
+          if (isScopeClosed(e)) return;
+          fail(e);
+          return;
+        }
+      }
+      if (!alive || !scope.alive()) return;
       setVault(v);
       if (sk) setSecret(sk);
       myNoAiRef.current = myNoAi();
@@ -871,7 +946,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       const crash = load<boolean>('tegami.crashReports', false);
       setCrashReportsState(crash);
       setCrashReports(crash);
-      setRecoveryOn(recoveryOnHere());
+      setRecoveryOn(recoveryOnHere(scope));
       setLoaded(true);
     })();
     return () => {
@@ -883,7 +958,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const me = useMemo(() => (secret ? getPublicKey(secret) : null), [secret]);
   // The account list (lib/accounts.ts) shows each account's name without opening it.
   useEffect(() => {
-    if (me) describeAccount(me, myName);
+    // describeAccount writes on the open account's entry.
+    if (me && scope.alive()) describeAccount(me, myName);
   }, [me, myName]);
   // The open account has nothing new waiting in the account list: its chats are on screen.
   useEffect(() => {
@@ -941,9 +1017,11 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
 
   // Group states (lib/groups.ts), handled further down; the receiver calls it through this ref.
   const takeGroupStateRef = useRef<(rumor: { id: string; pubkey: string; created_at: number; content: string }) => string | null>(() => null);
+  // Resolves once the relay has answered and what it sent is opened: a move takes the history only then.
+  const inboxRead = useRef<() => Promise<void>>(() => new Promise<void>(() => {}));
   // Messages of a group I do not know yet wait here for its state (envelopes come in any order).
   const waitingForGroup = useRef(new Map<string, Parameters<typeof nip17.unwrapEvent>[0][]>());
-  const deleteChatRef = useRef<(room: string) => void>(() => {});
+  const deleteChatRef = useRef<(room: string, until?: number) => void>(() => {});
 
   // Call signals go to whoever listens (lib/calls.tsx). Each is handled once.
   const signalListeners = useRef(new Set<(s: Signal) => void>());
@@ -990,18 +1068,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
    * added or removed, every member has to say yes again before the AI gets anything more.
    */
   const aiMembersOf = useCallback(
-    (room: string) => {
-      if (!gidOf(room)) return room;
-      const g = groupsRef.current.find((x) => x.id === room);
-      if (!g || g.left || !me) return '';
-      return [...new Set(g.members)].filter((m) => m !== me).sort().join(',');
-    },
+    (room: string) => aiMembers(groupsRef.current, room, me ?? ''),
     [me],
-  );
-  /** The Tegami group (g-<gid>) I am in whose members, but me, are exactly these people. */
-  const tegamiGroupOfMembers = useCallback(
-    (members: string) => groupsRef.current.find((g) => g.gid && !g.left && aiMembersOf(g.id) === members)?.id ?? null,
-    [aiMembersOf],
   );
   const groupAiCopies = useCallback(
     (room: string) => {
@@ -1108,6 +1176,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     /** Opens an envelope in its turn, unless its message is already here. */
     const take = (wrap: NostrEvent) =>
       inbox.add(() => {
+        if (!scope.alive()) return;
         if (here?.of !== messagesRef.current) here = { of: messagesRef.current, ids: shortIds(messagesRef.current) };
         if (!alreadyOpened(opened, wrap.id, here.ids) && verifyEvent(wrap)) onevent(wrap);
       });
@@ -1120,24 +1189,23 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       });
     p.automaticallyAuth = () => onauth;
     pool.current = p;
+    let answeredOnce = () => {};
+    const firstAnswer = new Promise<void>((resolve) => (answeredOnce = resolve));
+    inboxRead.current = () => firstAnswer.then(() => new Promise<void>(afterThese));
     const onevent = (wrap: Parameters<typeof nip17.unwrapEvent>[0]) => {
       {
         try {
-          const rumor = nip17.unwrapEvent(wrap, secret);
-          // The id comes from the sender; recompute it, or a copy of someone else's id hides the real one.
-          if (!rumorIdMatches(rumor)) return;
-          if (rumor.pubkey !== me && blockedRef.current.includes(rumor.pubkey)) return;
-          // Written by a key registered without an invite: only from friends and groups I know.
-          // Keys made in bulk cannot reach strangers this way (relay/src/members.ts).
-          if ((wrap as { tegami_open?: number }).tegami_open === 1 && rumor.pubkey !== me) {
-            const friend = contactsRef.current.find((c) => c.pubkey === rumor.pubkey);
-            const beforeAdded = (rumor.kind === 14 || rumor.kind === 15) && writtenBeforeAdded(rumor.created_at, friend?.since);
-            const known = !!friend && !beforeAdded;
-            const room = roomOf([rumor.pubkey, ...rumor.tags.filter((t) => t[0] === 'p').map((t) => t[1])].filter((x) => x !== me));
-            const gidHere = groupTagOf(rumor.tags);
-            const inGroup = gidHere ? groupsRef.current.some((g) => g.gid === gidHere) : isGroup(room) && groupsRef.current.some((g) => g.id === room);
-            if (!known && !inGroup && rumor.kind !== GROUP_KIND) return;
-          }
+          const reader: Reader = {
+            me,
+            contacts: contactsRef.current,
+            groups: groupsRef.current,
+            blocked: blockedRef.current,
+            cleared: clearedRef.current,
+            deleted: deletedRef.current,
+            aiGroups: aiGroupsRef.current,
+          };
+          const rumor = openEnvelope(wrap, secret, reader);
+          if (!rumor) return;
           if (rumor.kind === SIGNAL_KIND) {
             // Late envelopes (delivered again after a reconnect) must not ring.
             if (!freshSignal(rumor.created_at) || seenSignals.current.has(rumor.id)) return;
@@ -1252,47 +1320,16 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
             return;
           }
           if (rumor.kind !== 14 && rumor.kind !== 15) return;
-          const gid = groupTagOf(rumor.tags);
-          let aiInGid = false;
-          if (gid) {
-            const g = groupsRef.current.find((x) => x.gid === gid);
-            if (!g) {
-              const list = waitingForGroup.current.get(gid) ?? [];
-              if (list.length < 200) waitingForGroup.current.set(gid, [...list, wrap]);
-              return;
-            }
-            if (!acceptsMessage(g, rumor.pubkey, rumor.created_at, me)) {
-              // An AI every member said yes to (lib/ai-actions.ts) is not a member, but may write here.
-              if (g.left || !approvedAis(aiGroupsRef.current, aiMembersOf(g.id), me).includes(rumor.pubkey)) return;
-              aiInGid = true;
-            }
+          const read = chatMessage(rumor, reader);
+          if (!read) return;
+          if ('waitFor' in read) {
+            const list = waitingForGroup.current.get(read.waitFor) ?? [];
+            if (list.length < 200) waitingForGroup.current.set(read.waitFor, [...list, wrap]);
+            return;
           }
-          const file = rumor.kind === 15 ? fileFromRumor(rumor.content, rumor.tags) : undefined;
-          if (file === null) return;
-          const stamp = file && isStampRumor(rumor.tags) ? true : undefined;
-          // Everyone in the chat except me: the author and every p tag.
-          const others = [rumor.pubkey, ...rumor.tags.filter((t) => t[0] === 'p').map((t) => t[1])].filter(
-            (k) => /^[0-9a-f]{64}$/.test(k) && k !== me,
-          );
-          if (!others.length) return;
-          let peer = gid ? groupRoom(gid) : roomOf(others);
-          // Written by an AI in a group (lib/ai-actions.ts): it belongs to the group of the people
-          // it was written for, and only while every member has said yes. The AI writes to the
-          // members (p tags) without the group's tag, so a Tegami group (g-<gid>) whose members
-          // are those people now takes it.
-          if (rumor.pubkey !== me && !aiInGid) {
-            const g = groupOfAiMessage(aiGroupsRef.current, rumor.pubkey, others.filter((x) => x !== rumor.pubkey), me);
-            if (g === 'drop') return;
-            if (g) peer = tegamiGroupOfMembers(g) ?? g;
-          }
-          // A deleted chat or message: the relay still holds its envelopes for 30 days and hands
-          // them out again on the next start. Messages up to the moment of deleting stay gone.
-          if (rumor.created_at <= (clearedRef.current[peer] ?? 0) || deletedRef.current.has(rumor.id)) return;
-          const replyTo = replyOf(rumor.tags);
-          // Written by an AI in the sender's name (not an AI writing as itself).
-          const byAi = rumor.kind === 14 ? aiOf(rumor.tags) : undefined;
-          // My own message sent without the mark is still marked on this device (lib/ai-mark.ts).
-          let writtenByAi = byAi && byAi.pubkey !== rumor.pubkey ? byAi : rumor.pubkey === me && rumor.kind === 14 ? markedBy(rumor.id) : undefined;
+          const { message: m, byAi } = read;
+          const peer = m.peer;
+          let writtenByAi = m.ai;
           // An AI friend writing as itself: its owner's card, or none (concern 4).
           if (byAi && byAi.pubkey === rumor.pubkey && rumor.pubkey !== me) takeOwnerRef.current(rumor.pubkey, rumor.tags, rumor.created_at);
           // My other device already sent what my AI asked: the same waiting message here goes. A copy
@@ -1317,20 +1354,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
             const subject = rumor.tags.find((t) => t[0] === 'subject')?.[1]?.slice(0, 60);
             rememberGroup(peer, subject, rumor.pubkey);
           }
-          const m: Message = {
-            id: rumor.id,
-            from: rumor.pubkey,
-            peer,
-            text: file ? '' : rumor.content,
-            at: rumor.created_at,
-            ...(file ? { file } : {}),
-            ...(stamp ? { stamp: true } : {}),
-            ...(replyTo ? { replyTo } : {}),
-            ...(writtenByAi ? { ai: writtenByAi } : {}),
-            ...(keptFromAi(rumor.tags) ? { noai: true as const } : {}),
-            ...(allowedForAi(rumor.tags) ? { aiok: true as const } : {}),
-          };
-          if (rumor.pubkey !== me) m.got = Date.now();
+          if (writtenByAi) m.ai = writtenByAi;
           addMessage(m);
           // Next time this envelope can be skipped. One from an AI also says which AI runs, so it is read every time.
           if (!byAi) {
@@ -1379,6 +1403,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         // Connected (again): send what is waiting, and read the older envelopes.
         oneose: () => {
           void flushRef.current();
+          // The pool also calls this when the connection fails: that is no answer.
+          if ([...p.listConnectionStatus().values()].some(Boolean)) answeredOnce();
           // Answered now, but `messages` has the envelopes only once they are opened.
           const answered = Date.now();
           afterThese(() => setSyncedAt(answered));
@@ -1531,22 +1557,72 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     };
   }, [secret, applyRegistration]);
 
+  /** Takes off the screen what showStored and adopt put there. Saves nothing. */
+  const clearShown = useCallback(() => {
+    heard.current?.close();
+    heard.current = null;
+    outbox.current = [];
+    loadedBox.current = [];
+    storedIds.current.clear();
+    tookOut.current.clear();
+    dropped.current.clear();
+    messagesRef.current = [];
+    setMessages([]);
+    deletedRef.current = new Set();
+    clearedRef.current = {};
+    setReadAt({});
+    setMoves({});
+    ledgerRef.current = null;
+    contactsRef.current = [];
+    setContacts([]);
+    groupsRef.current = [];
+    setGroups([]);
+    blockedRef.current = [];
+    setBlocked([]);
+    strangerCardsRef.current = {};
+    setStrangerCards({});
+    myAvatarRef.current = null;
+    setMyAvatarState(null);
+    stampsRef.current = [];
+    setStamps([]);
+    setStampsUsed({});
+    setAiGroups({});
+    setAiProposals([]);
+    setAiHolds([]);
+    sentNameRef.current = '';
+    setMyNameState('');
+    myNoAiRef.current = false;
+    setMyNoAiState(false);
+    setAiStoppedState(false);
+    setSetupAt(0);
+  }, []);
+
   // An account moved from another device brings its name, contacts and groups.
   // A new account: nothing from an earlier account on this browser applies.
-  const forgetRecovery = useCallback(() => {
-    clearLocal();
+  // A new account starts from nothing. A restore that failed on this screen has already put that account's
+  // lists on the screen and its plain values on the device (adopt below), and nothing of it may go on.
+  // A sealed record that the new key cannot read is removed; what it can read (kept from before
+  // encryption) stays.
+  const startEmpty = useCallback(() => {
+    clearShown();
+    clearLocal(scope);
     setRecoveryOn(false);
     // Nothing of an earlier account on this browser is synced either.
     ledgerRef.current = null;
     remove(k('sync'));
     remove(k('syncSent'));
     remove(k('historyPending'));
-  }, []);
+    for (const name of ['contacts', 'groups', 'blocked', 'stamps', 'ai.permissions', 'ai.mark', 'noaiChats']) {
+      if (rawOf(k(name)) === null) remove(k(name));
+    }
+    for (const name of ['myName', 'noai', 'ai.stopped', 'ai.chatDefaults', 'stampsAt']) remove(k(name));
+    sentNameRef.current = '';
+  }, [clearShown]);
 
   // An account restored with a recovery code keeps recovery on with the same code.
   // restored: the keys of the code the account was restored with. wrap: this device's new passkey's wrapped
   // code, put on the relay once the backup upload goes through.
-  const adopt = useCallback(async (moved: Bundle, sk: Uint8Array, restored: RecoveryKeys | null, wrap?: { id: string; body: string }) => {
+  const adopt = useCallback(async (moved: Bundle, sk: Uint8Array, restored: RecoveryKeys | null, wrap?: { id: string; body: string }, same = false) => {
     save(k('myName'), moved.myName);
     save(k('contacts'), moved.contacts);
     save(k('groups'), moved.groups);
@@ -1587,95 +1663,195 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     remove(k('syncSent'));
     // Every message of the old device, fetched once the account is open (lib/history.ts).
     if (moved.history?.length) save(k('historyPending'), moved.history);
-    else remove(k('historyPending'));
+    // On the device that held the account, what an earlier move left to fetch is still to fetch.
+    else if (!same) remove(k('historyPending'));
     const movedCode = ledgerRef.current?.['r:code']?.v;
     if (restored) {
       // With a new passkey's wrapped code to put on the relay, the upload is done again (the create path).
-      await saveLocal(sk, { keys: restored, stale: [], ...(wrap ? { pending: true, wrap } : {}) });
-      setRecoveryOn(true);
+      await saveLocal(sk, { keys: restored, stale: [], ...(wrap ? { pending: true, wrap } : {}) }, scope);
+      return true;
     } else if (typeof movedCode === 'string') {
       // The link brought my current recovery code (the ledger's r:code): this device keeps the backup up to date too.
-      await saveLocal(sk, { keys: await deriveKeys(movedCode), stale: [], pending: true, ...(wrap ? { wrap } : {}) });
-      setRecoveryOn(true);
+      await saveLocal(sk, { keys: await deriveKeys(movedCode), stale: [], pending: true, ...(wrap ? { wrap } : {}) }, scope);
+      return true;
     } else {
       // An account moved by link without a code starts without recovery on this device.
-      clearLocal();
+      clearLocal(scope);
       setRecoveryOn(false);
     }
+    return false;
   }, []);
 
   // From now on, messages count as unread. Older ones (brought back from the relay on a
   // new device) are read. Envelopes still waiting from an earlier account here are dropped.
-  const beginAccount = useCallback(() => {
-    const now = Math.floor(Date.now() / 1000);
-    save(k('setupAt'), now);
-    setSetupAt(now);
+  // The same account back on the device that held it keeps what waits to be sent, and since when messages count.
+  const beginAccount = useCallback((same = false) => {
+    const since = (same && load<number>(k('setupAt'), 0)) || Math.floor(Date.now() / 1000);
+    save(k('setupAt'), since);
+    setSetupAt(since);
+    if (same) return;
     setPending(outbox.current.map((o) => o.id), undefined);
     outbox.current = [];
     saveOutbox([]);
   }, [setPending]);
 
+  /** How many account keys have been saved from here. A failed run does not close what another saved meanwhile. */
+  const keysSaved = useRef(0);
+  // A new account's key until it is saved. Records from before encryption are sealed with it at the first
+  // try, so a try again has to use the same one.
+  const unsavedKeys = useRef(new Map<string, Uint8Array>());
+  const newKey = () => {
+    const kept = unsavedKeys.current.get(scope.id) ?? generateSecretKey();
+    unsavedKeys.current.set(scope.id, kept);
+    return kept;
+  };
+
+  /**
+   * After openAtRest, for an account received from a backup or a link. On a device that holds records
+   * sealed with its key (only the key record was lost), they are shown first, as an unlock shows them,
+   * and what only this device has stays. Returns what to adopt.
+   */
+  const takeBack = useCallback(
+    (moved: Bundle) => {
+      if (!openedOwnRecords()) return { bundle: moved, same: false };
+      showStored();
+      return { bundle: withDeviceOnly(moved, { contacts: load<Contact[]>(k('contacts'), []), groups: load<Group[]>(k('groups'), []), ledger: ledgerRef.current }), same: true };
+    },
+    [showStored],
+  );
+
   const start = useCallback(
     async (moved?: Bundle, login?: Ceremony) => {
-      const sk = moved ? bundleSecret(moved) : generateSecretKey();
+      const savedBefore = keysSaved.current;
+      const sk = moved ? bundleSecret(moved) : newKey();
+      // When what is kept here cannot be read, no passkey is made. Nothing is opened or written until the
+      // passkey has gone through: a cancelled one leaves everything as it was.
+      keySlot.check();
+      await checkAtRest(scope.id);
+      scope.check();
       // Logging in with an existing passkey seals the key with that passkey; otherwise a new passkey is made
       // (named after the account when it is known).
       const c = login ?? (await createPasskey(moved?.myName));
+      scope.check();
       const v = await seal(sk as Uint8Array<ArrayBuffer>, c.prf1, c.credentialId, c.userId, c.aaguid);
-      const restored = takeRestoredKeys();
-      // A new passkey's wrapped copy of the current recovery code, so this passkey can log in later.
-      let wrap: { id: string; body: string } | undefined;
-      const known = restored?.code ?? ((moved?.sync?.['r:code'] as [number, unknown] | undefined)?.[1] as string | undefined);
-      if (!login && c.prf2 && known) {
-        try {
-          const slot = await slotFor(c.prf2);
-          wrap = { id: slot.slotId, body: await wrapCode(known, slot) };
-        } catch {
-          // Not a code: no wrapped copy.
+      keySlot.check();
+      // adopt() and the code after it save into the encrypted records. Before the restored keys are taken,
+      // so that a try after a failed read still finds them.
+      if (moved) listen();
+      await openAtRest(scope.id, sk);
+      let restored: RecoveryKeys | null = null;
+      try {
+        scope.check();
+        restored = takeRestoredKeys(getPublicKey(sk), scope.id);
+        // A new passkey's wrapped copy of the current recovery code, so this passkey can log in later.
+        let wrap: { id: string; body: string } | undefined;
+        const known = restored?.code ?? ((moved?.sync?.['r:code'] as [number, unknown] | undefined)?.[1] as string | undefined);
+        if (!login && c.prf2 && known) {
+          try {
+            const slot = await slotFor(c.prf2);
+            wrap = { id: slot.slotId, body: await wrapCode(known, slot) };
+          } catch {
+            // Not a code: no wrapped copy.
+          }
         }
-      }
-      // Open the encrypted records first: adopt() and the code after it save into them.
-      await openAtRest(storageAccount(), sk);
-      if (moved) await adopt(moved, sk, restored, wrap);
-      else {
-        forgetRecovery();
-        // A new account gets a recovery code at once. The upload waits for the relay to know the account (the
-        // pending flag), and the code is shown until the person says they kept it.
-        const code = makeCode();
-        const keys = await deriveKeys(code);
-        let first: { id: string; body: string } | undefined;
-        if (c.prf2) {
-          const slot = await slotFor(c.prf2);
-          first = { id: slot.slotId, body: await wrapCode(code, slot) };
+        keySlot.check();
+        let recovery = false;
+        /** A new account's recovery code, shown once its key is saved. */
+        let shown: string | null = null;
+        let same = false;
+        if (moved) {
+          const back = takeBack(moved);
+          same = back.same;
+          recovery = await adopt(back.bundle, sk, restored, wrap, same);
+        } else {
+          startEmpty();
+          // A new account gets a recovery code at once. The upload waits for the relay to know the account (the
+          // pending flag), and the code is shown until the person says they kept it.
+          const code = makeCode();
+          const keys = await deriveKeys(code);
+          let first: { id: string; body: string } | undefined;
+          if (c.prf2) {
+            const slot = await slotFor(c.prf2);
+            first = { id: slot.slotId, body: await wrapCode(code, slot) };
+          }
+          await saveLocal(sk, { keys, stale: [], pending: true, ...(first ? { wrap: first } : {}) }, scope);
+          shown = formatCode(keys.code ?? code);
         }
-        await saveLocal(sk, { keys, stale: [], pending: true, ...(first ? { wrap: first } : {}) });
-        setRecoveryOn(true);
-        save(k('codeUnsaved'), true);
-        setNewCode(formatCode(keys.code ?? code));
+        scope.check();
+        beginAccount(same);
+        keySlot.check();
+        saveKeyRecord(scope, 'vault', v);
+        keysSaved.current++;
+        unsavedKeys.current.delete(scope.id);
+        // Only now is there an account for these. No await between the key and the note that its code is unsaved.
+        if (shown) {
+          save(k('codeUnsaved'), true);
+          setNewCode(shown);
+        }
+        if (recovery || shown) setRecoveryOn(true);
+        setVault(v);
+        setSecret(sk);
+      } catch (e) {
+        // For the next try.
+        if (restored) setRestoredKeys(restored, getPublicKey(sk), scope.id);
+        // No key was saved: what was opened is closed again (not once another account is open).
+        if (scope.alive() && keysSaved.current === savedBefore) {
+          clearShown();
+          closeAtRest();
+        }
+        throw e;
       }
-      beginAccount();
-      save(k('vault'), v);
-      setVault(v);
-      setSecret(sk);
       // A passkey chosen at login or made for a moved account gets that account's name now. Not myNameRef:
       // while another account is open here (adding an account), it still holds that other account's name.
       void renamePasskey(v.userId, moved?.myName ?? '');
     },
-    [adopt, forgetRecovery, beginAccount],
+    [adopt, startEmpty, beginAccount, takeBack, clearShown],
   );
 
   const startWithoutPasskey = useCallback(
     async (moved?: Bundle) => {
-      const sk = moved ? bundleSecret(moved) : generateSecretKey();
-      if (deviceVaultAvailable()) save(k('device'), await createDeviceVault(sk as Uint8Array<ArrayBuffer>));
-      else save(k('account'), { secretHex: bytesToHex(sk) });
-      await openAtRest(storageAccount(), sk);
-      if (moved) await adopt(moved, sk, takeRestoredKeys());
-      else forgetRecovery();
-      beginAccount();
-      setSecret(sk);
+      const savedBefore = keysSaved.current;
+      const sk = moved ? bundleSecret(moved) : newKey();
+      // The data first, the key last: a switch in between leaves no account that opens empty.
+      keySlot.check();
+      // Sealed before anything is opened: when the device key cannot be read, nothing is touched. Saved last.
+      const device = deviceVaultAvailable() ? await createDeviceVault(sk as Uint8Array<ArrayBuffer>) : null;
+      scope.check();
+      keySlot.check();
+      if (moved) listen();
+      await openAtRest(scope.id, sk);
+      let restored: RecoveryKeys | null = null;
+      try {
+        // As start() does: nothing is written once another tab has made an account here.
+        keySlot.check();
+        let recovery = false;
+        let same = false;
+        if (moved) {
+          restored = takeRestoredKeys(getPublicKey(sk), scope.id);
+          const back = takeBack(moved);
+          same = back.same;
+          recovery = await adopt(back.bundle, sk, restored, undefined, same);
+        } else startEmpty();
+        scope.check();
+        beginAccount(same);
+        await flushAtRest();
+        keySlot.check();
+        if (device) saveKeyRecord(scope, 'device', device);
+        else saveKeyRecord(scope, 'account', { secretHex: bytesToHex(sk) });
+        keysSaved.current++;
+        unsavedKeys.current.delete(scope.id);
+        if (recovery) setRecoveryOn(true);
+        setSecret(sk);
+      } catch (e) {
+        if (restored) setRestoredKeys(restored, getPublicKey(sk), scope.id);
+        if (scope.alive() && keysSaved.current === savedBefore) {
+          clearShown();
+          closeAtRest();
+        }
+        throw e;
+      }
     },
-    [adopt, forgetRecovery, beginAccount],
+    [adopt, startEmpty, beginAccount, takeBack, clearShown],
   );
 
   const makeTransferLink = useCallback(async () => {
@@ -1706,12 +1882,14 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const unlock = useCallback(async () => {
     if (!vault) return;
     const { secret: sk, userId, attachment } = await unlockVaultWithHandle(vault);
+    scope.check();
     // A vault from before user handles were kept learns its passkey's handle here, and where the passkey sits (an assertion
     // carries no AAGUID, so this is all an older vault can learn). The encrypted parts stay as they are.
     const current = { ...vault, ...(userId && !vault.userId ? { userId } : {}), ...(attachment && vault.attachment !== attachment ? { attachment } : {}) };
     const changed = current.userId !== vault.userId || current.attachment !== vault.attachment;
-    if (changed) {
-      save(k('vault'), current);
+    // A rewrite that does not take is not a reason to stay locked: the vault stays as it was.
+    if (changed && rewriteVault(scope, current, vault)) {
+      keySlot.refresh();
       setVault(current);
     }
     // What the passkey protects is read now, before anything can save (see loadPrivate).
@@ -1725,27 +1903,40 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       const cur = vaultRef.current;
       if (!cur) throw new Error('not locked');
       const sk = bundleSecret(restored);
-      const mine = accounts().list.find((a) => a.id === accounts().current)?.pubkey;
+      const mine = accounts().list.find((a) => a.id === scope.id)?.pubkey;
       if (!mine || getPublicKey(sk) !== mine) throw new Error('other-account');
+      // The records are read first: when they cannot be, no passkey is made. They are opened after it.
+      await checkAtRest(scope.id);
+      scope.check();
       // A new passkey for this account (the old one stays where it is; the vault now points at the new one).
       const c = await createPasskey(restored.myName || myNameRef.current);
+      scope.check();
       const v = await seal(sk as Uint8Array<ArrayBuffer>, c.prf1, c.credentialId, c.userId, c.aaguid);
+      keySlot.check();
       // What was kept on this device stays: it is read as an unlock reads it, and the backup is not adopted over it.
-      await loadPrivate(sk);
-      let wrap: { id: string; body: string } | undefined;
-      if (c.prf2) {
-        try {
-          const slot = await slotFor(c.prf2);
-          wrap = { id: slot.slotId, body: await wrapCode(keys.code ?? '', slot) };
-        } catch {
-          // Not a code: no wrapped copy.
+      const savedBefore = keysSaved.current;
+      try {
+        await loadPrivate(sk);
+        let wrap: { id: string; body: string } | undefined;
+        if (c.prf2) {
+          try {
+            const slot = await slotFor(c.prf2);
+            wrap = { id: slot.slotId, body: await wrapCode(keys.code ?? '', slot) };
+          } catch {
+            // Not a code: no wrapped copy.
+          }
         }
+        await saveLocal(sk, { keys, stale: [], pending: true, ...(wrap ? { wrap } : {}) }, scope);
+        keySlot.check();
+        saveKeyRecord(scope, 'vault', v);
+        keysSaved.current++;
+        setRecoveryOn(true);
+        setVault(v);
+        setSecret(sk);
+      } catch (e) {
+        if (scope.alive() && keysSaved.current === savedBefore) closeAtRest();
+        throw e;
       }
-      await saveLocal(sk, { keys, stale: [], pending: true, ...(wrap ? { wrap } : {}) });
-      setRecoveryOn(true);
-      save(k('vault'), v);
-      setVault(v);
-      setSecret(sk);
       void renamePasskey(v.userId, restored.myName || myNameRef.current);
     },
     [loadPrivate],
@@ -1754,14 +1945,15 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   // A ceremony that returns the passkey's user handle teaches an older vault its handle.
   const learnHandle = useCallback((c: Ceremony) => {
     const cur = vaultRef.current;
-    if (!c.userId || !cur || cur.userId || cur.credentialId !== c.credentialId) return;
+    if (!c.userId || !cur || cur.userId || cur.credentialId !== c.credentialId || !scope.alive()) return;
     const v = { ...cur, userId: c.userId };
-    save(k('vault'), v);
+    if (!rewriteVault(scope, v, cur)) return;
+    keySlot.refresh();
     setVault(v);
   }, []);
 
   const setCrashReportsOn = useCallback((on: boolean) => {
-    save('tegami.crashReports', on);
+    saveDeviceWide('tegami.crashReports', on);
     setCrashReportsState(on);
     setCrashReports(on);
   }, []);
@@ -1789,7 +1981,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   /** Sends a private profile card to each given contact (never to strangers or groups). */
   const sendProfileTo = useCallback(
     async (recipients: string[], avatar: FileRef | null) => {
-      if (!secret || !pool.current) return;
+      if (!secret || !pool.current || !scope.alive()) return;
       const targets = recipients.filter((p) => !blockedRef.current.includes(p));
       if (!targets.length) return;
       const at = Math.max(Math.floor(Date.now() / 1000), lastProfileAt.current + 1);
@@ -1829,6 +2021,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       const dim = `${small.width}x${small.height}`;
       const ref = await encryptAndUpload(small.bytes, small.type, secret, dim);
       await keepSent(`avatar:${ref.sha256}`, small.bytes, small.type);
+      if (!scope.alive()) return;
       save(k('avatar'), ref);
       save(k('avatarAt'), Math.floor(Date.now() / 1000));
       myAvatarRef.current = ref;
@@ -2090,6 +2283,24 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
    * Seals and wraps one rumor for everyone in the chat, once: the other people first, my own
    * devices last. The envelopes are kept as they are until the relay takes them (lib/outbox.ts).
    */
+  // The account's key, held from when it opened: a send that is still under way after a switch
+  // leaves what it has in this account with it (lib/outbox.ts, leaveSend).
+  const held = useRef<Held | null>(null);
+  useEffect(() => {
+    if (secret && scope.alive()) held.current = holdAtRest(scope.id);
+  }, [secret]);
+  const leave = useCallback(async (item: Outgoing, message: Message, keepPhoto?: (h: Held) => Promise<void>) => {
+    const h = held.current;
+    if (h) await leaveSend(h, item, message, keepPhoto && (() => keepPhoto(h)));
+  }, []);
+  /** This chat's read switch in this account, also after a switch to another one. */
+  const choiceOf = useCallback((peer: string): ReadChoice => {
+    if (scope.alive()) return chatReadChoice(peer);
+    if (!held.current) return 'deny';
+    const v = (JSON.parse(heldText(held.current, 'noaiChats') ?? '{}') as Record<string, boolean>)[peer];
+    return v === true ? 'deny' : v === false ? 'allow' : 'follow';
+  }, []);
+
   const build = useCallback(
     (peer: string, kind: 14 | 15, content: string, extra: string[][] = [], at = Math.floor(Date.now() / 1000), keep = false) => {
       if (!secret || !me) throw new Error('not open');
@@ -2107,14 +2318,16 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       // Never in a chat with only my AI friends: those messages are written for the AI. `keep` wins
       // over that: a forwarded message may carry someone else's words (lib/forward.ts).
       const toAiOnly = members.every((m) => contactsRef.current.some((c) => c.pubkey === m && c.model));
-      const noai = keep || (!toAiOnly && (chatKeepsFromAi(peer, myNoAiRef.current) || extra.some((t) => t[0] === 'noai')));
-      const allow = !noai && !toAiOnly && chatReadChoice(peer) === 'allow';
+      const choice = choiceOf(peer);
+      const off = choice === 'deny' || (choice === 'follow' && myNoAiRef.current);
+      const noai = keep || (!toAiOnly && (off || extra.some((t) => t[0] === 'noai')));
+      const allow = !noai && !toAiOnly && choice === 'allow';
       tags.push(...(noai ? withNoAi(extra) : allow ? withReadOk(extra.filter((t) => t[0] !== 'noai')) : extra.filter((t) => t[0] !== 'noai')));
       const rumor = nip59.createRumor({ kind, content, tags, created_at: at }, secret);
       if (noai) noAiSent.current.add(rumor.id);
       // AIs every member of this chat has said yes to get a copy too (not in the p tags),
       // unless the message is kept away from AIs.
-      const ais = noai ? [] : groupAiCopies(peer);
+      const ais = noai || !scope.alive() ? [] : groupAiCopies(peer);
       const wraps = [...members, ...ais, me].map((to) => nip59.createWrap(nip59.createSeal(rumor, secret, to), to));
       return { rumor, wraps };
     },
@@ -2122,91 +2335,393 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   );
 
   // ---------- outbox ----------
-  const saveBox = useCallback((list: Outgoing[]) => {
-    outbox.current = list;
-    saveOutbox(list);
+  /** Whether the outbox and the messages, as changed just now, are written on this device. */
+  const onDisk = useCallback(async () => {
+    if (!scope.alive()) return false;
+    const keys = [k('outbox'), k('messages')];
+    // The messages are saved inside a state update: let it run first. (A screen that is gone never runs it.)
+    const ran = await new Promise<boolean>((done) => {
+      setMessages((prev) => (done(true), prev));
+      setTimeout(done, 5000, false);
+    });
+    return ran && written(...keys);
   }, []);
+
+  // Outbox entries seen written to this device (lib/outbox.ts, lookBeforeSend).
+  const storedIds = useRef(new Set<string>());
+  // What the other tabs say, from before this screen read the device (lib/outbox.ts, collectNotices).
+  const heard = useRef<ReturnType<typeof collectNotices> | null>(null);
+  // Entries this tab is to send whatever is stored (lib/outbox.ts, followedOutbox).
+  const sureIds = useRef(new Set<string>());
+  // The outbox entries this screen read when it loaded.
+  const loadedBox = useRef<string[]>([]);
+  // Entries taken out here or in another tab: another tab's stored list does not bring them back.
+  const tookOut = useRef(new Set<string>());
+  // Rows cancelled, given up or renamed here or in another tab: a stored copy does not bring them back.
+  const dropped = useRef(new Set<string>());
+  // Entries gone from the stored outbox with no notice yet (lib/outbox.ts, unseenWait).
+  const afterWaitRef = useRef<(unseen: Unseen[]) => void>(() => {});
+  const unseenRef = useRef<ReturnType<typeof unseenWait> | null>(null);
+  unseenRef.current ??= unseenWait((unseen) => afterWaitRef.current(unseen), () => notices.current!.hold());
+  useEffect(() => () => unseenRef.current!.close(), []);
+  // What the other tabs have not been told yet.
+  const news = useRef<{ added: Set<string>; gone: Set<string>; sent: Set<string> } | null>(null);
+  /**
+   * `quiet`: the change came from another tab, which needs no telling. `sent`: an entry leaving because it went.
+   * `stored`: the list is on this device as it is, so it is not written again. `others`: stored entries this
+   * tab does not have yet, written along with it.
+   */
+  const saveBox = useCallback(
+    (list: Outgoing[], quiet?: boolean, sent?: string, stored?: boolean, others: Outgoing[] = []) => {
+      if (!scope.alive()) return; // saveOutbox writes into the open account
+      const before = new Set(outbox.current.map((o) => o.id));
+      const asked = new Set(outbox.current.filter((o) => o.ask).map((o) => o.id));
+      const after = new Set(list.map((o) => o.id));
+      const gone = [...before].filter((id) => !after.has(id));
+      for (const id of gone) {
+        tookOut.current.add(id);
+        rests.current?.forget(id);
+        if (!quiet && id !== sent) dropped.current.add(id);
+      }
+      outbox.current = list;
+      if (!stored) {
+        const kept = [...storedBox(list, unseenRef.current!.held, messagesRef.current), ...others].sort((a, b) => a.at - b.at);
+        saveOutbox(kept);
+        const ids = kept.map((o) => o.id);
+        if (otherTabsPossible()) void written(k('outbox')).then((ok) => ok && ids.forEach((id) => storedIds.current.add(id)));
+      }
+      // One asked for again is told of as added too: the other tabs stop asking about it.
+      const added = list.filter((o) => !before.has(o.id) || (asked.has(o.id) && !o.ask)).map((o) => o.id);
+      if (quiet || (!added.length && !gone.length)) return;
+      if (!news.current) {
+        news.current = { added: new Set(), gone: new Set(), sent: new Set() };
+        // Once the caller has made its changes to the messages too.
+        setTimeout(async () => {
+          const told = news.current!;
+          news.current = null;
+          const saved = await writtenOrLate(onDisk());
+          if (!saved && scope.alive()) return;
+          // The added entries go along, for a tab that reads before it has them.
+          const messages = scope.alive() ? load<Message[]>(k('messages'), []) : [];
+          const items = scope.alive() ? outbox.current.filter((o) => told.added.has(o.id)).map((item) => ({ item, message: messages.find((m) => m.id === item.id) })) : [];
+          const cancelled = [...told.gone].filter((id) => !told.sent.has(id));
+          announceOutbox({ account: scope.id, added: [...told.added], gone: [...told.gone], cancelled, items });
+        }, 0);
+      }
+      for (const id of added) news.current.added.add(id);
+      for (const id of gone) news.current.gone.add(id);
+      if (sent) news.current.sent.add(sent);
+    },
+    [onDisk],
+  );
+  // Photos on their first upload, here or in another tab (in memory only): they are in the outbox, but not
+  // for flush yet.
+  const uploading = useRef(new Set<string>());
+  // Entries that cannot be sent as they are: not tried again in this run unless the person asks.
+  const stuck = useRef(new Set<string>());
   const failures = useRef(0);
   const flushing = useRef(false);
   const flushAgain = useRef(false);
+  // Entries whose try has not ended in a long time (lib/outbox.ts, sendRound).
+  const slow = useRef(new Set<string>());
+  // Those of them that ended as 'later' and wait out the backoff.
+  const rests = useRef<ReturnType<typeof lateRests> | undefined>(undefined);
+  rests.current ??= lateRests((id) => outbox.current.some((o) => o.id === id), (id) => setPending([id], 'unsent'));
   const outboxTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
-  /** One try at one waiting message. True when everything in it was accepted. */
-  const attempt = useCallback(
-    async (item: Outgoing): Promise<boolean> => {
-      if (!secret || !pool.current) return false;
+  /**
+   * Another tab uploaded this photo. The entry and bubble here follow what that tab stored, so that a save from
+   * this tab keeps its envelopes (either tab may send them: the ids are the same). Answers the entry to send,
+   * 'sent' when it has gone, 'unread' when the stored records could not be read, and 'none' when they hold
+   * neither the entry nor a sent message (the entry here stays).
+   */
+  const takePhoto = useCallback(
+    async ({ account, localId, rumorId }: PhotoTaken): Promise<Outgoing | 'sent' | 'unread' | 'none'> => {
+      const waits = () => scope.alive() && account === scope.id && outbox.current.some((o) => o.id === localId);
+      const already = () => outbox.current.find((o) => o.id === rumorId) ?? 'sent';
+      if (!waits()) return already();
+      // Read before anything is written from here. The outbox first: that tab takes the entry out once it
+      // has sent it, and takes the mark off the message after.
+      let item: Outgoing | undefined;
+      let theirs: Message | undefined;
+      try {
+        item = (JSON.parse((await peekStored(k('outbox'))) ?? '[]') as Outgoing[]).find((o) => o.id === rumorId);
+        theirs = (JSON.parse((await peekStored(k('messages'))) ?? '[]') as Message[]).find((m) => m.id === rumorId);
+      } catch {
+        return 'unread';
+      }
+      if (!waits()) return already();
+      if (!item && (!theirs || theirs.pending)) return 'none';
+      const rest = outbox.current.filter((o) => o.id !== localId);
+      tookOut.current.add(localId);
+      dropped.current.add(localId);
+      if (item) saveBox([...rest, item].sort((a, b) => a.at - b.at), true);
+      else outbox.current = rest;
+      setMessages((prev) => {
+        const mine = prev.find((m) => m.id === localId);
+        if (!mine) return prev;
+        let shown: Message = theirs ?? { ...mine, id: rumorId };
+        if (!item) shown = { ...shown, pending: undefined };
+        // The relay may have brought the message here already.
+        const next = prev.some((m) => m.id === rumorId) ? prev.filter((m) => m.id !== localId) : prev.map((m) => (m.id === localId ? shown : m));
+        save(k('messages'), next);
+        return next;
+      });
+      return item ?? 'sent';
+    },
+    [saveBox],
+  );
+  /** takePhoto for a notice as it comes: what is taken over is sent from here too, in case that tab cannot. */
+  const followPhoto = useCallback(
+    async (told: PhotoTaken) => {
+      if (typeof (await takePhoto(told)) === 'object') void flushRef.current();
+    },
+    [takePhoto],
+  );
+
+  // Notices from the other tabs (lib/outbox.ts). Sending waits until they are all taken in.
+  const notices = useRef<ReturnType<typeof noticeQueue> | null>(null);
+  notices.current ??= noticeQueue(() => void flushRef.current());
+  const followOutbox = useCallback(
+    (told: FollowNotice) =>
+      followNotice<Message>(told, {
+        account: scope.id,
+        alive: scope.alive,
+        peek: (name) => peekStored(k(name)),
+        release: (ids) => unseenRef.current!.release(ids),
+        settled: (ids) => unseenRef.current!.done(ids),
+        outbox,
+        tookOut: tookOut.current,
+        stored: storedIds.current,
+        sure: sureIds.current,
+        dropped: dropped.current,
+        deleted: deletedRef,
+        cleared: clearedRef,
+        keep: (list, write) => saveBox(list, true, undefined, !write),
+        written: () => written(k('outbox'), k('messages')),
+        show: (update, write) =>
+          new Promise<void>((done) => {
+            setMessages((prev) => {
+              const shown = update(prev);
+              messagesRef.current = shown;
+              if (write(shown)) save(k('messages'), shown);
+              done();
+              return shown;
+            });
+            setTimeout(done, 5000); // A screen that is gone never runs it.
+          }),
+      }),
+    [saveBox],
+  );
+  // Closed with the screen, and with it what was collected.
+  useEffect(
+    () => () => {
+      heard.current?.close();
+      heard.current = null;
+    },
+    [],
+  );
+  useEffect(() => {
+    if (!secret || !me) return;
+    const take = (told: FollowNotice) => {
+      void notices.current!.add(told, () => followOutbox(told));
+    };
+    const detach = (heard.current ??= collectNotices()).take(take);
+    // What another tab wrote without a notice reaching here is seen in what is stored. The phone apps have no
+    // other tab, and do not read it all again.
+    if (otherTabsPossible()) take({ account: scope.id, added: [], gone: [], cancelled: [], opening: loadedBox.current });
+    return detach;
+  }, [secret, me, followOutbox]);
+
+  /** Tells the other tabs at once, before anything is written, that these are not to be sent. */
+  const tellCancelled = useCallback((ids: string[]) => {
+    if (scope.alive() && ids.length) announceOutbox({ account: scope.id, added: [], gone: ids, cancelled: ids });
+  }, []);
+
+  // What becomes of an entry whose wait ended: judged by followNotice against what is stored then.
+  afterWaitRef.current = (waited) => {
+    if (!scope.alive()) return;
+    // A photo another tab uploaded is followed when it is tried (takePhoto), not judged under its old id.
+    unseenRef.current!.done(waited.map((w) => w.id).filter((id) => takenPhoto(id)));
+    const told: FollowNotice = { account: scope.id, added: [], gone: [], cancelled: [], waited: waited.filter((w) => !takenPhoto(w.id)) };
+    void notices.current!
+      .add(told, () => followOutbox(told))
+      .then(() => {
+        const ids = new Set(told.waited!.map((w) => w.id));
+        const word = judgedNotice(scope.id, ids, outbox.current, unseenRef.current!.held, messagesRef.current);
+        if (scope.alive() && word) announceOutbox(word);
+        unseenRef.current!.again([...ids]);
+        void flushRef.current();
+      });
+  };
+
+  /** Leaves an entry to the tab that holds its lock, and looks again once it lets go. */
+  const waitForTab = useCallback(
+    (id: string, lock: string) => {
+      uploading.current.add(id);
+      void holdLock(lock).then(async (release) => {
+        await release?.();
+        // Its notice comes before the lock is free, or about then.
+        await new Promise((res) => setTimeout(res, 1000));
+        uploading.current.delete(id);
+        if (!scope.alive()) return;
+        const told = takenPhoto(id);
+        if (told) await takePhoto(told);
+        // No notice: that tab closed before it finished, so it is sent from here.
+        void flushRef.current();
+      });
+    },
+    [takePhoto],
+  );
+
+  /** The upload failed earlier: uploads again, then builds the message once. */
+  const uploadWaiting = useCallback(
+    async (item: Outgoing): Promise<Outgoing | 'later' | 'never' | 'aside'> => {
+      if (!secret) return 'later';
       let cur = item;
-      if (cur.photo && !cur.wraps.length) {
-        // The upload failed earlier: upload again, then build the message once.
-        const kept = await keptFile(cur.id);
-        if (!kept) return false;
-        const bytes = new Uint8Array(await kept.arrayBuffer());
-        let file: FileRef;
-        try {
-          file = await encryptAndUpload(bytes, cur.photo.type, secret, cur.photo.dim, {
-            name: cur.photo.name,
-            duration: cur.photo.duration,
-          });
-        } catch {
-          return false;
-        }
-        if (!outbox.current.some((o) => o.id === item.id)) return false; // given up meanwhile
-        const { rumor, wraps } = build(
+      if (!cur.photo) return cur;
+      // A group that was left takes nothing: found out before uploading again for nothing.
+      const group = groupsRef.current.find((g) => g.id === cur.peer);
+      if (gidOf(cur.peer) && (!group?.gid || group.left)) return 'never';
+      const bytes = await readCopy(() => findKept(item.id));
+      if (typeof bytes === 'string') return bytes;
+      let file: FileRef;
+      try {
+        file = await encryptAndUpload(bytes, cur.photo.type, secret, cur.photo.dim, {
+          name: cur.photo.name,
+          duration: cur.photo.duration,
+        });
+      } catch {
+        return 'later';
+      }
+      if (!outbox.current.some((o) => o.id === item.id)) return 'later'; // given up meanwhile
+      let built: ReturnType<typeof build>;
+      try {
+        built = build(
           cur.peer,
           15,
           file.url,
           [...fileTags(file), ...(cur.photo.replyTo ? replyTag(15, cur.photo.replyTo) : []), ...(cur.photo.noai ? [['noai']] : [])],
           cur.at,
         );
-        await keepSent(rumor.id, bytes, cur.photo.type);
-        const localId = cur.id;
-        cur = { id: rumor.id, peer: cur.peer, at: cur.at, wraps, done: [] };
-        const next = cur;
-        saveBox(outbox.current.map((o) => (o.id === localId ? next : o)));
-        editMessages([localId], (m) => ({ ...m, id: rumor.id, file }));
-        void forgetFile(localId);
+      } catch {
+        return scope.alive() ? 'never' : 'later';
+      }
+      const { rumor, wraps } = built;
+      await keepSent(rumor.id, bytes, cur.photo.type);
+      if (!scope.alive()) return 'later';
+      if (!outbox.current.some((o) => o.id === item.id)) return 'later'; // given up meanwhile
+      const localId = cur.id;
+      cur = { id: rumor.id, peer: cur.peer, at: cur.at, wraps, done: [], was: localId };
+      const next = cur;
+      saveBox(outbox.current.map((o) => (o.id === localId ? next : o)));
+      editMessages([localId], (m) => ({ ...m, id: rumor.id, file, was: localId }));
+      const saved = await onDisk();
+      // Told once it is written (leaving the account writes it too).
+      if (saved || !scope.alive()) announcePhoto({ account: scope.id, localId, rumorId: rumor.id });
+      // The bytes under the old id go only once nothing on disk points at them.
+      if (saved) void forgetFile(localId);
+      return cur;
+    },
+    [secret, build, saveBox, editMessages, onDisk],
+  );
+
+  /** One try at one waiting message. */
+  const attempt = useCallback(
+    async (item: Outgoing): Promise<Tried> => {
+      if (!secret || !pool.current || !scope.alive()) return 'later';
+      let cur = item;
+      if (cur.photo && !cur.wraps.length) {
+        const lock = photoLock(scope.id, cur.id);
+        const release = await holdLock(lock, true);
+        if (!release) {
+          waitForTab(cur.id, lock);
+          return 'elsewhere';
+        }
+        try {
+          const told = takenPhoto(cur.id);
+          const taken = told ? await takePhoto(told) : 'none';
+          if (taken === 'sent') return 'sent';
+          if (taken === 'unread') return 'aside';
+          const made = taken === 'none' ? await uploadWaiting(cur) : taken;
+          if (typeof made === 'string') return made;
+          cur = made;
+        } finally {
+          await release();
+        }
       }
       for (const wrap of cur.wraps) {
         if (cur.done.includes(wrap.id)) continue;
-        if (!(await publishOne(pool.current, RELAYS, wrap, authRef.current ?? undefined))) return false;
+        if (!scope.alive() || !pool.current) return 'later';
+        if (!(await publishOne(pool.current, RELAYS, wrap, authRef.current ?? undefined))) return 'later';
+        if (!scope.alive()) return 'later';
         cur = { ...cur, done: [...cur.done, wrap.id] };
         const next = cur;
         // Given up while sending: the rest stays unsent.
-        if (!outbox.current.some((o) => o.id === next.id)) return false;
+        if (!outbox.current.some((o) => o.id === next.id)) return 'later';
         saveBox(outbox.current.map((o) => (o.id === next.id ? next : o)));
       }
       const doneId = cur.id;
-      saveBox(outbox.current.filter((o) => o.id !== doneId));
+      saveBox(outbox.current.filter((o) => o.id !== doneId), false, doneId);
       setPending([doneId], undefined);
-      return true;
+      return 'sent';
     },
-    [secret, build, saveBox, editMessages, setPending],
+    [secret, saveBox, setPending, waitForTab, takePhoto, uploadWaiting],
   );
 
-  /** Sends what is waiting, oldest first. Stops at the first failure and tries again later. */
+  /** Sends what is waiting, oldest first. Stops when it cannot send now and tries again later. */
   const flush = useCallback(async () => {
     if (flushing.current) {
       flushAgain.current = true;
       return;
     }
-    if (!pool.current || !outbox.current.length) return;
+    if (notices.current!.hold() || !pool.current || !outbox.current.length || !scope.alive()) return;
     flushing.current = true;
     clearTimeout(outboxTimer.current);
     let ok = true;
+    const held = () => new Set([...uploading.current, ...stuck.current, ...slow.current, ...unseenRef.current!.held]);
+    const never = (id: string) => {
+      stuck.current.add(id);
+      setPending([id], 'unsent');
+    };
     try {
+      // An entry gone from the stored outbox waits for word of why; the others go now.
+      const unseen = await lookBeforeSend({
+        box: () => outbox.current,
+        stored: storedIds.current,
+        sure: sureIds.current,
+        peek: (name) => peekStored(k(name)),
+        peekRows: () => peekStoredLater(k('messages')),
+        ask: (ids) => {
+          if (!scope.alive()) return;
+          saveBox(outbox.current.map((o) => (ids.includes(o.id) ? { ...o, ask: true as const } : o)), true, undefined, true);
+          setPending(ids, 'unsent');
+        },
+      });
+      if (!scope.alive()) return;
+      unseenRef.current!.add(unseen);
+      // Written at once, so that they are still there, as not sent, if this tab is closed while they wait.
+      // What the other tabs have stored is read again for it: they may have saved since the look.
+      if (unseen.length) {
+        const out = (id: string) => tookOut.current.has(id) || dropped.current.has(id);
+        const others = await storedElsewhere(() => peekStored(k('outbox')), () => outbox.current, out);
+        if (!scope.alive()) return;
+        if (others) saveBox(outbox.current, true, undefined, false, others);
+      }
       do {
         flushAgain.current = false;
-        for (const item of [...outbox.current]) {
-          const fresh = outbox.current.find((o) => o.id === item.id);
-          if (!fresh) continue;
-          ok = await attempt(fresh);
-          if (!ok) break;
-        }
+        ok = await sendRound(() => (notices.current!.hold() ? [] : outbox.current), held, attempt, never, {
+          ids: slow.current,
+          over: () => void flushRef.current(),
+          rest: rests.current!.rest,
+        });
       } while (ok && flushAgain.current && outbox.current.length);
     } finally {
       flushing.current = false;
     }
-    if (!outbox.current.length) {
+    if (!scope.alive()) return;
+    const waiting = readyToSend(outbox.current, held());
+    if (!waiting.length) {
       failures.current = 0;
       return;
     }
@@ -2216,9 +2731,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     failures.current += 1;
-    setPending(outbox.current.map((o) => o.id), 'unsent');
+    setPending(waiting.map((o) => o.id), 'unsent');
     outboxTimer.current = setTimeout(() => void flushRef.current(), backoff(failures.current));
-  }, [attempt, setPending]);
+  }, [attempt, saveBox, setPending]);
   flushRef.current = flush;
   useEffect(() => () => clearTimeout(outboxTimer.current), []);
   // Opening the app with messages waiting: try once the connection is up (the subscription's
@@ -2226,16 +2741,39 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (secret && me) void flushRef.current();
   }, [secret, me]);
+  useEffect(() => {
+    if (!secret || !me) return;
+    // Told before this account's outbox was loaded.
+    for (const item of outbox.current) {
+      const told = takenPhoto(item.id);
+      if (told) void followPhoto(told);
+    }
+    return onPhotoTaken((told) => void followPhoto(told));
+  }, [secret, me, followPhoto]);
+  // A send this account began before a switch, ending after it was opened again.
+  useEffect(() => {
+    if (!secret || !me) return;
+    return receiveLateSends(scope.id, (item, message) => {
+      if (!scope.alive()) return false;
+      saveBox([...outbox.current, item]);
+      addMessage(message as Message);
+      void flushRef.current();
+      return true;
+    });
+  }, [secret, me, saveBox, addMessage]);
 
   const send = useCallback(
     async (peer: string, text: string, replyTo?: string, keep?: boolean) => {
       if (!isGroup(peer) && blockedRef.current.includes(peer)) return;
       const { rumor, wraps } = build(peer, 14, text, replyTo ? replyTag(14, replyTo) : [], undefined, keep);
-      saveBox([...outbox.current, { id: rumor.id, peer, at: rumor.created_at, wraps, done: [] }]);
-      addMessage({ id: rumor.id, from: me!, peer, text, at: rumor.created_at, pending: 'sending', ...(replyTo ? { replyTo } : {}) });
+      const item: Outgoing = { id: rumor.id, peer, at: rumor.created_at, wraps, done: [] };
+      const message: Message = { id: rumor.id, from: me!, peer, text, at: rumor.created_at, pending: 'sending', ...(replyTo ? { replyTo } : {}) };
+      if (!scope.alive()) return leave(item, message);
+      saveBox([...outbox.current, item]);
+      addMessage(message);
       void flush();
     },
-    [build, saveBox, addMessage, me, flush],
+    [build, saveBox, addMessage, me, flush, leave],
   );
 
   /** Puts one group in my list now (the ref too, so what follows sees it at once). */
@@ -2255,13 +2793,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const takeGroupState = useCallback(
     (rumor: { id: string; pubkey: string; created_at: number; content: string }, pending?: true): string | null => {
       if (!me) return null;
-      const st = parseGroupState(rumor.content, validFileRef);
-      if (!st) return null;
-      const room = groupRoom(st.gid);
-      if (rumor.created_at <= (clearedRef.current[room] ?? 0)) return null;
-      const prev = groupsRef.current.find((g) => g.id === room);
-      const isFriend = (pk: string) => contactsRef.current.some((c) => c.pubkey === pk);
-      const done = applyGroupState(prev, st, rumor.pubkey, rumor.created_at, rumor.id, me, isFriend);
+      const judged = judgeGroupState(rumor, { me, groups: groupsRef.current, contacts: contactsRef.current, cleared: clearedRef.current }, validFileRef);
+      if (!judged) return null;
+      const { room, prev, done, since } = judged;
       const notice = (text: string): Message => ({
         id: rumor.id,
         from: rumor.pubkey,
@@ -2272,7 +2806,6 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         ...(pending ? { pending: 'sending' as const } : {}),
       });
       if (!done) {
-        const since = earlierJoin(prev, st, rumor.pubkey, rumor.created_at, me);
         if (prev && since !== null) putGroup({ ...prev, since });
         // The group was saved but its line was not (the page closed in between): the relay's
         // replay brings the same state again, so the line comes back.
@@ -2289,16 +2822,20 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     },
     [me, putGroup, addMessage, groupNameOf],
   );
+  /** Takes out a group left on another device, with its chat. */
+  const dropGroup = useCallback(
+    (g: Group, until?: number) => {
+      deleteChatRef.current(g.id, until);
+      groupsRef.current = groupsRef.current.filter((x) => x.id !== g.id);
+      saveGroups((prev) => prev.filter((x) => x.id !== g.id));
+    },
+    [saveGroups],
+  );
   takeGroupStateRef.current = (rumor) => {
     // My other device left this group: leave here too.
-    const st = rumor.pubkey === me ? parseGroupState(rumor.content, validFileRef) : null;
-    if (st?.op === 'leave') {
-      const g = groupsRef.current.find((x) => x.gid === st.gid);
-      if (g && rumor.created_at > (g.v ?? 0)) {
-        deleteChatRef.current(g.id);
-        groupsRef.current = groupsRef.current.filter((x) => x.id !== g.id);
-        saveGroups((prev) => prev.filter((x) => x.id !== g.id));
-      }
+    const left = me ? leftElsewhere(rumor, me, groupsRef.current, validFileRef) : undefined;
+    if (left !== undefined) {
+      if (left) dropGroup(left);
       return null;
     }
     return takeGroupState(rumor);
@@ -2384,6 +2921,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         ref = await encryptAndUpload(small.bytes, small.type, secret, `${small.width}x${small.height}`);
         await keepSent(`avatar:${ref.sha256}`, small.bytes, small.type);
       }
+      if (!scope.alive()) return;
       sendGroupChange(room, 'icon', (g) => {
         const { avatar: _, ...rest } = g;
         return ref ? { ...rest, avatar: ref } : rest;
@@ -2392,113 +2930,195 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     [secret, sendGroupChange],
   );
 
+  // Sends begun here and not ended yet: one still being prepared is in no list, so a move waits for it.
+  const starting = useRef(0);
+  const counted = useCallback(async (run: () => Promise<void>) => {
+    starting.current += 1;
+    try {
+      await run();
+    } finally {
+      starting.current -= 1;
+    }
+  }, []);
+
+  /** Taken when a send starts, before anything it waits for: the time and the chat's switch as the person sees it. */
+  const beginSend = useCallback((peer: string) => ({ at: Math.floor(Date.now() / 1000), choice: choiceOf(peer) }), [choiceOf]);
+
+  // The photo is kept on this device and put in the outbox before the upload, so it is not lost
+  // when the upload outlasts the screen (a switch of account, the app closed).
   const uploadAndSend = useCallback(
     async (
       peer: string,
       bytes: Uint8Array<ArrayBuffer>,
       type: string,
+      { at, choice }: { at: number; choice: ReadChoice },
       opts: { dim?: string; name?: string; duration?: number; replyTo?: string } = {},
     ) => {
       if (!secret || !me) throw new Error('not open');
       if (!isGroup(peer) && blockedRef.current.includes(peer)) return;
       const { dim, name, duration, replyTo } = opts;
-      // Decided now, while the chat's switch is as the person sees it (lib/ai-optout.ts).
-      const noaiNow = chatNoAi(peer);
-      const allowNow = chatReadChoice(peer) === 'allow';
+      // Decided at the start of the send (lib/ai-optout.ts).
+      const noaiNow = choice === 'deny';
+      const allowNow = choice === 'allow';
+      const kept = noaiNow || (!allowNow && myNoAiRef.current && !contactsRef.current.some((c) => c.pubkey === peer && c.model));
       const reply = replyTo ? replyTag(15, replyTo) : [];
-      const at = Math.floor(Date.now() / 1000);
-      let file: FileRef | null = null;
-      try {
-        file = await encryptAndUpload(bytes, type, secret, dim, { name, duration });
-      } catch {
-        // Offline or the file server refused: keep the file here and upload it later.
-      }
-      if (file) {
-        const { rumor, wraps } = build(peer, 15, file.url, [...fileTags(file), ...reply, ...(noaiNow ? [['noai']] : allowNow ? [['readok']] : [])], at);
-        await keepSent(rumor.id, bytes, type);
-        saveBox([...outbox.current, { id: rumor.id, peer, at, wraps, done: [] }]);
-        addMessage({ id: rumor.id, from: me, peer, text: '', at, file, pending: 'sending', ...(replyTo ? { replyTo } : {}) });
-      } else {
-        const id = `local:${bytesToHex(crypto.getRandomValues(new Uint8Array(16)))}`;
-        await keepSent(id, bytes, type);
-        // Without a place to keep it (no IndexedDB), the file cannot wait: say it was not sent.
-        if (!(await keptFile(id))) throw new Error('could not keep the file');
-        const info = {
+      const id = `local:${bytesToHex(crypto.getRandomValues(new Uint8Array(16)))}`;
+      const info = {
+        type,
+        size: bytes.byteLength,
+        ...(dim ? { dim } : {}),
+        ...(name ? { name } : {}),
+        ...(duration !== undefined ? { duration } : {}),
+        ...(replyTo ? { replyTo } : {}),
+        ...(kept ? { noai: true as const } : {}),
+      };
+      const item: Outgoing = { id, peer, at, wraps: [], done: [], photo: info };
+      // Shown from this device until it is uploaded; the file fields are filled in then.
+      const message: Message = {
+        id,
+        from: me,
+        peer,
+        text: '',
+        at,
+        file: {
+          url: '',
           type,
-          size: bytes.byteLength,
+          key: '',
+          nonce: '',
+          sha256: '',
+          size: info.size,
           ...(dim ? { dim } : {}),
           ...(name ? { name } : {}),
           ...(duration !== undefined ? { duration } : {}),
-          ...(replyTo ? { replyTo } : {}),
-          ...(noaiNow ? { noai: true as const } : {}),
-        };
-        saveBox([...outbox.current, { id, peer, at, wraps: [], done: [], photo: info }]);
-        // Shown from this device until it is uploaded; the file fields are filled in then.
-        addMessage({
-          id,
-          from: me,
-          peer,
-          text: '',
-          at,
-          file: {
-            url: '',
-            type,
-            key: '',
-            nonce: '',
-            sha256: '',
-            size: info.size,
-            ...(dim ? { dim } : {}),
-            ...(name ? { name } : {}),
-            ...(duration !== undefined ? { duration } : {}),
-          },
-          pending: 'unsent',
-          ...(replyTo ? { replyTo } : {}),
-          ...(noaiNow || (!allowNow && myNoAiRef.current && !contactsRef.current.some((c) => c.pubkey === peer && c.model)) ? { noai: true as const } : {}),
-        });
+        },
+        pending: 'sending',
+        ...(replyTo ? { replyTo } : {}),
+        ...(kept ? { noai: true as const } : {}),
+      };
+      // Switched before it reached the outbox: it waits in the account it began in.
+      const leaveIt = () => leave(item, { ...message, pending: 'unsent' }, (h) => keepSentHeld(h, id, bytes, type));
+      if (!scope.alive()) return leaveIt();
+      await keepSent(id, bytes, type);
+      if (!scope.alive()) return leaveIt();
+      // Without a place to keep it (no IndexedDB), it cannot wait: it goes only if the upload works now.
+      const stored = !!(await keptFile(id));
+      if (!scope.alive()) return leaveIt();
+      const waiting = () => outbox.current.some((o) => o.id === id);
+      // Held from before the entry is written until it holds the message, so no other tab uploads it too.
+      const release = stored ? await holdLock(photoLock(scope.id, id)) : null;
+      if (!scope.alive()) {
+        await release?.();
+        return leaveIt();
       }
-      void flush();
+      if (stored) {
+        uploading.current.add(id);
+        saveBox([...outbox.current, item]);
+        addMessage(message);
+      }
+      try {
+        let file: FileRef | null = null;
+        try {
+          file = await encryptAndUpload(bytes, type, secret, dim, { name, duration });
+        } catch {
+          // Offline or the file server refused: the outbox uploads it later.
+        }
+        // Switched while uploading: the entry stays in its account, which sends it when opened again.
+        if (!scope.alive()) return stored ? undefined : leaveIt();
+        if (stored && !waiting()) return; // given up meanwhile
+        if (!file) {
+          if (!stored) throw new Error('could not keep the file');
+          uploading.current.delete(id);
+          editMessages([id], (m) => ({ ...m, pending: 'unsent' }));
+          await release?.();
+          void flush();
+          return;
+        }
+        let built: ReturnType<typeof build>;
+        try {
+          built = build(peer, 15, file.url, [...fileTags(file), ...reply, ...(noaiNow ? [['noai']] : allowNow ? [['readok']] : [])], at);
+        } catch (e) {
+          // It can never be sent (the group was left meanwhile): take it back and say so.
+          if (stored) {
+            saveBox(outbox.current.filter((o) => o.id !== id));
+            editMessages([id], () => null);
+            void forgetFile(id);
+          }
+          throw e;
+        }
+        const { rumor, wraps } = built;
+        await keepSent(rumor.id, bytes, type);
+        const sent: Outgoing = { id: rumor.id, peer, at, wraps, done: [], ...(stored ? { was: id } : {}) };
+        const shown: Message = { ...message, id: rumor.id, file, ...(stored ? { was: id } : {}) };
+        if (!scope.alive()) return stored ? undefined : leave(sent, shown);
+        if (!stored) {
+          saveBox([...outbox.current, sent]);
+          addMessage(shown);
+          void flush();
+          return;
+        }
+        if (!waiting()) return void forgetFile(rumor.id); // given up meanwhile
+        saveBox(outbox.current.map((o) => (o.id === id ? sent : o)));
+        uploading.current.delete(id);
+        editMessages([id], (m) => ({ ...m, id: rumor.id, file, was: id, ...(noAiSent.current.has(rumor.id) ? { noai: true as const } : {}) }));
+        const saved = await onDisk();
+        // Told once it is written (leaving the account writes it too).
+        if (saved || !scope.alive()) announcePhoto({ account: scope.id, localId: id, rumorId: rumor.id });
+        await release?.();
+        void flush();
+        // The bytes under the old id go only once nothing on disk points at them.
+        if (saved) void forgetFile(id);
+      } finally {
+        uploading.current.delete(id);
+        await release?.();
+      }
     },
-    [secret, me, build, saveBox, addMessage, flush],
+    [secret, me, build, saveBox, addMessage, editMessages, flush, leave, onDisk],
   );
 
   const sendPhoto = useCallback(
-    async (peer: string, photo: Blob, replyTo?: string) => {
-      if (!secret || !me) throw new Error('not open');
-      if (photo.type.startsWith('video/')) {
-        if (photo.size > MAX_FILE_BYTES) throw new Error('video too large');
-        const bytes = new Uint8Array(await photo.arrayBuffer());
-        await uploadAndSend(peer, bytes, photo.type, { replyTo });
-        return;
-      }
-      const small = await shrinkImage(photo);
-      await uploadAndSend(peer, small.bytes, small.type, { dim: `${small.width}x${small.height}`, replyTo });
-    },
-    [secret, me, uploadAndSend],
+    async (peer: string, photo: Blob, replyTo?: string) =>
+      counted(async () => {
+        if (!secret || !me) throw new Error('not open');
+        const from = beginSend(peer);
+        if (photo.type.startsWith('video/')) {
+          if (photo.size > MAX_FILE_BYTES) throw new Error('video too large');
+          const bytes = new Uint8Array(await photo.arrayBuffer());
+          await uploadAndSend(peer, bytes, photo.type, from, { replyTo });
+          return;
+        }
+        const small = await shrinkImage(photo);
+        await uploadAndSend(peer, small.bytes, small.type, from, { dim: `${small.width}x${small.height}`, replyTo });
+      }),
+    [secret, me, beginSend, uploadAndSend],
   );
 
   const sendFile = useCallback(
-    async (peer: string, file: Blob, name: string, replyTo?: string) => {
-      if (!secret || !me) throw new Error('not open');
-      if (file.size > MAX_FILE_BYTES) throw new Error('file too large');
-      const base = name.split(/[/\\]/).pop()?.slice(0, 200) ?? '';
-      const cleanName = validFileName(base) ?? 'file';
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      await uploadAndSend(peer, bytes, file.type || 'application/octet-stream', { name: cleanName, replyTo });
-    },
-    [secret, me, uploadAndSend],
+    async (peer: string, file: Blob, name: string, replyTo?: string) =>
+      counted(async () => {
+        if (!secret || !me) throw new Error('not open');
+        const from = beginSend(peer);
+        if (file.size > MAX_FILE_BYTES) throw new Error('file too large');
+        const base = name.split(/[/\\]/).pop()?.slice(0, 200) ?? '';
+        const cleanName = validFileName(base) ?? 'file';
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        await uploadAndSend(peer, bytes, file.type || 'application/octet-stream', from, { name: cleanName, replyTo });
+      }),
+    [secret, me, beginSend, uploadAndSend],
   );
 
   const sendVoice = useCallback(
-    async (peer: string, audio: Blob, duration: number, replyTo?: string) => {
-      if (!secret || !me) throw new Error('not open');
-      if (audio.size > MAX_FILE_BYTES) throw new Error('voice too large');
-      const bytes = new Uint8Array(await audio.arrayBuffer());
-      await uploadAndSend(peer, bytes, audio.type || 'audio/webm', {
-        duration: Math.max(0, Math.round(duration)),
-        replyTo,
-      });
-    },
-    [secret, me, uploadAndSend],
+    async (peer: string, audio: Blob, duration: number, replyTo?: string) =>
+      counted(async () => {
+        if (!secret || !me) throw new Error('not open');
+        const from = beginSend(peer);
+        if (audio.size > MAX_FILE_BYTES) throw new Error('voice too large');
+        const bytes = new Uint8Array(await audio.arrayBuffer());
+        await uploadAndSend(peer, bytes, audio.type || 'audio/webm', from, {
+          duration: Math.max(0, Math.round(duration)),
+          replyTo,
+        });
+      }),
+    [secret, me, beginSend, uploadAndSend],
   );
 
   const forwardFile = useCallback(
@@ -2506,8 +3126,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       if (!secret || !me) throw new Error('not open');
       if (!isGroup(peer) && blockedRef.current.includes(peer)) return;
       const { rumor, wraps } = build(peer, 15, file.url, fileTags(file, stamp), undefined, keep);
-      saveBox([...outbox.current, { id: rumor.id, peer, at: rumor.created_at, wraps, done: [] }]);
-      addMessage({
+      const item: Outgoing = { id: rumor.id, peer, at: rumor.created_at, wraps, done: [] };
+      const message: Message = {
         id: rumor.id,
         from: me,
         peer,
@@ -2516,10 +3136,13 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         file,
         ...(stamp ? { stamp: true } : {}),
         pending: 'sending',
-      });
+      };
+      if (!scope.alive()) return leave(item, message);
+      saveBox([...outbox.current, item]);
+      addMessage(message);
       void flush();
     },
-    [secret, me, build, saveBox, addMessage, flush],
+    [secret, me, build, saveBox, addMessage, flush, leave],
   );
 
   /** Sends my stamp list quietly to my own key; my other devices take it if it is newer. */
@@ -2537,6 +3160,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   /** Saves my new stamp list and sends it to my other devices. */
   const commitStamps = useCallback(
     (next: Stamp[]) => {
+      if (!scope.alive()) return; // the list and what is sent about it are the open account's
       stampsRef.current = next;
       setStamps(next);
       save(k('stamps'), next);
@@ -2645,46 +3269,53 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   );
 
   const sendStamp = useCallback(
-    async (peer: string, stamp: Stamp, replyTo?: string) => {
-      if (!secret || !me) throw new Error('not open');
-      if (!isGroup(peer) && blockedRef.current.includes(peer)) return;
-      const now = Math.floor(Date.now() / 1000);
-      const { uploadedAt: _, ...file }: Stamp = await keepStamp(stamp);
-      setStampsUsed((prev) => {
-        const next = { ...prev, [file.sha256]: Date.now() };
-        save(k('stampsUsed'), next);
-        return next;
-      });
-      const reply = replyTo ? replyTag(15, replyTo) : [];
-      const { rumor, wraps } = build(peer, 15, file.url, [...fileTags(file, true), ...reply], now);
-      const kept = await keptFile(`stamp:${file.sha256}`);
-      if (kept) await keepSent(rumor.id, new Uint8Array(await kept.arrayBuffer()), file.type);
-      saveBox([...outbox.current, { id: rumor.id, peer, at: now, wraps, done: [] }]);
-      addMessage({
-        id: rumor.id,
-        from: me,
-        peer,
-        text: '',
-        at: now,
-        file,
-        stamp: true,
-        pending: 'sending',
-        ...(replyTo ? { replyTo } : {}),
-      });
-      void flush();
-    },
-    [secret, me, build, saveBox, addMessage, flush, keepStamp],
+    async (peer: string, stamp: Stamp, replyTo?: string) =>
+      counted(async () => {
+        if (!secret || !me) throw new Error('not open');
+        if (!isGroup(peer) && blockedRef.current.includes(peer)) return;
+        const now = Math.floor(Date.now() / 1000);
+        const { uploadedAt: _, ...file }: Stamp = await keepStamp(stamp).catch((e) => {
+          if (scope.alive()) throw e;
+          return stamp; // switched: it goes from where it is now
+        });
+        setStampsUsed((prev) => {
+          const next = { ...prev, [file.sha256]: Date.now() };
+          save(k('stampsUsed'), next);
+          return next;
+        });
+        const reply = replyTo ? replyTag(15, replyTo) : [];
+        const { rumor, wraps } = build(peer, 15, file.url, [...fileTags(file, true), ...reply], now);
+        const kept = await keptFile(`stamp:${file.sha256}`);
+        if (kept) await keepSent(rumor.id, new Uint8Array(await kept.arrayBuffer()), file.type);
+        const item: Outgoing = { id: rumor.id, peer, at: now, wraps, done: [] };
+        const message: Message = {
+          id: rumor.id,
+          from: me,
+          peer,
+          text: '',
+          at: now,
+          file,
+          stamp: true,
+          pending: 'sending',
+          ...(replyTo ? { replyTo } : {}),
+        };
+        if (!scope.alive()) return leave(item, message);
+        saveBox([...outbox.current, item]);
+        addMessage(message);
+        void flush();
+      }),
+    [secret, me, build, saveBox, addMessage, flush, keepStamp, leave],
   );
 
   const deleteChat = useCallback(
-    (room: string) => {
-      let upTo = Math.floor(Date.now() / 1000);
-      for (const m of messagesRef.current) if (m.peer === room) upTo = Math.max(upTo, m.at);
+    (room: string, until?: number) => {
+      const upTo = clearedUpTo(messagesRef.current, room, clearedRef.current, until);
       clearedRef.current = { ...clearedRef.current, [room]: upTo };
       save(k('cleared'), clearedRef.current);
       const waiting = outbox.current.filter((o) => o.peer === room);
       if (waiting.length) {
         saveBox(outbox.current.filter((o) => o.peer !== room));
+        tellCancelled(waiting.map((o) => o.id));
         for (const o of waiting) if (o.id.startsWith('local:')) void forgetFile(o.id);
       }
       for (const m of messagesRef.current) {
@@ -2710,7 +3341,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         saveGroups((prev) => (prev.some((g) => g.id === room) ? prev.filter((g) => g.id !== room) : prev));
       }
     },
-    [saveBox, saveGroups],
+    [saveBox, saveGroups, tellCancelled],
   );
   deleteChatRef.current = deleteChat;
 
@@ -2722,6 +3353,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       save(k('deleted'), kept);
       if (outbox.current.some((o) => o.id === id)) {
         saveBox(outbox.current.filter((o) => o.id !== id));
+        tellCancelled([id]);
         if (id.startsWith('local:')) void forgetFile(id);
       }
       const target = messagesRef.current.find((m) => m.id === id);
@@ -2735,23 +3367,32 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         return next;
       });
     },
-    [saveBox],
+    [saveBox, tellCancelled],
   );
 
-  const retrySend = useCallback(() => {
+  const retrySend = useCallback((id?: string) => {
+    // One held because nothing said what became of it goes only when it is the one asked for.
+    if (id) sureIds.current.add(id);
+    if (outbox.current.some((o) => o.id === id && o.ask)) {
+      saveBox(outbox.current.map((o) => (o.id === id ? (({ ask: _, ...rest }) => rest)(o) : o)));
+      setPending([id!], 'sending');
+    }
     failures.current = 0;
+    stuck.current.clear();
     clearTimeout(outboxTimer.current);
+    rests.current!.now();
     void flushRef.current();
-  }, []);
+  }, [saveBox, setPending]);
 
   const cancelSend = useCallback(
     (id: string) => {
       if (!outbox.current.some((o) => o.id === id)) return;
       saveBox(outbox.current.filter((o) => o.id !== id));
+      tellCancelled([id]);
       editMessages([id], () => null);
       if (id.startsWith('local:')) void forgetFile(id);
     },
-    [saveBox, editMessages],
+    [saveBox, editMessages, tellCancelled],
   );
 
   const sendSignal = useCallback(
@@ -2870,6 +3511,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   );
 
   const putProposals = useCallback((next: AiProposal[]) => {
+    if (!scope.alive()) return; // saveProposals writes into the open account
     aiProposalsRef.current = next;
     saveProposals(next);
     setAiProposals(next);
@@ -2903,6 +3545,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   );
 
   const putHolds = useCallback((next: AiHold[]) => {
+    if (!scope.alive()) return; // saveHolds writes into the open account
     aiHoldsRef.current = next;
     saveHolds(next);
     setAiHolds(next);
@@ -2980,7 +3623,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         auto = { verdict: 'deny', by: 'limit' };
       }
       if (auto.verdict !== 'deny') {
-        if (await askAi({ ...r, action: 'autosend' }, isPersonFriend)) {
+        const yes = await askAi({ ...r, action: 'autosend' }, isPersonFriend);
+        if (!scope.alive()) return; // the answer and the log below belong to this account
+        if (yes) {
           sendFromAi(ask.to, ask.text, ai, rumor.created_at);
           return void tellAi(ai.pubkey, AI_SEND_RESULT_KIND, { re: rumor.id, status: 'sent' });
         }
@@ -3005,6 +3650,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const handleContactsAsk = useCallback(
     async (rumor: ReturnType<typeof nip59.createRumor>, ai: Contact) => {
       const ok = await askAi({ ai: ai.pubkey, model: ai.model, action: 'contacts' }, isPersonFriend);
+      if (!scope.alive()) return;
       const friends = ok
         ? contactsRef.current.filter((c) => isPerson(c) && !blockedRef.current.includes(c.pubkey)).map((c) => ({ pubkey: c.pubkey, name: displayName(c) }))
         : undefined;
@@ -3020,6 +3666,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       if (!peer) return;
       rememberPeerAi(peer.pubkey, { name: peer.name, model: peer.model });
       const ok = await askAi({ ai: ai.pubkey, model: ai.model, action: 'otherAi', peer }, isPersonFriend);
+      if (!scope.alive()) return;
       // 今回だけ keeps nothing: the AI may talk for the next 10 minutes only.
       const until = ok ? (getAiPermissions().peerAis[`${ai.pubkey}>${peer.pubkey}`]?.until ?? Math.floor(Date.now() / 1000) + 600) : 0;
       void tellAi(ai.pubkey, AI_PEER_RESULT_KIND, { re: rumor.id, peer: peer.pubkey, until, limit: PEER_AI_DAILY_LIMIT });
@@ -3491,7 +4138,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       if (rec.wrap) await putWrap(rec.keys, rec.wrap.id, rec.wrap.body);
       const left: BackupRef[] = [];
       for (const ref of rec.stale) await deleteBackup(ref).catch(() => left.push(ref));
-      await saveLocal(sk, { keys: rec.keys, stale: left });
+      await saveLocal(sk, { keys: rec.keys, stale: left }, scope);
       lastUploaded.current = JSON.stringify(bundle);
       refreshed(true);
       // Changes made while it was pending go up with the next refresh.
@@ -3509,7 +4156,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     const run = () => {
       clearTimeout(pendingTimer.current);
       void enqueue(async () => {
-        const rec = await loadLocal(secret);
+        const rec = await loadLocal(secret, scope);
         if (rec?.pending) await finishPending(secret, rec);
       }).catch(() => {
         if (alive) pendingTimer.current = setTimeout(run, 60_000);
@@ -3532,10 +4179,10 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     async (code: string | undefined) => {
       if (!secret) return;
       await enqueue(async () => {
-        const rec = await loadLocal(secret);
+        const rec = await loadLocal(secret, scope);
         if (!code) {
           if (rec) {
-            clearLocal();
+            clearLocal(scope);
             lastUploaded.current = '';
             setRecoveryOn(false);
           }
@@ -3544,7 +4191,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         if (rec?.keys.code === code) return;
         const keys = await deriveKeys(code);
         const stale = [...(rec?.stale ?? []), ...(rec ? [{ id: rec.keys.id, signer: rec.keys.signer }] : [])];
-        await saveLocal(secret, { keys, stale, pending: true });
+        await saveLocal(secret, { keys, stale, pending: true }, scope);
         lastUploaded.current = '';
         setRecoveryOn(true);
         setRecoveryRetry((n) => n + 1);
@@ -3557,18 +4204,22 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   // This device's code is in the ledger (a code made before the ledger carried it, or restored from a backup).
   useEffect(() => {
     if (!secret || !loaded || !recoveryOn) return;
-    void loadLocal(secret).then((rec) => {
-      if (rec?.keys.code) stampCodeRef.current(rec.keys.code, true);
-    });
+    void loadLocal(secret, scope)
+      .then((rec) => {
+        if (rec?.keys.code) stampCodeRef.current(rec.keys.code, true);
+      })
+      .catch(() => {});
   }, [secret, loaded, recoveryOn]);
 
   // The code screen of a new account stays until the person says it is kept, also across a reload.
   useEffect(() => {
     if (!secret || !loaded || !load<boolean>(k('codeUnsaved'), false)) return;
-    void loadLocal(secret).then((rec) => {
-      if (rec?.keys.code) setNewCode(formatCode(rec.keys.code));
-      else remove(k('codeUnsaved'));
-    });
+    void loadLocal(secret, scope)
+      .then((rec) => {
+        if (rec?.keys.code) setNewCode(formatCode(rec.keys.code));
+        else remove(k('codeUnsaved'));
+      })
+      .catch(() => {});
   }, [secret, loaded]);
   const dismissNewCode = useCallback(() => {
     remove(k('codeUnsaved'));
@@ -3596,23 +4247,24 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     const keys = await deriveKeys(code);
     const slot = await passkeyWrapSlot();
     const wrapBody = slot ? await wrapCode(code, slot) : null;
+    scope.check();
     const bundle = currentBundle(secret);
     await enqueue(async () => {
-      const old = await loadLocal(secret);
+      const old = await loadLocal(secret, scope);
       await putBackup(keys, bundle, false, secret);
       lastUploaded.current = JSON.stringify(bundle);
       const stale = [...(old?.stale ?? []), ...(old ? [old.keys] : [])].map(({ id, signer }) => ({ id, signer }));
       // The wrapped code of this passkey. When it cannot be put, the code still works typed in.
       let wrapDone = true;
       if (slot && wrapBody) await putWrap(keys, slot.slotId, wrapBody).catch(() => (wrapDone = false));
-      await saveLocal(secret, { keys, stale, ...(slot && wrapBody && !wrapDone ? { pending: true, wrap: { id: slot.slotId, body: wrapBody } } : {}) });
+      await saveLocal(secret, { keys, stale, ...(slot && wrapBody && !wrapDone ? { pending: true, wrap: { id: slot.slotId, body: wrapBody } } : {}) }, scope);
       setRecoveryOn(true);
       refreshed(true);
       stampCodeRef.current(keys.code ?? code, false);
       // The old code stops working. If the relay cannot be reached now, the next refresh tries again.
       const left: BackupRef[] = [];
       for (const ref of stale) await deleteBackup(ref).catch(() => left.push(ref));
-      if (left.length !== stale.length && !(slot && wrapBody && !wrapDone)) await saveLocal(secret, { keys, stale: left });
+      if (left.length !== stale.length && !(slot && wrapBody && !wrapDone)) await saveLocal(secret, { keys, stale: left }, scope);
     });
     return formatCode(keys.code ?? code);
   }, [secret, currentBundle, enqueue, refreshed, passkeyWrapSlot]);
@@ -3628,9 +4280,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const turnOffRecovery = useCallback(async () => {
     if (!secret) throw new Error('not open');
     await enqueue(async () => {
-      const rec = await loadLocal(secret);
+      const rec = await loadLocal(secret, scope);
       if (rec) for (const ref of [rec.keys, ...rec.stale]) await deleteBackup(ref);
-      clearLocal();
+      clearLocal(scope);
       remove(k('codeUnsaved'));
       setNewCode(null);
       refreshed(true);
@@ -3650,7 +4302,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     if (json === lastUploaded.current) return refreshed(true);
     const t = setTimeout(() => {
       void enqueue(async () => {
-        const rec = await loadLocal(secret);
+        const rec = await loadLocal(secret, scope);
         if (!rec) return; // turned off meanwhile
         // Not uploaded yet: the pending upload above does it (a refresh would meet a backup that is not there and 412).
         if (rec.pending) return;
@@ -3659,7 +4311,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         } catch (e) {
           if (!(e instanceof BackupGoneError)) throw e;
           // Turned off, or a new code was made, on another device.
-          clearLocal();
+          clearLocal(scope);
           setRecoveryOn(false);
           refreshed(true);
           return;
@@ -3669,7 +4321,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         if (rec.stale.length) {
           const left: BackupRef[] = [];
           for (const ref of rec.stale) await deleteBackup(ref).catch(() => left.push(ref));
-          await saveLocal(secret, { keys: rec.keys, stale: left });
+          await saveLocal(secret, { keys: rec.keys, stale: left }, scope);
         }
       }).catch((e) => {
         // Offline or the relay refused (503 "not now", 507): try again in a minute, or when the relay said (Retry-After), and at the next change or start.
@@ -3687,7 +4339,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   // Only the safety that keeps data from being lost: a backup that never went up cannot bring anyone back.
   const prepareLogout = useCallback(async (): Promise<'ok' | 'pending'> => {
     if (!secret || !me) return 'ok';
-    const rec = await loadLocal(secret);
+    const rec = await loadLocal(secret, scope);
     if (rec?.pending) {
       const done = await enqueue(() => finishPending(secret, rec)).then(
         () => true,
@@ -3700,7 +4352,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
 
   const codeForLogout = useCallback(async () => {
     if (!secret) throw new Error('not open');
-    const rec = await loadLocal(secret);
+    const rec = await loadLocal(secret, scope);
     const code = rec?.keys.code;
     if (!rec || !code || rec.pending) return makeRecoveryCode();
     // This device's code: it must still open a backup, or the code on paper would be dead.
@@ -3718,8 +4370,13 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   // ---------- removing and deleting the account ----------
   const removeFromDevice = useCallback(
     async (id?: string) => {
-      const target = id ?? accounts().current;
-      if (target === accounts().current) {
+      const target = id ?? scope.id;
+      // After a switch the push address is left alone: the calls below work on the open account.
+      if (!scope.alive()) {
+        await removeAccountHere(target);
+        return;
+      }
+      if (target === scope.id) {
         // Tell the relay to stop notifying this device for this account (best effort: the
         // relay also forgets addresses the push service reports as gone).
         if (secret && load<string | null>(k('push'), null)) await disablePush(secret).catch(() => undefined);
@@ -3736,81 +4393,309 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const deleteAccount = useCallback(async () => {
     if (!secret) throw new Error('not open');
     // The backup is signed with a key from the recovery code, not the account's: delete it first.
-    if (recoveryOnHere()) await turnOffRecovery();
+    if (recoveryOnHere(scope)) await turnOffRecovery();
+    // The passkey that opens this account (none when a device key guards it): read before anything waits, and
+    // before the device forgets the vault.
+    const passkey = load<Vault | null>(k('vault'), null)?.credentialId;
     const res = await signedFetch('DELETE', '/account', JSON.stringify({ delete: 'account' }), secret);
     const out = res.ok ? ((await res.json().catch(() => ({}))) as { deleted?: boolean }) : {};
     if (!out.deleted) throw new Error(`relay said ${res.status}`);
-    // The passkey that opens this account (none when a device key guards it): read before the device forgets the vault.
-    const passkey = load<Vault | null>(k('vault'), null)?.credentialId;
-    await removeFromDevice();
+    await removeFromDevice(scope.id);
     // Only here, not in "remove from this device": that passkey may still open the same account on another device.
     await forgetPasskey(passkey);
   }, [secret, turnOffRecovery, removeFromDevice]);
 
   // ---------- moving to a new key (lib/move.ts) ----------
-  /** Part one, in the open (old) account: the new key and what goes into the new account. */
+  /** Part one, in the open (old) account: the new key and what goes into the new account. Nothing is removed here. */
   const startMove = useCallback(async () => {
     if (!secret || !me) throw new Error('not open');
-    // The recovery backup is tied to the old key: it goes now, and the new account starts without a code.
-    if (recoveryOn) await turnOffRecovery();
+    const unsent = () => starting.current > 0 || outbox.current.length > 0 || messagesRef.current.some((m) => m.pending);
+    if (unsent()) throw new UnsentError();
+    // What is already waiting at the relay goes into the history; without it the move does not start.
+    let late: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([inboxRead.current(), new Promise<never>((_, fail) => (late = setTimeout(() => fail(new Error('inbox not read')), INBOX_MS)))]).finally(() => clearTimeout(late));
+    scope.check();
     const sk = generateSecretKey();
     const newPub = getPublicKey(sk);
     const fresh = await keepStampsRef.current();
-    // My own messages are written as mine under the new key. Files are uploaded under the old key (it is the one the file server knows).
-    const history = await uploadHistory(
-      { messages: messagesRef.current.map((m) => (m.from === me ? { ...m, from: newPub } : m)), cleared: clearedRef.current, deleted: [...deletedRef.current] },
-      secret,
-    ).catch(() => []);
+    scope.check(); // setPendingMove and addAccount below act on the account that is open now
+    // No await from here to addAccount: what is taken below is all there is.
+    if (unsent()) throw new UnsentError();
     const { 'r:code': _code, ...sync } = ledgerForBundle(ledgerRef.current) ?? {};
     const bundle: Bundle = {
       v: 1,
       secretHex: bytesToHex(sk),
       myName,
-      contacts,
-      groups,
-      blocked,
+      contacts: contactsRef.current,
+      groups: groupsRef.current,
+      blocked: blockedRef.current,
       ai: aiPermissions,
       ...(chatDefaultsDone() ? { chatDefaults: true as const } : {}),
       stamps: fresh,
       ...(ledgerRef.current ? { sync } : {}),
-      ...(history.length ? { history } : {}),
     };
+    const newId = newAccountId();
     setPendingMove({
       oldSecret: secret,
-      oldId: storageAccount(),
+      oldId: scope.id,
+      newId,
       bundle,
       newPub,
-      friends: contacts.filter((c) => isPerson(c)).map((c) => c.pubkey),
+      friends: contactsRef.current.filter((c) => isPerson(c)).map((c) => c.pubkey),
+      history: movedHistory({ messages: messagesRef.current, cleared: clearedRef.current, deleted: [...deletedRef.current] }, me, newPub),
+      opened: load<Opened>(k('opened'), {}),
+      aiGroups: aiGroupsRef.current,
     });
-    addAccount();
-  }, [secret, me, recoveryOn, turnOffRecovery, myName, contacts, groups, blocked, aiPermissions]);
+    addAccount(newId);
+  }, [secret, me, myName, aiPermissions]);
 
-  // Part two, once the new account is open here: tell the friends from the old key, delete the old account, forget it here.
-  useEffect(() => {
-    const job = getPendingMove();
-    if (!loaded || !secret || !me || !job || job.newPub !== me) return;
-    clearPendingMove();
-    void (async () => {
-      const at = Math.floor(Date.now() / 1000);
-      const content = signMove(job.oldSecret, secret, at);
-      const onauth = async (t: EventTemplate) => finalizeEvent(t, job.oldSecret);
-      const p = new SimplePool({ enableReconnect: false });
-      p.automaticallyAuth = () => onauth;
-      try {
-        for (const friend of job.friends) {
-          const rumor = nip59.createRumor({ kind: MOVE_KIND, content, tags: [['p', friend]], created_at: at }, job.oldSecret);
-          await publishOne(p, RELAYS, wrapQuiet(rumor, job.oldSecret, friend), onauth);
+  // Part two, once the new account is open here (lib/move.ts runMove).
+  const [moveUnfinished, setMoveUnfinished] = useState<null | 'failed' | 'running'>(null);
+  const registrationRef = useRef(registration);
+  registrationRef.current = registration;
+  const continueMove = useCallback(async () => {
+    const job = getPendingMove(scope.id);
+    if (!job || !secret || !me || job.newPub !== me) return;
+    setMoveUnfinished(job.failed ? 'running' : null);
+    // A run begun before a switch away and back may still be ending.
+    while (job.running) await job.running;
+    if (getPendingMove(scope.id) !== job || !scope.alive()) return;
+    const onauth = async (t: EventTemplate) => finalizeEvent(t, job.oldSecret);
+    const p = new SimplePool({ enableReconnect: false });
+    p.automaticallyAuth = () => onauth;
+    const stored = async <T,>(name: string, none: T): Promise<T> => {
+      const raw = await readStored(k(name));
+      return raw ? (JSON.parse(raw) as T) : none;
+    };
+    const old = { ...scope, k: (name: string) => keyFor(job.oldId, name) };
+    // For collect, over its rounds: the envelopes already opened, and among them what is not taken yet.
+    const seen = new Set<string>();
+    const held = new Map<string, { rumor: Rumor; open: boolean }>();
+    /** The messages the last collect brought: the only ones whose files are still to copy. */
+    let brought: Message[] | null = null;
+    /** The envelopes waiting at the relay the old account is deleted from, as of the last collect. */
+    let mailbox: string[] = [];
+    const steps: MoveSteps = {
+      copy: async () => {
+        for (const [room, at] of Object.entries(job.history.cleared)) clearedRef.current[room] = Math.max(clearedRef.current[room] ?? 0, at);
+        save(k('cleared'), clearedRef.current);
+        const deleted = [...new Set([...job.history.deleted, ...deletedRef.current])].slice(-MAX_DELETED_IDS);
+        deletedRef.current = new Set(deleted);
+        save(k('deleted'), deleted);
+        await new Promise<void>((done, fail) => {
+          const late = setTimeout(() => fail(new Error('not written')), 10_000);
+          setMessages((prev) => {
+            const next = mergeMoved(prev, job.history, { deleted: deletedRef.current, cleared: clearedRef.current });
+            messagesRef.current = next;
+            save(k('messages'), next);
+            clearTimeout(late);
+            done();
+            return next;
+          });
+        });
+      },
+      verify: async () => {
+        const back = { messages: await stored<Message[]>('messages', []), cleared: await stored<Record<string, number>>('cleared', {}), deleted: await stored<string[]>('deleted', []) };
+        scope.check();
+        if (missingMoved(job.history, back).length) throw new Error('history not stored');
+      },
+      files: async () => {
+        const ids = new Set<string>();
+        for (const m of brought ?? job.history.messages) {
+          if (!m.file) continue;
+          ids.add(m.id);
+          if (m.stamp) ids.add(`stamp:${m.file.sha256}`);
         }
-      } catch {
-        // A friend not reached stays with the old key until they hear from me another way.
-      } finally {
-        p.close(RELAYS);
-      }
+        if (!brought) {
+          for (const st of job.bundle.stamps ?? []) ids.add(`stamp:${st.sha256}`);
+          for (const x of [...job.bundle.contacts, ...job.bundle.groups]) if (x.avatar?.sha256) ids.add(`avatar:${x.avatar.sha256}`);
+        }
+        for (const id of ids) {
+          scope.check();
+          await copyKept(id, { account: job.oldId, secret: job.oldSecret }, scope.id);
+        }
+      },
+      ready: async () => {
+        // The new key must be registered before it can upload, and before the old account goes. While the
+        // registration screen is up this waits for the person.
+        for (let checking = 0; registrationRef.current !== 'ok'; ) {
+          scope.check();
+          const state = registrationRef.current;
+          if (state === 'blocked' || state === 'deleted' || (state === 'checking' && ++checking > 60)) throw new Error('not registered');
+          await new Promise((res) => setTimeout(res, 500));
+        }
+      },
+      stamps: async () => {
+        // Deleting the old account removes the stamp files it uploaded: mine are uploaded again as the new key's.
+        for (const st of [...stampsRef.current]) {
+          scope.check();
+          let bytes: Uint8Array<ArrayBuffer>;
+          try {
+            const blob = (await keptFile(`stamp:${st.sha256}`)) ?? (await openFile(`stamp:${st.sha256}`, st));
+            bytes = new Uint8Array(await blob.arrayBuffer());
+          } catch (e) {
+            if ((e as Error)?.message === 'gone') continue; // already gone everywhere: nothing to save
+            throw e;
+          }
+          const kept: Stamp = await uploadStamp(bytes, st.type, secret, st.dim);
+          scope.check();
+          if (kept.sha256 === st.sha256) continue;
+          await keepSent(`stamp:${kept.sha256}`, bytes, kept.type);
+          scope.check();
+          commitStamps(stampsRef.current.map((x) => (x.sha256 === st.sha256 ? kept : x)));
+        }
+      },
+      collect: async () => {
+        const oldPub = getPublicKey(job.oldSecret);
+        const boxes = await Promise.all(RELAYS.map((url: string) => readMailbox(url, job.oldSecret)));
+        const wraps = boxes.flat();
+        mailbox = boxes[0].map((w: { id: string }) => w.id);
+        const opened = new Map(Object.entries(job.opened ?? {}));
+        const copied = shortIds(job.history.messages);
+        const have = new Set(job.history.messages.map((m) => m.id));
+        let n = 0;
+        for (const wrap of wraps) {
+          if (seen.has(wrap.id)) continue;
+          // A full mailbox takes a while: let the screen answer in between.
+          if (++n % 20 === 0) await new Promise((res) => setTimeout(res, 0));
+          scope.check();
+          seen.add(wrap.id);
+          if (alreadyOpened(opened, wrap.id, copied) || !verifyEvent(wrap)) continue;
+          try {
+            const rumor = unwrapEnvelope(wrap, job.oldSecret);
+            if (rumor && readFromOldMailbox(rumor.kind)) held.set(wrap.id, { rumor, open: (wrap as { tegami_open?: number }).tegami_open === 1 });
+          } catch {
+            // Not for this key or malformed.
+          }
+        }
+        // Judged as the old key, the one these were written to: the contacts, groups and blocked people are
+        // the ones the new account was given. What it keeps names the new key.
+        const reader = (): Reader => ({
+          me: oldPub,
+          contacts: contactsRef.current,
+          groups: groupsRef.current.map((g) => rekeyed(g, job.newPub, oldPub)),
+          blocked: blockedRef.current,
+          cleared: clearedRef.current,
+          deleted: deletedRef.current,
+          aiGroups: job.aiGroups ?? {},
+        });
+        const found: Message[] = [];
+        let changes = 0;
+        let regrouped = false;
+        const nameOf = (pubkey: string) => (pubkey === oldPub || pubkey === job.newPub ? myNameRef.current || '自分' : personName(pubkey, contactsRef.current));
+        // Group states first, oldest first, as on arrival: the messages below may belong to these groups.
+        readMovedStates(held, {
+          reader,
+          accept: acceptEnvelope,
+          validAvatar: validFileRef,
+          nameOf,
+          drop: (g, at) => {
+            // Cleared only up to when I left: I may have been added again since.
+            dropGroup(g, at);
+            regrouped = true;
+            changes++;
+          },
+          keep: (g) => {
+            regrouped = true;
+            putGroup(g);
+          },
+          line: (message, group) => {
+            changes++;
+            if (group.avatar) void openFile(`avatar:${group.avatar.sha256}`, group.avatar).catch(() => {});
+            if (!have.has(message.id) && !deletedRef.current.has(message.id)) {
+              have.add(message.id);
+              found.push(message);
+            }
+          },
+        });
+        const to = reader();
+        for (const [wrapId, { rumor, open }] of held) {
+          if (rumor.kind === GROUP_KIND) continue;
+          try {
+            // A friend moved to a new key meanwhile: checked and kept as on arrival.
+            if (rumor.kind === MOVE_KIND) {
+              if (!acceptEnvelope(rumor, open, to)) continue;
+              held.delete(wrapId);
+              const before = movesRef.current;
+              moveRumorRef.current(rumor);
+              if (movesRef.current !== before) changes++;
+              continue;
+            }
+            if (have.has(rumor.id)) {
+              held.delete(wrapId);
+              continue;
+            }
+            // One that does not count now stays: a group state read later may let it in.
+            const read = acceptEnvelope(rumor, open, to) ? chatMessage(rumor, to) : null;
+            if (!read || 'waitFor' in read) continue;
+            held.delete(wrapId);
+            have.add(rumor.id);
+            found.push(read.message);
+            const { peer } = read.message;
+            if (isGroup(peer) && !gidOf(peer)) {
+              const subject = rumor.tags.find((t) => t[0] === 'subject')?.[1]?.slice(0, 60);
+              rememberGroup(peer, subject, rumor.pubkey === oldPub ? job.newPub : rumor.pubkey);
+            }
+          } catch {
+            // Malformed.
+          }
+        }
+        brought = movedHistory({ messages: found, cleared: {}, deleted: [] }, oldPub, job.newPub).messages;
+        job.history.messages = [...job.history.messages, ...brought];
+        if (!(await written(k('moves')))) throw new Error('notices not stored');
+        if (regrouped) {
+          // The groups are saved inside a state update: let it run first, then see that it is written.
+          await new Promise<void>((done, fail) => {
+            const late = setTimeout(() => fail(new Error('not written')), 10_000);
+            setGroups((prev) => (clearTimeout(late), done(), prev));
+          });
+          if (!(await written(k('groups')))) throw new Error('groups not stored');
+        }
+        return found.length + changes;
+      },
+      tell: async (friend) => {
+        job.at ??= Math.floor(Date.now() / 1000);
+        const content = signMove(job.oldSecret, secret, job.at);
+        const rumor = nip59.createRumor({ kind: MOVE_KIND, content, tags: [['p', friend]], created_at: job.at }, job.oldSecret);
+        // A friend the relay does not know can never be told, and one whose mailbox is full only by emptying
+        // it: neither may hold the move back for good. Any other refusal or no answer stops it here.
+        const sent = Promise.any(p.publish(RELAYS, wrapQuiet(rumor, job.oldSecret, friend), { onauth })).then(
+          () => true,
+          (e: AggregateError): boolean | 'full' => {
+            const why = String(e.errors?.[0]);
+            if (why.includes('the recipient has too many waiting messages')) return 'full';
+            return why.includes('recipient is not registered');
+          },
+        );
+        return Promise.race([sent, new Promise<boolean>((res) => setTimeout(res, 15_000, false))]);
+      },
       // The old key stops working on the relay: whoever holds it can no longer reach it or its mailbox.
-      const res = await signedFetch('DELETE', '/account', JSON.stringify({ delete: 'account' }), job.oldSecret).catch(() => null);
-      const out = res?.ok ? ((await res.json().catch(() => ({}))) as { deleted?: boolean }) : {};
-      if (out.deleted) await removeAccountHere(job.oldId);
-    })();
+      // Asking again after it is gone answers the same way (deleted: true).
+      deleteRelay: () => deleteMailbox(mailbox, (body) => signedFetch('DELETE', '/account', body, job.oldSecret)),
+      // The old account's recovery backup, known from its record on this device.
+      deleteBackups: async () => {
+        const rec = await loadLocal(job.oldSecret, old);
+        for (const ref of rec ? [rec.keys, ...rec.stale] : []) await deleteBackup(ref);
+      },
+      removeHere: () => removeAccountHere(job.oldId),
+    };
+    const run = runMove(job, steps, scope.alive).finally(() => {
+      job.running = undefined;
+      p.close(RELAYS);
+    });
+    job.running = run;
+    const result = await run;
+    if (result === 'done') clearPendingMove();
+    if (result === 'failed') job.failed = true;
+    if (result !== 'stopped') setMoveUnfinished(result === 'failed' ? 'failed' : null);
+  }, [secret, me, commitStamps, rememberGroup, putGroup, dropGroup]);
+  const continueMoveRef = useRef(continueMove);
+  continueMoveRef.current = continueMove;
+  const retryMove = useCallback(() => void continueMoveRef.current(), []);
+  useEffect(() => {
+    if (!loaded || !secret || !me) return;
+    discardMoveFrom(scope.id);
+    void continueMoveRef.current();
   }, [loaded, secret, me]);
 
   // A friend's notice that they moved to a new key (only from a contact, and only when both keys signed it).
@@ -3823,6 +4708,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     if (!mv || mv.old !== rumor.pubkey || Math.floor(Date.now() / 1000) - mv.at > MOVE_MAX_AGE_SECONDS) return;
     if ((movesRef.current[mv.old]?.at ?? 0) >= mv.at || contactsRef.current.some((c) => c.pubkey === mv.new)) return;
     const next = { ...movesRef.current, [mv.old]: { to: mv.new, at: mv.at } };
+    // Also for the next notice read before the screen is drawn again.
+    movesRef.current = next;
     save(k('moves'), next);
     setMoves(next);
   };
@@ -3926,6 +4813,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     removeFromDevice,
     deleteAccount,
     startMove,
+    moveUnfinished,
+    retryMove,
     moves,
     acceptMove,
     dismissMove,
@@ -4064,6 +4953,122 @@ export function replyTag(kind: 14 | 15, id: string): string[][] {
 export function replyOf(tags: string[][]): string | undefined {
   const es = tags.filter((t) => t[0] === 'e' && /^[0-9a-f]{64}$/.test(t[1] ?? ''));
   return (es.find((t) => t[3] === 'reply') ?? es[0])?.[1];
+}
+
+type Rumor = ReturnType<typeof nip17.unwrapEvent>;
+
+/** What a received envelope is checked against: this account's records, or in a move the old key's. */
+type Reader = {
+  me: string;
+  contacts: Contact[];
+  groups: Group[];
+  blocked: string[];
+  cleared: Record<string, number>;
+  deleted: ReadonlySet<string>;
+  aiGroups: AiGroups;
+};
+
+/** The people an AI in this chat is keyed by (see aiMembersOf in the provider). */
+function aiMembers(groups: Group[], room: string, me: string) {
+  if (!gidOf(room)) return room;
+  const g = groups.find((x) => x.id === room);
+  if (!g || g.left || !me) return '';
+  return [...new Set(g.members)].filter((m) => m !== me).sort().join(',');
+}
+
+/** The Tegami group (g-<gid>) I am in whose members, but me, are exactly these people. */
+function groupOfMembers(groups: Group[], members: string, me: string) {
+  return groups.find((g) => g.gid && !g.left && aiMembers(groups, g.id, me) === members)?.id ?? null;
+}
+
+/** Unseals an envelope. Throws when it is not for this key. */
+function unwrapEnvelope(wrap: Parameters<typeof nip17.unwrapEvent>[0], secret: Uint8Array): Rumor | null {
+  const rumor = nip17.unwrapEvent(wrap, secret);
+  // The id comes from the sender; recompute it, or a copy of someone else's id hides the real one.
+  return rumorIdMatches(rumor) ? rumor : null;
+}
+
+/** Opens an envelope and applies what holds for every kind. Throws when it is not for this key. */
+function openEnvelope(wrap: Parameters<typeof nip17.unwrapEvent>[0], secret: Uint8Array, to: Reader): Rumor | null {
+  const rumor = unwrapEnvelope(wrap, secret);
+  return rumor && acceptEnvelope(rumor, (wrap as { tegami_open?: number }).tegami_open === 1, to) ? rumor : null;
+}
+
+/** Whether a rumor is taken at all. open: written by a key registered without an invite. */
+function acceptEnvelope(rumor: Rumor, open: boolean, to: Reader) {
+  if (rumor.pubkey !== to.me && to.blocked.includes(rumor.pubkey)) return false;
+  // Written by a key registered without an invite: only from friends and groups I know.
+  // Keys made in bulk cannot reach strangers this way (relay/src/members.ts).
+  if (open && rumor.pubkey !== to.me) {
+    const friend = to.contacts.find((c) => c.pubkey === rumor.pubkey);
+    const beforeAdded = (rumor.kind === 14 || rumor.kind === 15) && writtenBeforeAdded(rumor.created_at, friend?.since);
+    const known = !!friend && !beforeAdded;
+    const room = roomOf([rumor.pubkey, ...rumor.tags.filter((t) => t[0] === 'p').map((t) => t[1])].filter((x) => x !== to.me));
+    const gidHere = groupTagOf(rumor.tags);
+    const inGroup = gidHere ? to.groups.some((g) => g.gid === gidHere) : isGroup(room) && to.groups.some((g) => g.id === room);
+    if (!known && !inGroup && rumor.kind !== GROUP_KIND) return false;
+  }
+  return true;
+}
+
+/**
+ * A chat message (kind 14 or 15) as this device keeps it. null: it is not shown. waitFor: it belongs to a
+ * group not known yet.
+ */
+function chatMessage(rumor: Rumor, to: Reader): { message: Message; byAi?: AiBy } | { waitFor: string } | null {
+  const { me } = to;
+  const gid = groupTagOf(rumor.tags);
+  let aiInGid = false;
+  if (gid) {
+    const g = to.groups.find((x) => x.gid === gid);
+    if (!g) return { waitFor: gid };
+    if (!acceptsMessage(g, rumor.pubkey, rumor.created_at, me)) {
+      // An AI every member said yes to (lib/ai-actions.ts) is not a member, but may write here.
+      if (g.left || !approvedAis(to.aiGroups, aiMembers(to.groups, g.id, me), me).includes(rumor.pubkey)) return null;
+      aiInGid = true;
+    }
+  }
+  const file = rumor.kind === 15 ? fileFromRumor(rumor.content, rumor.tags) : undefined;
+  if (file === null) return null;
+  const stamp = file && isStampRumor(rumor.tags) ? true : undefined;
+  // Everyone in the chat except me: the author and every p tag.
+  const others = [rumor.pubkey, ...rumor.tags.filter((t) => t[0] === 'p').map((t) => t[1])].filter(
+    (k) => /^[0-9a-f]{64}$/.test(k) && k !== me,
+  );
+  if (!others.length) return null;
+  let peer = gid ? groupRoom(gid) : roomOf(others);
+  // Written by an AI in a group (lib/ai-actions.ts): it belongs to the group of the people
+  // it was written for, and only while every member has said yes. The AI writes to the
+  // members (p tags) without the group's tag, so a Tegami group (g-<gid>) whose members
+  // are those people now takes it.
+  if (rumor.pubkey !== me && !aiInGid) {
+    const g = groupOfAiMessage(to.aiGroups, rumor.pubkey, others.filter((x) => x !== rumor.pubkey), me);
+    if (g === 'drop') return null;
+    if (g) peer = groupOfMembers(to.groups, g, me) ?? g;
+  }
+  // A deleted chat or message: the relay still holds its envelopes for 30 days and hands
+  // them out again on the next start. Messages up to the moment of deleting stay gone.
+  if (rumor.created_at <= (to.cleared[peer] ?? 0) || to.deleted.has(rumor.id)) return null;
+  const replyTo = replyOf(rumor.tags);
+  // Written by an AI in the sender's name (not an AI writing as itself).
+  const byAi = rumor.kind === 14 ? aiOf(rumor.tags) : undefined;
+  // My own message sent without the mark is still marked on this device (lib/ai-mark.ts).
+  const writtenByAi = byAi && byAi.pubkey !== rumor.pubkey ? byAi : rumor.pubkey === me && rumor.kind === 14 ? markedBy(rumor.id) : undefined;
+  const message: Message = {
+    id: rumor.id,
+    from: rumor.pubkey,
+    peer,
+    text: file ? '' : rumor.content,
+    at: rumor.created_at,
+    ...(file ? { file } : {}),
+    ...(stamp ? { stamp: true } : {}),
+    ...(replyTo ? { replyTo } : {}),
+    ...(writtenByAi ? { ai: writtenByAi } : {}),
+    ...(keptFromAi(rumor.tags) ? { noai: true as const } : {}),
+    ...(allowedForAi(rumor.tags) ? { aiok: true as const } : {}),
+  };
+  if (rumor.pubkey !== me) message.got = Date.now();
+  return { message, ...(byAi ? { byAi } : {}) };
 }
 
 /** What a call record says in the chat. */

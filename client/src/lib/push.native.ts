@@ -9,7 +9,7 @@ import { AppState, Platform } from 'react-native';
 import { accounts } from './accounts';
 import { accountForTag, kindOfNotification, normalizeToken, notificationTimeMs, parseSaved, planRegistration, shownWhileOpen, stateFromPermission, tagOfNotification, type NotificationTap, type SavedPush } from './push-core';
 import { relayHttp, signedFetch } from './relay-http';
-import { k, keyFor, load, remove, save } from './storage';
+import { k, keyFor, load, openScope, remove, save } from './storage';
 
 export type PushState = 'on' | 'off' | 'denied' | 'needs-home-screen' | 'unsupported';
 
@@ -81,8 +81,11 @@ async function forgetLeftovers() {
 /** Asks for permission, then registers this device with the relay. */
 export async function enablePush(secret: Uint8Array): Promise<PushState> {
   if (!pushSupported()) return 'unsupported';
+  const here = openScope();
   const p = await Notifications.requestPermissionsAsync({ ios: { allowAlert: true, allowSound: true, allowBadge: false } });
   if (!p.granted) return p.status === 'denied' ? 'denied' : 'off';
+  // register() takes the open account's name: not for `secret` after a switch.
+  if (!here.alive()) return pushState();
   await register(secret);
   return 'on';
 }
@@ -90,8 +93,9 @@ export async function enablePush(secret: Uint8Array): Promise<PushState> {
 /** Opening an account with notifications on: register again with today's token. No prompt (permission is already there). */
 export async function refreshPush(secret: Uint8Array) {
   if (!saved()) return;
+  const here = openScope();
   try {
-    if (!(await Notifications.getPermissionsAsync()).granted) return;
+    if (!(await Notifications.getPermissionsAsync()).granted || !here.alive()) return;
     await register(secret);
   } catch {
     // Offline or the relay is busy: the old registration still works.

@@ -1,7 +1,7 @@
 // First: the iPhone and Android apps fill in what the browser has (localStorage, crypto).
 import '@/lib/platform-setup';
 import { Stack, router, usePathname, type ErrorBoundaryProps, type Href } from 'expo-router';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { Platform, Pressable, Text, View } from 'react-native';
 
 import { BackButton } from '@/components/back-button';
@@ -12,11 +12,12 @@ import { CodeScreen } from '@/components/code-screen';
 import { AddingShell, DesktopShell, LockedShell } from '@/components/desktop-shell';
 import { Gate } from '@/components/gate';
 import { InAppBanner, useFront } from '@/components/in-app-banner';
+import { MoveNotice } from '@/components/move-notice';
 import { NameGate, useNameAsked } from '@/components/name-gate';
 import { NotificationOpener } from '@/components/notification-opener';
 import { RegisterGate } from '@/components/register-gate';
 import { usePalette } from '@/constants/theme';
-import { goToAccount } from '@/components/account-list';
+import { AccountList, goToAccount } from '@/components/account-list';
 import { accountByKey, accounts, adding, readyAccounts, useAccounts } from '@/lib/accounts';
 import { desktopBridge } from '@/lib/desktop-bridge';
 import { aiFeaturesShown, inAppBannerShown, isAiPage } from '@/lib/features';
@@ -42,12 +43,25 @@ installNotifications();
 export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
   const c = usePalette();
   useEffect(() => report(error), [error]);
+  // The other accounts of this device can still be opened from here: picking one tries again, on that one.
+  const index = useAccounts();
+  const shown = useRef(index.current);
+  useEffect(() => {
+    if (shown.current === index.current) return;
+    shown.current = index.current;
+    void retry();
+  }, [index.current, retry]);
   return (
     <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16, backgroundColor: c.background, padding: 24 }}>
       <Text style={{ fontSize: 16, color: c.text }}>問題が起きて、画面を表示できませんでした</Text>
       <Pressable onPress={retry} role="button">
         <Text style={{ fontSize: 16, color: c.accent, fontWeight: '600' }}>もう一度</Text>
       </Pressable>
+      {readyAccounts(index).some((a) => a.id !== index.current) && (
+        <View style={{ width: '100%', maxWidth: 320 }}>
+          <AccountList add={false} />
+        </View>
+      )}
     </View>
   );
 }
@@ -180,7 +194,10 @@ function Shell() {
   );
   return (
     <CallProvider>
-      {wide ? <DesktopShell>{stack}</DesktopShell> : stack}
+      <View style={{ flex: 1 }}>
+        <View style={{ flex: 1 }}>{wide ? <DesktopShell>{stack}</DesktopShell> : stack}</View>
+        <MoveNotice />
+      </View>
       {askName && (
         <View style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }}>
           <NameGate onDone={markNameAsked} />

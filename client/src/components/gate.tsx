@@ -1,18 +1,21 @@
 import { getPublicKey } from 'nostr-tools/pure';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Image, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 
 import { AccountList, LogoutFlow, accountName, goToAccount } from '@/components/account-list';
 import { ThemeSwitch } from '@/components/theme-switch';
 import { Palette, usePalette } from '@/constants/theme';
+import { report } from '@/lib/crash';
 import { aiFeaturesShown } from '@/lib/features';
 import { useWide } from '@/lib/layout';
 import { getPendingMove } from '@/lib/move';
 import { accounts, accountWithKey, adding, cancelAdd, readyAccounts } from '@/lib/accounts';
 import { useInsets } from '@/lib/insets';
 import { RELAYS } from '@/lib/relays';
+import { openScope, storageAccount } from '@/lib/storage';
+import { StorageUnreadable } from '@/lib/store-names';
 import { useTegami } from '@/lib/tegami';
-import { restoreFromCode, setRestoredKeys, takeRestoredKeys } from '@/lib/recovery';
+import { dropRestoredKeys, isUnreachable, restoreFromCode, setRestoredKeys } from '@/lib/recovery';
 import { restoreWithPasskey } from '@/lib/passkey-login';
 import { arrival, bundleSecret, receiveTransfer, takeLinkKey, transferKey, type Bundle } from '@/lib/transfer';
 import { type Ceremony, PasskeyUnsupportedError, evaluateBoth, passkeysAvailable } from '@/lib/vault';
@@ -21,6 +24,8 @@ import { type Ceremony, PasskeyUnsupportedError, evaluateBoth, passkeysAvailable
 function isCancel(e: unknown) {
   return e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'AbortError');
 }
+
+const UNREADABLE = 'この端末に保存した内容を読み込めませんでした。もう一度お試しください。';
 
 type Moving = { state: 'fetching' } | { state: 'ready'; bundle: Bundle } | { state: 'failed' };
 
@@ -33,7 +38,7 @@ export function Gate({ locked }: { locked: boolean }) {
   const [key, setKey] = useState(() => (locked ? null : takeLinkKey()));
   // A move to a new key (lib/move.ts) arrives here like an account received from another device.
   const [moving, setMoving] = useState<Moving | null>(() => {
-    const p = getPendingMove();
+    const p = getPendingMove(storageAccount());
     return p ? { state: 'ready', bundle: p.bundle } : key ? { state: 'fetching' } : null;
   });
   // Pasting the link by hand: an iPhone Home Screen app keeps its own storage, and a
@@ -61,15 +66,27 @@ export function Gate({ locked }: { locked: boolean }) {
     setMoving({ state: 'fetching' });
   }
   // Restoring with a recovery code after losing every device.
-  const [restoring, setRestoring] = useState<null | 'input' | 'checking' | 'failed' | 'other' | 'passkey'>(null);
+  const [restoring, setRestoring] = useState<null | 'input' | 'checking' | 'failed' | 'network' | 'other' | 'passkey' | 'unreadable'>(null);
   const [code, setCode] = useState('');
   // The lock screen's way out: this device forgets the account (the key is not open, so no recovery code can be shown).
   const [loggingOut, setLoggingOut] = useState(false);
 
+  // The account this screen was opened for. What waits below (the relay, a passkey) can end after a switch
+  // (cancelling an added account): then it changes nothing.
+  const [scope] = useState(openScope);
+
+  // A second press before the screen has been drawn again must not start a second run, whichever button it was.
+  const starting = useRef(false);
+
   async function restore() {
+    if (starting.current) return;
+    starting.current = true;
+    // The other buttons wait on the same guard: they look off meanwhile.
+    setBusy(true);
     setRestoring('checking');
     try {
       const { bundle, keys } = await restoreFromCode(code);
+      if (!scope.alive()) return;
       if (locked) {
         // The lock screen of an account: only a code for this very account opens it.
         try {
@@ -77,16 +94,19 @@ export function Gate({ locked }: { locked: boolean }) {
           setCode('');
           setRestoring(null);
         } catch (e) {
-          setRestoring((e as Error)?.message === 'other-account' ? 'other' : 'passkey');
+          setRestoring(e instanceof StorageUnreadable ? 'unreadable' : (e as Error)?.message === 'other-account' ? 'other' : 'passkey');
         }
         return;
       }
-      setRestoredKeys(keys);
+      setRestoredKeys(keys, getPublicKey(bundleSecret(bundle)), scope.id);
       setCode('');
       setRestoring(null);
       setMoving({ state: 'ready', bundle });
-    } catch {
-      setRestoring('failed');
+    } catch (e) {
+      setRestoring(isUnreachable(e) ? 'network' : 'failed');
+    } finally {
+      starting.current = false;
+      setBusy(false);
     }
   }
   const moved = moving?.state === 'ready' ? moving.bundle : undefined;
@@ -98,6 +118,8 @@ export function Gate({ locked }: { locked: boolean }) {
   const [busy, setBusy] = useState(false);
   const [unsupported, setUnsupported] = useState(false);
   const [failed, setFailed] = useState(false);
+  // What is kept on this device could not be read (or written): not the passkey's doing.
+  const [unreadable, setUnreadable] = useState(false);
   // Password managers (Bitwarden etc.) often catch the passkey prompt and cannot
   // find a passkey saved by the OS. After one miss, say where the passkey lives.
   const [missed, setMissed] = useState(false);
@@ -118,18 +140,30 @@ export function Gate({ locked }: { locked: boolean }) {
   const [loginPasskey, setLoginPasskey] = useState<Ceremony | null>(null);
   const [loginFailed, setLoginFailed] = useState<null | 'guide' | 'network'>(null);
 
+  /** Switched away while waiting: no error is carried to the next screen, nor the note that an account came in. */
+  function dropped() {
+    if (scope.alive()) return false;
+    arrival.moved = false;
+    return true;
+  }
+
   async function login() {
+    if (starting.current) return;
+    starting.current = true;
     setBusy(true);
     setFailed(false);
+    setUnreadable(false);
     setLoginFailed(null);
     try {
       const passkey = await evaluateBoth();
+      scope.check();
       const r = await restoreWithPasskey(passkey.prf2);
+      scope.check();
       if (!r.ok) {
         setLoginFailed(r.reason === 'network' ? 'network' : 'guide');
         return;
       }
-      setRestoredKeys(r.keys);
+      setRestoredKeys(r.keys, getPublicKey(bundleSecret(r.bundle)), scope.id);
       arrival.moved = true;
       // An account this device already has: the switch screen below, not a second copy.
       if (accountWithKey(getPublicKey(bundleSecret(r.bundle)))) {
@@ -139,16 +173,42 @@ export function Gate({ locked }: { locked: boolean }) {
       }
       await start(r.bundle, passkey);
     } catch (e) {
-      if (e instanceof PasskeyUnsupportedError) setLoginFailed('guide');
+      if (dropped()) return;
+      if (e instanceof StorageUnreadable) setUnreadable(true);
+      else if (e instanceof PasskeyUnsupportedError) setLoginFailed('guide');
       else if (!isCancel(e)) setFailed(true);
     } finally {
+      starting.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function beginWithoutPasskey() {
+    if (starting.current) return;
+    starting.current = true;
+    setBusy(true);
+    setFailed(false);
+    setUnreadable(false);
+    try {
+      if (moved) arrival.moved = true;
+      await startWithoutPasskey(moved);
+    } catch (e) {
+      if (dropped()) return;
+      report(e);
+      if (e instanceof StorageUnreadable) setUnreadable(true);
+      else setFailed(true);
+    } finally {
+      starting.current = false;
       setBusy(false);
     }
   }
 
   async function go() {
+    if (starting.current) return;
+    starting.current = true;
     setBusy(true);
     setFailed(false);
+    setUnreadable(false);
     setUnsupported(false);
     try {
       if (moved) arrival.moved = true;
@@ -159,10 +219,13 @@ export function Gate({ locked }: { locked: boolean }) {
       }
       await (locked ? unlock() : start(moved, loginPasskey ?? undefined));
     } catch (e) {
+      if (dropped()) return;
+      if (e instanceof StorageUnreadable) return setUnreadable(true);
       if (e instanceof PasskeyUnsupportedError && !locked) setUnsupported(true);
       else if (!isCancel(e)) setFailed(true);
       if (locked) setMissed(true);
     } finally {
+      starting.current = false;
       setBusy(false);
     }
   }
@@ -187,7 +250,7 @@ export function Gate({ locked }: { locked: boolean }) {
         )}
         {canCancel && (
           <Pressable style={s.quiet} onPress={() => {
-              takeRestoredKeys();
+              dropRestoredKeys();
               cancelAdd();
             }} role="button">
             <Text style={s.quietText}>キャンセル</Text>
@@ -202,7 +265,7 @@ export function Gate({ locked }: { locked: boolean }) {
       <Icon />
       {moved ? (
         <Text style={s.promise}>
-          {getPendingMove()
+          {getPendingMove(storageAccount())
             ? '新しいアカウントに引っ越します'
             : moved.myName
               ? `${moved.myName}さんのアカウントを受け取りました`
@@ -218,7 +281,7 @@ export function Gate({ locked }: { locked: boolean }) {
         <>
           <Text style={s.notice}>{`アカウント「${accountName(twin)}」は、すでにこの端末にあります。`}</Text>
           <Pressable style={({ pressed }) => [s.primary, pressed && s.pressed]} onPress={() => {
-              takeRestoredKeys(); // a code for that account must not stay waiting for another one
+              dropRestoredKeys(); // a code for that account must not stay waiting for another one
               goToAccount(twin.id);
             }} role="button">
             <Text style={s.primaryText}>切り替える</Text>
@@ -239,10 +302,7 @@ export function Gate({ locked }: { locked: boolean }) {
               <Text style={s.primaryText}>保存先を選び直す</Text>
             </Pressable>
           )}
-          <Pressable style={s.secondary} onPress={() => {
-              if (moved) arrival.moved = true;
-              void startWithoutPasskey(moved);
-            }} disabled={busy} role="button">
+          <Pressable style={[s.secondary, busy && s.busy]} onPress={beginWithoutPasskey} disabled={busy} role="button">
             <Text style={s.secondaryText}>パスキーを使わずに始める</Text>
           </Pressable>
           <Text style={s.small}>{Platform.OS === 'web' ? 'パスキーを使わない時は、秘密鍵をこのブラウザの中だけに保存します。' : 'パスキーを使わない時は、秘密鍵をこの端末の中だけに保存します。'}</Text>
@@ -271,11 +331,13 @@ export function Gate({ locked }: { locked: boolean }) {
                   autoComplete="off"
                   autoFocus
                 />
-                <Pressable style={s.secondary} onPress={restore} disabled={!code.trim() || restoring === 'checking'} role="button">
+                <Pressable style={[s.secondary, busy && s.busy]} onPress={restore} disabled={!code.trim() || busy} role="button">
                   <Text style={s.secondaryText}>{restoring === 'checking' ? '確認中' : '復旧する'}</Text>
                 </Pressable>
                 {restoring === 'failed' && <Text style={s.notice}>コードが正しくありません。もう一度確認してください。</Text>}
+                {restoring === 'network' && <Text style={s.notice}>通信できませんでした。通信を確認して、もう一度試してください。</Text>}
                 {restoring === 'other' && <Text style={s.notice}>この復旧コードは、このアカウントのものではありません。</Text>}
+                {restoring === 'unreadable' && <Text style={s.notice}>{UNREADABLE}</Text>}
                 {restoring === 'passkey' && <Text style={s.notice}>{'パスキーを作れませんでした。\nもう一度押してください。'}</Text>}
               </View>
             ) : (
@@ -297,6 +359,7 @@ export function Gate({ locked }: { locked: boolean }) {
         </>
       )}
       {failed && <Text style={s.notice}>{'パスキーを使えませんでした。\nもう一度押してください。'}</Text>}
+      {unreadable && <Text style={s.notice}>{UNREADABLE}</Text>}
       {loginFailed === 'guide' && <Text style={s.notice}>このパスキーでは、ログインできませんでした。「復旧コードを入力」から、復旧コードで戻してください。</Text>}
       {loginFailed === 'network' && <Text style={s.notice}>通信できませんでした。通信を確認して、もう一度試してください。</Text>}
       {missed && (
@@ -338,10 +401,11 @@ export function Gate({ locked }: { locked: boolean }) {
               autoComplete="off"
               autoFocus
             />
-            <Pressable style={s.secondary} onPress={restore} disabled={!code.trim() || restoring === 'checking'} role="button">
+            <Pressable style={[s.secondary, busy && s.busy]} onPress={restore} disabled={!code.trim() || busy} role="button">
               <Text style={s.secondaryText}>{restoring === 'checking' ? '確認中' : '復旧する'}</Text>
             </Pressable>
             {restoring === 'failed' && <Text style={s.notice}>コードが正しくありません。もう一度確認してください。</Text>}
+            {restoring === 'network' && <Text style={s.notice}>通信できませんでした。通信を確認して、もう一度試してください。</Text>}
           </View>
         ) : (
           <>
@@ -365,7 +429,7 @@ export function Gate({ locked }: { locked: boolean }) {
         ))}
       {canCancel && (
         <Pressable style={s.quiet} onPress={() => {
-            takeRestoredKeys();
+            dropRestoredKeys();
             cancelAdd();
           }} role="button">
           <Text style={s.quietText}>キャンセル</Text>

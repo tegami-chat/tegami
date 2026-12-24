@@ -20,6 +20,8 @@ export type CatchUp = {
   stopped?: () => boolean;
   /** Pages at most (a safety stop). 1,000 envelopes each: 60 pages is 60,000. */
   maxPages?: number;
+  /** Called when that stop was reached before the end of the mailbox. */
+  onLimit?: () => void;
   /** How long to wait after "rate-limited", and how many times in a row before giving up. */
   retryMs?: number;
   maxRetries?: number;
@@ -55,5 +57,6 @@ export async function catchUp(c: CatchUp): Promise<number> {
     added += fresh;
     if (!fresh) return added;
   }
+  c.onLimit?.();
   return added;
 }

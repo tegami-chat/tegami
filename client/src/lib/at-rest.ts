@@ -26,7 +26,7 @@
 // a person): the vault, the device vault, the account's name for the list, switches and
 // stamps of time, the notification registration, and the service worker's store (sw-store.ts).
 
-import { keyFor } from './store-names';
+import { keyFor, ScopeClosed, StorageUnreadable, readRetried } from './store-names';
 import { fromB64u, toB64u } from './vault';
 
 /** The names (without the account prefix) that are kept encrypted. */
@@ -115,8 +115,13 @@ async function getRecord(key: string): Promise<SealedRecord | undefined> {
   if (hasIdb()) return (await withStore<SealedRecord>('readonly', (s) => s.get(key) as IDBRequest<SealedRecord>)) ?? undefined;
   const raw = globalThis.localStorage?.getItem(LS_PREFIX + key);
   if (!raw) return undefined;
-  const o = JSON.parse(raw) as { v: number; iv: string; ct: string };
-  return { v: 1, iv: fromB64u(o.iv), ct: fromB64u(o.ct) };
+  try {
+    const o = JSON.parse(raw) as { v: number; iv: string; ct: string };
+    return { v: 1, iv: fromB64u(o.iv), ct: fromB64u(o.ct) };
+  } catch {
+    // Read but damaged: a record that cannot be decrypted, not a failed read.
+    return { v: 1, iv: new Uint8Array(0), ct: new Uint8Array(0) };
+  }
 }
 
 async function writeRecords(entries: [string, SealedRecord | null][]) {
@@ -175,12 +180,17 @@ async function decryptWith(key: CryptoKey, aad: string, rec: SealedRecord): Prom
 type Session = {
   account: string;
   fingerprint: string;
+  own: boolean;
   key: CryptoKey;
   /** The JSON text of each name of this account, as localStorage would hold it (null: none). */
   cache: Map<string, string | null>;
   dirty: Set<string>;
+  /** Names whose last write failed. */
+  failed: Set<string>;
   timer: ReturnType<typeof setTimeout> | undefined;
   chain: Promise<void>;
+  /** How often the account's records had been removed when it was opened (see gone()). */
+  born: number;
 };
 
 let cur: Session | null = null;
@@ -266,6 +276,7 @@ const channel: BroadcastChannel | null = (() => {
       cur.cache.set(m.key, m.raw);
       // The other tab writes it; writing it here too would only fight over the same record.
       cur.dirty.delete(m.key);
+      cur.failed.delete(m.key);
       for (const l of [...changeListeners]) l();
     };
     return c;
@@ -308,9 +319,10 @@ function flush(s: Session): Promise<void> {
       const entries: [string, SealedRecord | null][] = [];
       for (const [n, v] of values) entries.push([n, v === null ? null : await encryptWith(s.key, n, enc.encode(v))]);
       await writeRecords(entries);
+      for (const [n] of values) s.failed.delete(n);
     } catch {
       // Storage full or unavailable: the next save of these names tries again.
-      for (const [n] of values) s.dirty.add(n);
+      for (const [n] of values) (s.dirty.add(n), s.failed.add(n));
     }
   });
   return s.chain;
@@ -319,6 +331,56 @@ function flush(s: Session): Promise<void> {
 /** Writes everything not yet written. Resolves when the writes are done. */
 export function flushAtRest(): Promise<void> {
   return cur ? flush(cur) : Promise.resolve();
+}
+
+/**
+ * Writes what is waiting, and says whether these names of the open account are stored as they were at this
+ * call. One saved again while that was written still counts: only a write that failed does not.
+ */
+export async function written(...keys: string[]): Promise<boolean> {
+  const s = cur;
+  if (!s) return false;
+  await flush(s);
+  return cur === s && keys.every((key) => !s.failed.has(key));
+}
+
+/**
+ * The text of a name of the open account as it is stored now: written first, then read back and decrypted
+ * (not the copy in memory). Throws when it could not be written or cannot be read.
+ */
+export async function readStored(key: string): Promise<string | null> {
+  const s = cur;
+  if (!s || !s.cache.has(key)) throw new ScopeClosed();
+  await flush(s);
+  if (s.dirty.has(key)) throw new Error('not written');
+  const record = await getRecord(key);
+  return record ? dec.decode(await decryptWith(s.key, key, record)) : null;
+}
+
+/**
+ * Like readStored, but nothing of this tab is written first: for a name another tab has just saved, which an
+ * older copy here would cover. Throws when it cannot be read.
+ */
+export async function peekStored(key: string): Promise<string | null> {
+  return (await peekStoredLater(key))();
+}
+
+/** The record as it is stored now, read at once and decrypted only when asked for. */
+export async function peekStoredLater(key: string): Promise<() => Promise<string | null>> {
+  const s = cur;
+  if (!s || !s.cache.has(key)) throw new ScopeClosed();
+  await s.chain;
+  const record = await getRecord(key);
+  return async () => (record ? dec.decode(await decryptWith(s.key, key, record)) : null);
+}
+
+/** Decrypts bytes sealed under another account's secret key (a move copies its files). Null when unreadable. */
+export async function openBytesWith(secret: Uint8Array, aad: string, rec: unknown): Promise<Uint8Array | null> {
+  try {
+    return await decryptWith(await deriveKey(secret), aad, rec as SealedRecord);
+  } catch {
+    return null;
+  }
 }
 
 // A page being hidden or closed may not run a timer again: start the writes at once, so a
@@ -336,51 +398,96 @@ export function closeAtRest(discard = false) {
   const s = cur;
   cur = null;
   opening = null;
+  // An opening still under way belongs to what is being closed: it must not come in later.
+  latest++;
   if (!s) return;
   if (discard) {
     if (s.timer !== undefined) clearTimeout(s.timer);
     s.timer = undefined;
     s.dirty.clear();
-    return;
   }
-  void flush(s);
+  // Discarding starts no write, but one already under way ends before the records are removed.
+  const writes = discard ? s.chain : flush(s);
+  closing.set(s.account, writes);
+  void writes.then(() => {
+    if (closing.get(s.account) === writes) closing.delete(s.account);
+  });
 }
+
+// Counts the openings and closings: only the latest opening may become the open account.
+let latest = 0;
+// Writes still under way for accounts just closed: opening one again reads after them.
+const closing = new Map<string, Promise<void>>();
 
 /**
  * Opens an account: makes its key from the secret key, reads and decrypts each name into
  * memory, and moves data kept as plain text before this into the encrypted records.
  * Opening another account closes the open one. Opening the same one again does nothing.
+ * Throws, having written nothing, when a record cannot be read from the device: taken as
+ * "none", the next save would write an empty record over it. The caller may try again.
  */
 export function openAtRest(account: string, secret: Uint8Array): Promise<void> {
   const fingerprint = fingerprintOf(secret);
   if (cur && cur.account === account && cur.fingerprint === fingerprint) return Promise.resolve();
   if (opening && opening.account === account && opening.fingerprint === fingerprint) return opening.promise;
   if (cur) closeAtRest();
-  const promise: Promise<void> = readAll(account, fingerprint, secret).finally(() => {
+  const promise: Promise<void> = readAll(account, fingerprint, secret, ++latest).finally(() => {
     if (opening?.promise === promise) opening = null;
   });
   opening = { account, fingerprint, promise };
   return promise;
 }
 
-async function readAll(account: string, fingerprint: string, secret: Uint8Array) {
+/** Every record and plain copy of an account, as stored. Writes nothing. Throws StorageUnreadable. */
+async function readStorage(account: string) {
+  await closing.get(account);
+  const records = new Map<string, SealedRecord | undefined>();
+  const plains = new Map<string, string | null>();
+  for (const name of SEALED_NAMES) {
+    const k = keyFor(account, name);
+    try {
+      records.set(k, await readRetried(() => getRecord(k)));
+      // No localStorage at all is "none"; a read of it that fails is not.
+      plains.set(k, await readRetried(() => globalThis.localStorage?.getItem(k) ?? null));
+    } catch (e) {
+      throw new StorageUnreadable(e);
+    }
+  }
+  return { records, plains };
+}
+
+/**
+ * Whether everything kept for an account can be read now. Opens, moves and writes nothing: for work
+ * that must not start (make a passkey) when opening would fail, and must not touch anything yet.
+ */
+export async function checkAtRest(account: string): Promise<void> {
+  await readStorage(account);
+}
+
+// Records sealed here from plain text in this run: opening them again says nothing about whose they were.
+const movedIn = new Set<string>();
+
+/**
+ * Whether the open account found records on this device that were already sealed with its key: it
+ * was here before. Plain records from before encryption may be anyone's, and do not count.
+ */
+export function openedOwnRecords() {
+  return !!cur?.own;
+}
+
+async function readAll(account: string, fingerprint: string, secret: Uint8Array, mine: number) {
+  // Every record and plain copy is read before anything is written (moveIn writes).
+  const { records, plains } = await readStorage(account).catch((e) => {
+    throw mine === latest ? e : new ScopeClosed();
+  });
   const key = await deriveKey(secret);
   const cache = new Map<string, string | null>();
   const unwritten: string[] = [];
+  let own = false;
   for (const name of SEALED_NAMES) {
     const k = keyFor(account, name);
-    let plain: string | null = null;
-    try {
-      plain = globalThis.localStorage?.getItem(k) ?? null;
-    } catch {
-      plain = null;
-    }
-    let record: SealedRecord | undefined;
-    try {
-      record = await getRecord(k);
-    } catch {
-      record = undefined;
-    }
+    const plain = plains.get(k) ?? null;
+    const record = records.get(k);
     let stored: string | null = null;
     let readable = false;
     if (record) {
@@ -395,8 +502,10 @@ async function readAll(account: string, fingerprint: string, secret: Uint8Array)
     if (readable) {
       // The encrypted record is the one that counts. A plain copy beside it is left over.
       cache.set(k, stored);
+      if (!movedIn.has(k)) own = true;
       if (plain !== null) removePlain(k);
     } else if (plain !== null) {
+      movedIn.add(k);
       cache.set(k, plain);
       if (await moveIn(key, k, plain)) removePlain(k);
       else unwritten.push(k);
@@ -404,9 +513,10 @@ async function readAll(account: string, fingerprint: string, secret: Uint8Array)
       cache.set(k, null);
     }
   }
-  const s: Session = { account, fingerprint, key, cache, dirty: new Set(), timer: undefined, chain: Promise.resolve() };
+  const s: Session = { account, fingerprint, own, key, cache, dirty: new Set(), failed: new Set(), timer: undefined, chain: Promise.resolve(), born: forgets.get(account) ?? 0 };
   // What could not be written yet is tried again with the next write.
   for (const k of unwritten) s.dirty.add(k);
+  if (mine !== latest) throw new ScopeClosed();
   cur = s;
   if (s.dirty.size) s.timer = setTimeout(() => void flush(s), 0);
 }
@@ -433,7 +543,10 @@ async function moveIn(key: CryptoKey, k: string, plain: string): Promise<boolean
 
 /** Removes every encrypted record of an account (it does not need to be open). */
 export async function forgetAccountRecords(account: string) {
+  // From here on nothing held from before is written for it; a write already under way ends first.
+  forgets.set(account, (forgets.get(account) ?? 0) + 1);
   if (cur && cur.account === account) closeAtRest(true);
+  await closing.get(account);
   const prefix = keyFor(account, '');
   if (hasIdb()) {
     await withStore('readwrite', (s) => {
@@ -450,12 +563,78 @@ export async function forgetAccountRecords(account: string) {
   }
 }
 
+// ---------- work that outlives its account ----------
+// A send that was under way when the person switched accounts still belongs to the account it
+// began in. It holds that account's key from the start, and leaves what it has in that
+// account's records, to be sent when the account is opened again.
+
+/** The open account, as held by work that may end after it is closed. */
+export type Held = Session;
+
+// How often each account's records have been removed (on this run of the app).
+const forgets = new Map<string, number>();
+
+export function holdAtRest(account: string): Held | null {
+  return cur && cur.account === account ? cur : null;
+}
+
+/** Whether the held account was removed here: nothing may be written for it any more. */
+export function heldGone(s: Held) {
+  return s.born !== (forgets.get(s.account) ?? 0);
+}
+
+/** The text a name had in the held account when it was last seen. */
+export function heldText(s: Held, name: string): string | null {
+  return s.cache.get(keyFor(s.account, name)) ?? null;
+}
+
+/** sealBytes with the held account's key. Null when the account was removed. */
+export async function sealHeld(s: Held, aad: string, data: Uint8Array<ArrayBuffer>): Promise<SealedRecord | null> {
+  return heldGone(s) ? null : encryptWith(s.key, aad, data);
+}
+
+/**
+ * Changes records of a closed account: reads what is stored now (not the held memory, which
+ * may be old) and writes the result, in the order given. 'open' when the account is open
+ * again (or being opened): its own screen holds the values then and has to make the change.
+ */
+export function changeClosed(s: Held, changes: [name: string, change: (json: string | null) => string][]): Promise<'written' | 'open' | 'gone'> {
+  if (heldGone(s)) return Promise.resolve('gone');
+  if (cur?.account === s.account || opening?.account === s.account) return Promise.resolve('open');
+  const work = (closing.get(s.account) ?? s.chain).then(async () => {
+    const entries: [string, SealedRecord][] = [];
+    for (const [name, change] of changes) {
+      const key = keyFor(s.account, name);
+      const record = await getRecord(key);
+      // A record that cannot be read throws: it is never written over from nothing.
+      const before = record ? dec.decode(await decryptWith(s.key, key, record)) : (globalThis.localStorage?.getItem(key) ?? null);
+      entries.push([key, await encryptWith(s.key, key, enc.encode(change(before)))]);
+    }
+    if (heldGone(s)) return 'gone' as const;
+    await writeRecords(entries);
+    return 'written' as const;
+  });
+  // Opening the account again, or the next change, waits for this one.
+  const done = work.then(
+    () => {},
+    () => {},
+  );
+  closing.set(s.account, done);
+  void done.then(() => {
+    if (closing.get(s.account) === done) closing.delete(s.account);
+  });
+  return work;
+}
+
 // ---------- bytes for other stores (photos, lib/files.ts) ----------
 
-/** Encrypts bytes for another store, bound to `aad` (the place they are kept under). Null when no account is open. */
-export async function sealBytes(aad: string, data: Uint8Array<ArrayBuffer>): Promise<SealedRecord | null> {
+/**
+ * Encrypts bytes for another store, bound to `aad` (the place they are kept under). Null when no account is open,
+ * or the open one is not `account`: the bytes of one account are never sealed with another's key.
+ */
+export async function sealBytes(aad: string, data: Uint8Array<ArrayBuffer>, account?: string): Promise<SealedRecord | null> {
   const s = cur;
-  if (!s) return null;
+  if (!s || (account !== undefined && s.account !== account)) return null;
   return encryptWith(s.key, aad, data);
 }
 

@@ -254,5 +254,5 @@ export function validFileRef(raw: unknown): FileRef | null {
   };
 }
 
-export { forgetAccountFiles, forgetFile, keepSent, keptFile, openFile, openFileUri, releaseFileUri, sealLegacyFiles } from './file-cache';
+export { forgetAccountFiles, forgetFile, keepSent, keepSentHeld, keptFile, findKept, openFile, openFileUri, releaseFileUri, sealLegacyFiles, copyKept } from './file-cache';
 export { shrinkAvatar, shrinkImage, shrinkStamp } from './shrink';

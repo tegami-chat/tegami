@@ -8,19 +8,21 @@
 // later uses "tegami@<id>.vault" and so on. Only device-wide choices use fixed names.
 
 import { isSealedKey, removeSealed, saveSealed, sealedRaw } from './at-rest';
-import { FIRST_ACCOUNT, keyFor } from './store-names';
+import { FIRST_ACCOUNT, isScopeClosed, keyFor, ScopeClosed } from './store-names';
 
-export { FIRST_ACCOUNT, keyFor };
+export { FIRST_ACCOUNT, isScopeClosed, keyFor, ScopeClosed };
 
 // Names that hold a person's words (messages, friends, groups …) are kept encrypted, not in
 // localStorage (lib/at-rest.ts): load/save/remove send them there. Before the account is
 // open they read as empty and a save is dropped.
 
 let account = FIRST_ACCOUNT;
+let generation = 0;
 
 /** Which account the account-scoped names point at. Set before the account's screens mount. */
 export function setStorageAccount(id: string) {
   account = id;
+  generation++;
 }
 export function storageAccount() {
   return account;
@@ -84,4 +86,62 @@ export function remove(key: string) {
   } catch {
     // Storage unavailable: nothing to remove.
   }
+}
+
+// ---------- work that waits ----------
+// k() names the account that is open at the moment of the call. Work that waits (a passkey, the
+// network, an upload) can come back after the app moved to another account, and would then write
+// into that one. Such work takes a scope when it starts and uses it for everything after.
+
+export type Scope = {
+  /** The account that was open when the scope was made. */
+  readonly id: string;
+  k(name: string): string;
+  /** save() and remove() that do nothing once the scope is closed. */
+  save(key: string, value: unknown): void;
+  remove(key: string): void;
+  /** False from the first switch of account on, also after switching back. */
+  alive(): boolean;
+  /** Throws ScopeClosed when not alive. Call it after each await. */
+  check(): void;
+};
+
+export function openScope(): Scope {
+  const id = account;
+  const made = generation;
+  const alive = () => generation === made;
+  return {
+    id,
+    k: (name) => keyFor(id, name),
+    save: (key, value) => {
+      if (alive()) save(key, value);
+    },
+    remove: (key) => {
+      if (alive()) remove(key);
+    },
+    alive,
+    check: () => {
+      if (!alive()) throw new ScopeClosed();
+    },
+  };
+}
+
+/**
+ * Remembers where an account's secret key is kept, as the first screen found it. Before a new
+ * key is written there, check() refuses when something else (another tab) wrote in between.
+ * A record that was already there and cannot be opened does not block making a new one.
+ */
+export function watchKeySlot(scope: Scope) {
+  const read = () => JSON.stringify(['vault', 'device', 'account'].map((n) => rawOf(scope.k(n))));
+  let seen = read();
+  return {
+    check() {
+      scope.check();
+      if (read() !== seen) throw new Error('the account on this device changed while waiting');
+    },
+    /** After this screen wrote there itself. */
+    refresh() {
+      if (scope.alive()) seen = read();
+    },
+  };
 }

@@ -1,7 +1,7 @@
 import { goToAccount } from '@/components/account-list';
 import { accounts, cancelAdd, removeAccountHere, type AccountEntry } from '@/lib/accounts';
 import { desktopBridge, useDesktopAiShown } from '@/lib/desktop-bridge';
-import { takeRestoredKeys } from '@/lib/recovery';
+import { dropRestoredKeys } from '@/lib/recovery';
 import { closeSettingsWindow } from '@/lib/settings-window';
 
 /**
@@ -15,7 +15,7 @@ export function useOpenAccount(adding?: 'starting' | 'registering') {
     closeSettingsWindow();
     if (adding === 'starting') {
       // Leaves the account being added (the desktop app closes its view) for this one.
-      takeRestoredKeys();
+      dropRestoredKeys();
       cancelAdd(a.id);
       return;
     }

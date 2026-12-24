@@ -7,6 +7,7 @@ import { ActionRow, CustomRow, LinkRow, PersonRow, SettingsPage, SettingsSection
 import { Palette, usePalette } from '@/constants/theme';
 import { DEVICE_SHOW_SECONDS, thisDevice } from '@/lib/devices';
 import { useGo, useInPageStack } from '@/lib/page-nav';
+import { UnsentError } from '@/lib/move';
 import { shortId, useTegami } from '@/lib/tegami';
 
 /** The account: which ones are on this device, how the key is kept, another device, recovery, deleting. */
@@ -41,7 +42,7 @@ export default function AccountSettings() {
   const [deleting, setDeleting] = useState(false);
   const [deleteFailed, setDeleteFailed] = useState(false);
   const [moving, setMoving] = useState(false);
-  const [moveFailed, setMoveFailed] = useState(false);
+  const [moveFailed, setMoveFailed] = useState<false | 'unsent' | 'failed'>(false);
 
   async function moveAway() {
     setConfirm(null);
@@ -49,8 +50,8 @@ export default function AccountSettings() {
     setMoveFailed(false);
     try {
       await startMove();
-    } catch {
-      setMoveFailed(true);
+    } catch (e) {
+      setMoveFailed(e instanceof UnsentError ? 'unsent' : 'failed');
       setMoving(false);
     }
   }
@@ -244,7 +245,7 @@ export default function AccountSettings() {
         <LinkRow label="秘密鍵を書き出す" onPress={() => go('/settings/export-key')} />
       </SettingsSection>
 
-      <SettingsSection footer={[deleteFailed && failed('アカウントを削除'), moveFailed && failed('引っ越しを始める')]}>
+      <SettingsSection footer={[deleteFailed && failed('アカウントを削除'), moveFailed && (moveFailed === 'unsent' ? 'まだ送っていないメッセージがあります。送り終わってから、もう一度お試しください。' : failed('引っ越しを始める'))]}>
         {inStack ? null : <ActionRow label="ログアウト" danger onPress={() => setLoggingOut(true)} disabled={deleting} />}
         <ActionRow label={moving ? '引っ越しています' : '新しいアカウントに引っ越す'} danger onPress={() => setConfirm('move')} disabled={deleting || moving} />
         <ActionRow label={deleting ? '削除しています' : 'アカウントを削除'} danger onPress={() => setConfirm('everywhere')} disabled={deleting} />

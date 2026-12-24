@@ -7,7 +7,7 @@
 
 import { getPublicKey } from 'nostr-tools/pure';
 
-import { getWrap, hex, hkdf, normalizeCode, restoreFromCode, type RecoveryKeys } from './recovery';
+import { getWrap, hex, hkdf, isUnreachable, normalizeCode, restoreFromCode, type RecoveryKeys } from './recovery';
 import { bundleSecret, type Bundle } from './transfer';
 import { fromB64u, toB64u } from './vault';
 
@@ -65,7 +65,7 @@ export async function restoreWithPasskey(prf2: ArrayBuffer | undefined): Promise
     const r = await restoreFromCode(code);
     return { ok: true, ...r };
   } catch (e) {
-    return { ok: false, reason: String((e as Error)?.message).startsWith('network') ? 'network' : 'no-backup' };
+    return { ok: false, reason: isUnreachable(e) ? 'network' : 'no-backup' };
   }
 }
 
