@@ -48,15 +48,24 @@ await test('one at a time, in the order removed', async () => {
   assert.deepEqual(sent, ['a', 'b']);
 });
 
-await test('429 and no answer are sent again, the wait doubling up to a minute, then starting over', async () => {
+await test('429 is sent again, the wait doubling up to a minute, then starting over', async () => {
   const { waits, sent, queue, send, wake } = setup();
-  queue.add('a', send('a', 429, 'offline', 429, 429, 429, 429, 204));
+  queue.add('a', send('a', 429, 429, 429, 429, 429, 429, 204));
   queue.add('b', send('b', 429, 204));
   await settle();
   for (let i = 0; i < 6; i++) await wake();
   assert.deepEqual(waits, [5000, 10000, 20000, 40000, 60000, 60000, 5000]);
   await wake();
   assert.deepEqual(sent, [...Array(7).fill('a'), 'b', 'b']);
+});
+
+await test('one that did not reach the relay is not sent again', async () => {
+  const { waits, sent, queue, send } = setup();
+  queue.add('a', send('a', 'offline', 204));
+  queue.add('b', send('b', 204));
+  await settle();
+  assert.deepEqual(sent, ['a', 'b']);
+  assert.deepEqual(waits, []);
 });
 
 await test('another refusal is not sent again', async () => {

@@ -1,6 +1,7 @@
 // Stamps I removed that the relay has not deleted yet. The relay limits how fast they can be deleted, so
-// they are sent one at a time, and one it refused as too fast (429), or that did not reach it, is sent again
-// after a wait: 5 seconds, then twice as long each time, at most a minute.
+// they are sent one at a time, and one it refused as too fast (429) is sent again after a wait: 5 seconds,
+// then twice as long each time, at most a minute. One that did not reach the relay is not sent again: another
+// device may add the same stamp back meanwhile, and the late deletion would remove its picture.
 // Kept in memory only: what is still waiting when the app is closed stays on the relay.
 
 const FIRST_WAIT_MS = 5_000;
@@ -18,7 +19,7 @@ export function createStampDeletes(alive: () => boolean, sleep: (ms: number) => 
     let wait = FIRST_WAIT_MS;
     while (waiting.size && alive()) {
       const [sha, send] = waiting.entries().next().value!;
-      const done = send().catch(() => 429);
+      const done = send().catch(() => 0);
       sending = { sha, done };
       const status = await done;
       sending = null;
