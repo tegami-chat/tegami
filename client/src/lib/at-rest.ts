@@ -296,6 +296,38 @@ export function removeSealed(key: string) {
   void writeRecords([[key, null]]).catch(() => {});
 }
 
+/** A name of the open account reads as empty from now on. What is stored under it stays as it is. */
+export function hideSealed(key: string) {
+  if (!cur || !mine(key)) return;
+  cur.cache.set(key, null);
+  cur.dirty.delete(key);
+}
+
+/**
+ * Writes one value in a write of its own, and says whether it is stored. Unlike a save, one that cannot be
+ * written is dropped: a value the device has no room for would otherwise take every later write with it.
+ */
+export async function saveAlone(key: string, json: string): Promise<boolean> {
+  const s = cur;
+  if (!s || !s.cache.has(key)) return false;
+  await flush(s);
+  let ok = false;
+  s.chain = s.chain.then(async () => {
+    try {
+      await underRecords(s.account, 'shared', async () => {
+        if (keysRemoved(s)) return;
+        await writeRecords([[key, await encryptWith(s.key, key, enc.encode(json))]]);
+        ok = true;
+      });
+    } catch {
+      // Storage full or unavailable.
+    }
+  });
+  await s.chain;
+  if (ok) s.cache.set(key, json);
+  return ok && cur === s;
+}
+
 // ---------- other tabs of the same browser ----------
 // Sealed names live only in each tab's memory, so a switch turned off in one tab would not
 // reach another open tab until it reloads. The names below (settings that gate what an AI or a

@@ -1597,21 +1597,17 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   // lists on the screen and its plain values on the device (adopt below), and nothing of it may go on.
   // A sealed record that the new key cannot read is removed; what it can read (kept from before
   // encryption) is put aside.
-  const startEmpty = useCallback(() => {
+  const startEmpty = useCallback(async () => {
     clearShown();
     clearLocal(scope);
     setRecoveryOn(false);
     // Nothing of an earlier account on this browser is synced either.
     ledgerRef.current = null;
-    remove(k('sync'));
-    remove(k('syncSent'));
-    remove(k('historyPending'));
-    const lists = ['contacts', 'groups', 'blocked', 'stamps', 'ai.permissions', 'ai.mark', 'noaiChats'];
-    setAside(scope, [...lists, 'messages']);
+    const lists = ['contacts', 'groups', 'blocked', 'stamps', 'ai.permissions', 'ai.mark', 'noaiChats', 'sync', 'syncSent', 'historyPending'];
     // What the new key cannot read is removed.
-    for (const name of lists) {
-      if (rawOf(k(name)) === null) remove(k(name));
-    }
+    const unreadable = lists.filter((name) => rawOf(k(name)) === null);
+    await setAside(scope, [...lists, 'messages']);
+    for (const name of unreadable) remove(k(name));
     for (const name of ['myName', 'noai', 'ai.stopped', 'ai.chatDefaults', 'stampsAt']) remove(k(name));
     sentNameRef.current = '';
   }, [clearShown]);
@@ -1770,7 +1766,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
           same = back.same;
           recovery = await adopt(back.bundle, sk, restored, wrap, same);
         } else {
-          startEmpty();
+          await startEmpty();
           // A new account gets a recovery code at once. The upload waits for the relay to know the account (the
           // pending flag), and the code is shown until the person says they kept it.
           const code = makeCode();
@@ -1837,7 +1833,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
           const back = takeBack(moved);
           same = back.same;
           recovery = await adopt(back.bundle, sk, restored, undefined, same);
-        } else startEmpty();
+        } else await startEmpty();
         scope.check();
         beginAccount(same);
         await flushAtRest();

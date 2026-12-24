@@ -7,7 +7,7 @@
 // ("tegami.vault", "tegami.messages" …), so nothing is moved or copied; an account added
 // later uses "tegami@<id>.vault" and so on. Only device-wide choices use fixed names.
 
-import { isSealedKey, removeSealed, saveSealed, sealedRaw } from './at-rest';
+import { hideSealed, isSealedKey, removeSealed, saveAlone, saveSealed, sealedRaw } from './at-rest';
 import { FIRST_ACCOUNT, isScopeClosed, keyFor, ScopeClosed } from './store-names';
 
 export { FIRST_ACCOUNT, isScopeClosed, keyFor, ScopeClosed };
@@ -154,15 +154,30 @@ export function watchKeySlot(scope: Scope) {
 
 /**
  * What a new account finds under its own names (kept from before encryption) is someone else's: it is put
- * away under one encrypted name, not removed. Nothing shows it, and it goes when the account is removed.
+ * away under one encrypted name. Nothing shows it, and it goes when the account is removed. A record is
+ * removed only once it is stored there; what there is no room for stays under its own name, unread.
  */
-export function setAside(scope: Scope, names: string[]) {
-  const aside = load<Record<string, unknown>>(scope.k('aside'), {});
-  for (const name of names) {
-    const value = load<unknown>(scope.k(name), undefined);
-    if (value === undefined) continue;
-    aside[name in aside ? `${name}@${Date.now()}` : name] = value;
-    scope.save(scope.k('aside'), aside);
-    scope.remove(scope.k(name));
+export async function setAside(scope: Scope, names: string[]) {
+  const found = names.flatMap((name) => {
+    const raw = rawOf(scope.k(name));
+    return raw === null ? [] : [{ name, raw }];
+  });
+  let aside = load<Record<string, unknown>>(scope.k('aside'), {});
+  // Before the first wait: nothing may read them meanwhile, and what the new account writes can be told apart.
+  for (const { name } of found) hideSealed(scope.k(name));
+  // The smallest first, so that one too large for what room there is does not keep the others from fitting.
+  for (const { name, raw } of found.sort((a, b) => a.raw.length - b.raw.length)) {
+    let next: Record<string, unknown>;
+    try {
+      next = { ...aside, [name in aside ? `${name}@${Date.now()}` : name]: JSON.parse(raw) };
+    } catch {
+      continue;
+    }
+    const kept = await saveAlone(scope.k('aside'), JSON.stringify(next));
+    scope.check();
+    if (!kept) continue;
+    aside = next;
+    // Written to since: that is the new account's.
+    if (rawOf(scope.k(name)) === null) scope.remove(scope.k(name));
   }
 }
