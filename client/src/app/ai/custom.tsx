@@ -4,7 +4,7 @@ import { Dialog, DialogLayer } from '@/components/dialog';
 import { ActionRow, LinkRow, SettingsPage, SettingsSection, TextRow } from '@/components/settings-ui';
 import { customSet, resetCustom } from '@/lib/ai-custom';
 import { useAiMark } from '@/lib/ai-mark';
-import { useAiPermissions } from '@/lib/ai-permissions';
+import { AI_SAVE_FAILED, useAiPermissions, useAiSaveFailed } from '@/lib/ai-permissions';
 import { useRefreshOnFocus } from '@/lib/focus-refresh';
 import { PageTitle, useGo } from '@/lib/page-nav';
 import { openChatInfo } from '@/lib/layout';
@@ -13,6 +13,7 @@ import { chatName, personName, useTegami } from '@/lib/tegami';
 /** The AIs and chats that decided for themselves, and the way to give them all back to the whole account. */
 export default function AiCustomScreen() {
   const p = useAiPermissions();
+  const failed = useAiSaveFailed();
   const m = useAiMark();
   const { contacts, groups } = useTegami();
   const [confirm, setConfirm] = useState(false);
@@ -47,7 +48,7 @@ export default function AiCustomScreen() {
       }>
       <PageTitle title="個別の設定" />
       {empty ? (
-        <SettingsSection first>
+        <SettingsSection first footer={failed && AI_SAVE_FAILED}>
           <TextRow>個別の設定はありません</TextRow>
         </SettingsSection>
       ) : (

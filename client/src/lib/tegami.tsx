@@ -96,7 +96,7 @@ import { isScopeClosed, keyFor, load, openScope, rawOf, save as saveDeviceWide, 
 import { DeviceKeyUnreadable } from './store-names';
 import { moveToDeviceVault, rewriteVault, saveKeyRecord } from './key-record';
 import { checkAtRest, closeAtRest, flushAtRest, heldText, holdAtRest, openAtRest, openedOwnRecords, type Held, peekStored, peekStoredLater, readStored, written , cancelledHere, cancelledStored, markCancelled, unmarkCancelled } from './at-rest';
-import { replaceAiPermissions, useAiPermissions } from './ai-permissions';
+import { replaceAiPermissions, useAiPermissionsNow } from './ai-permissions';
 import { adoptChatDefaults, chatDefaultsDone, freezeBeforeAccountChange, migrateChatDefaults } from './ai-chat-defaults';
 import { chatReadTable, onChatReadChanged, replaceChatReadTable } from './ai-optout';
 import { downloadHistory, uploadHistory } from './history';
@@ -752,7 +752,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const [groups, setGroups] = useState<Group[]>([]);
   const [blocked, setBlocked] = useState<string[]>([]);
   // What AI friends may do: moves with the account, and a change rewrites the recovery backup.
-  const aiPermissions = useAiPermissions();
+  const aiPermissions = useAiPermissionsNow();
   const aiMark = useAiMark();
   const [messages, setMessages] = useState<Message[]>([]);
   const [myName, setMyNameState] = useState('');

@@ -3,7 +3,7 @@ import { useLocalSearchParams } from 'expo-router';
 import { ActionRow, cardRow, LinkRow, SettingsPage, SettingsSection, ValueRow } from '@/components/settings-ui';
 import { choiceOf, aiMarkWanted, useAiMark } from '@/lib/ai-mark';
 import { AI_PEOPLE_WORDS, aiDraftSummary, aiPeopleCount, splitAiPeople } from '@/lib/ai-people';
-import { AI_LEVEL_SHORT, effectiveLevel, setAiLevel, setLevel, useAiPermissions } from '@/lib/ai-permissions';
+import { AI_LEVEL_SHORT, effectiveLevel, setAiLevel, setLevel, useAiPermissions, useAiSaveFailed, AI_SAVE_FAILED } from '@/lib/ai-permissions';
 import { liveOwner } from '@/lib/ai-owner';
 import { useAiAlive } from '@/lib/ai-alive';
 import { PageTitle, useBack, useGo } from '@/lib/page-nav';
@@ -26,6 +26,7 @@ export function MyAiScreen({ id }: { id?: string }) {
   const go = useGo();
   const back = useBack();
   const p = useAiPermissions();
+  const failed = useAiSaveFailed();
   const m = useAiMark();
   const { contacts, me, setMyAi, blocked, aiStopped } = useTegami();
   const contact = contacts.find((x) => x.pubkey === id);
@@ -66,7 +67,7 @@ export function MyAiScreen({ id }: { id?: string }) {
         <LinkRow label="AIが書いたと表示する" value={markValue} onPress={() => open('/ai/mark')} />
       </SettingsSection>
 
-      <SettingsSection>
+      <SettingsSection footer={failed && AI_SAVE_FAILED}>
         {!stopped && <ActionRow label="この友だちAIを止める" danger onPress={() => setAiLevel({ layer: 'ai', id }, 'none')} />}
         <ActionRow
           label="この友だちAIを外す"

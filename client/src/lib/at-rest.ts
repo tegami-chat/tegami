@@ -350,6 +350,8 @@ function announce(key: string, raw: string | null) {
 
 function touch(s: Session, key: string) {
   s.dirty.add(key);
+  // The AI switches are written at once: a page changed just after a press must not lose it.
+  if (KEY_NAME.exec(key)?.[1] === 'ai.permissions') return void flush(s);
   if (s.timer === undefined) s.timer = setTimeout(() => void flush(s), 0);
 }
 

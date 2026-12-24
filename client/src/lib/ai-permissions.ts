@@ -28,7 +28,7 @@
 import { useSyncExternalStore } from 'react';
 
 import { findContact, findMoney, findSecret } from './ai-screen';
-import { onSealedChange } from './at-rest';
+import { onSealedChange, written } from './at-rest';
 import { k, load, openScope, rawOf, save } from './storage';
 
 /** Actions, from the least to the most power. */
@@ -294,12 +294,39 @@ export function replaceAiPermissions(next: unknown) {
   put(cleanAiPermissions(next));
 }
 
+// The screens keep the old value until the new one is on the device, so that nothing looks saved
+// that a page change could still lose. The gate (getAiPermissions) uses the new one at once.
+let held: { key: string; value: AiPermissions; write: number } | null = null;
+let writes = 0;
+let failedKey: string | null = null;
+
+/** The text on a screen when the settings could not be written to the device. */
+export const AI_SAVE_FAILED = '設定を保存できませんでした。';
+
 function put(next: AiPermissions) {
   const key = k('ai.permissions');
+  const before = shownAiPermissions();
+  const write = ++writes;
   save(key, next);
   // Without storage (private mode) raw stays null and the switches live in memory.
   cache = { key, raw: rawOf(key), value: next };
+  held = { key, value: before, write };
+  void written(key).then((ok) => {
+    failedKey = ok ? null : key;
+    // A later change is still being written: it says when the screen moves on.
+    if (held?.write === write) held = null;
+    for (const l of listeners) l();
+  });
   for (const l of listeners) l();
+}
+
+/** The settings as the screens show them: written to the device, or failed to be. */
+export function shownAiPermissions(): AiPermissions {
+  return held && held.key === k('ai.permissions') ? held.value : getAiPermissions();
+}
+
+export function aiSaveFailed(): boolean {
+  return failedKey === k('ai.permissions');
 }
 
 function subscribe(l: () => void) {
@@ -313,7 +340,16 @@ function subscribe(l: () => void) {
 }
 
 export function useAiPermissions(): AiPermissions {
+  return useSyncExternalStore(subscribe, shownAiPermissions, shownAiPermissions);
+}
+
+/** For what the app does with the settings (not what it shows): the newest, written or not. */
+export function useAiPermissionsNow(): AiPermissions {
   return useSyncExternalStore(subscribe, getAiPermissions, getAiPermissions);
+}
+
+export function useAiSaveFailed(): boolean {
+  return useSyncExternalStore(subscribe, aiSaveFailed, aiSaveFailed);
 }
 
 export type Scope = { layer: 'all' } | { layer: 'ai' | 'friend'; id: string };
