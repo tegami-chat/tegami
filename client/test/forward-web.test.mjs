@@ -129,6 +129,9 @@ async function say(u, to, s) {
 /** Forwards the message with these words from the chat `from` to the friend shown as `target`. */
 async function forward(u, from, words, target) {
   await u.page.goto(`${ORIGIN}/chat/${from}`);
+  await u.page.getByText(words, { exact: true }).last().waitFor();
+  // Opened just after sending, a message can still be drawn as unsent, and that row has no menu.
+  await u.page.waitForFunction(() => !document.querySelector('[aria-label="未送信のメッセージ"]'));
   await u.page.getByText(words, { exact: true }).last().click({ button: 'right' });
   await button(u.page, '転送').click();
   await waitText(u.page, '転送先を選ぶ');
