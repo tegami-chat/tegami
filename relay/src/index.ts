@@ -1509,11 +1509,45 @@ export class Relay extends DurableObject<Env> {
   }
 
   async webSocketClose(ws: WebSocket, code: number) {
+    this.leave(ws);
     try {
       ws.close(code, 'closing');
     } catch {
       // already closed
     }
+  }
+
+  async webSocketError(ws: WebSocket) {
+    this.leave(ws);
+  }
+
+  // The connections logged in as each key. Memory only: read from the attachments when first needed after the
+  // relay wakes, then kept up to date at log in and at close.
+  private byKey?: Map<string, Set<WebSocket>>;
+
+  private connections(): Map<string, Set<WebSocket>> {
+    if (!this.byKey) {
+      this.byKey = new Map();
+      for (const ws of this.ctx.getWebSockets()) {
+        const key = (ws.deserializeAttachment() as Attachment)?.pubkey;
+        if (key) this.enter(key, ws);
+      }
+    }
+    return this.byKey;
+  }
+
+  private enter(key: string, ws: WebSocket) {
+    const set = this.byKey!.get(key);
+    if (set) set.add(ws);
+    else this.byKey!.set(key, new Set([ws]));
+  }
+
+  /** `ws` is no longer a connection of the key in its attachment. */
+  private leave(ws: WebSocket) {
+    const key = (ws.deserializeAttachment() as Attachment)?.pubkey;
+    if (!key) return;
+    const set = this.byKey?.get(key);
+    if (set?.delete(ws) && !set.size) this.byKey!.delete(key);
   }
 
   notice(ws: WebSocket, text: string) {
@@ -1540,6 +1574,8 @@ export class Relay extends DurableObject<Env> {
       ws.send(JSON.stringify(['OK', id, false, 'auth-required: invalid auth event']));
       return;
     }
+    // Logged in as another key before: it is not one of that key's any more.
+    if (att.pubkey && att.pubkey !== ev.pubkey) this.leave(ws);
     att.pubkey = ev.pubkey;
     att.authAt = Date.now();
     if (!this.makeRoom(att)) {
@@ -1557,6 +1593,7 @@ export class Relay extends DurableObject<Env> {
       att.subs = {};
       ws.serializeAttachment(att);
     }
+    this.enter(ev.pubkey, ws);
     ws.send(JSON.stringify(['OK', id, true, '']));
     this.stats.add('logins');
     void this.stats.addKey(ev.pubkey);
@@ -1566,7 +1603,8 @@ export class Relay extends DurableObject<Env> {
   private makeRoom(att: Attachment): boolean {
     const cap = att.t?.conns ?? MAX_CONNECTIONS_PER_KEY;
     const others: { ws: WebSocket; o: Attachment }[] = [];
-    for (const ws of this.ctx.getWebSockets()) {
+    // Only this key's connections are looked at, however many others are open.
+    for (const ws of this.connections().get(att.pubkey!) ?? []) {
       const o = ws.deserializeAttachment() as Attachment;
       if (ws.readyState === WebSocket.READY_STATE_OPEN && o?.pubkey === att.pubkey && o.challenge !== att.challenge) others.push({ ws, o });
     }
@@ -1575,6 +1613,7 @@ export class Relay extends DurableObject<Env> {
     others.sort((a, b) => (a.o.authAt ?? 0) - (b.o.authAt ?? 0));
     for (const { ws, o } of others.slice(0, others.length - cap + 1)) {
       try {
+        this.leave(ws);
         delete o.pubkey;
         o.subs = {};
         ws.serializeAttachment(o);
