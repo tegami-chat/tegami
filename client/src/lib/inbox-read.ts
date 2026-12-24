@@ -37,7 +37,13 @@ export function hearAnswer(h: { answered: () => void; failed: (why: string) => v
   };
 }
 
-export type Range = { since?: number; until?: number };
+/** `until_id`, with `until`: go on after that envelope. A relay that does not know it sends the whole second. */
+export type Range = { since?: number; until?: number; until_id?: string };
+
+/** The last envelope of an answer as the relay orders it: newest first, then by id within a second. */
+type Place = { at: number; id?: string };
+const further = (place: Place, e: { id: string; created_at: number }): Place =>
+  e.created_at < place.at || (e.created_at === place.at && e.id > (place.id ?? '')) ? { at: e.created_at, id: e.id } : place;
 
 export type Ask = {
   /** `since` of the subscription to open; undefined: everything. */
@@ -56,9 +62,10 @@ export type Ask = {
 export function inboxReading(clock: () => number = () => Math.floor(Date.now() / 1000)) {
   /**
    * The read that is not finished: its range starts at `since`, everything newer than `until` has been read
-   * (undefined: not even the first answer), and what arrived after `from` may not have been.
+   * (undefined: not even the first answer) up to the envelope `id` of that second, and what arrived after
+   * `from` may not have been.
    */
-  let left: { since?: number; until?: number; from: number } | null = { from: clock() };
+  let left: { since?: number; until?: number; id?: string; from: number } | null = { from: clock() };
   let waiting: (() => void)[] = [];
 
   return {
@@ -71,41 +78,51 @@ export function inboxReading(clock: () => number = () => Math.floor(Date.now() /
       // Unfinished from now on, until the end is seen.
       left ??= { since: from - WINDOW_SECONDS, from };
       const reached = left.until;
+      const reachedId = left.id;
       // Going on from a place further back: what came since that reading began is asked for first.
       const since = reached === undefined ? left.since : left.from - WINDOW_SECONDS;
       return {
         since,
         async read(head, page, opts) {
           /** Reads back from `until`. True at the end of the range. */
-          const walk = async (from: number | undefined, seen: Iterable<string>, until: number, keep: boolean) => {
+          const walk = async (from: number | undefined, seen: Iterable<string>, start: Place, keep: boolean) => {
             let end = false;
+            let place = start;
             await catchUp({
               seen: new Set(seen),
-              oldest: until,
+              oldest: start.at,
               past: true,
               ...opts,
               onEnd: () => (end = true),
               page: async (before) => {
-                const res = await page({ ...(from === undefined ? {} : { since: from }), until: before });
-                if (keep && left && res.closed === null && !opts.stopped()) for (const e of res.events) left.until = Math.min(left.until!, e.created_at);
+                const after = place.id !== undefined && place.at === before ? { until_id: place.id } : {};
+                const res = await page({ ...(from === undefined ? {} : { since: from }), until: before, ...after });
+                if (res.closed === null) {
+                  for (const e of res.events) place = further(place, e);
+                  if (keep && left && !opts.stopped()) {
+                    left.until = place.at;
+                    left.id = place.id;
+                  }
+                }
                 return res;
               },
             });
             return end && !opts.stopped();
           };
           if (opts.stopped() || !left) return false;
-          const oldest = Math.min(...head.map((e) => e.created_at));
+          const last = head.reduce(further, { at: Infinity });
           const ids = head.map((e) => e.id);
           if (reached === undefined) {
             // The first answer is the start of the unfinished read itself.
             if (head.length) {
-              left.until = oldest;
-              if (!(await walk(left.since, ids, oldest, true))) return false;
+              left.until = last.at;
+              left.id = last.id;
+              if (!(await walk(left.since, ids, last, true))) return false;
             }
           } else {
-            if (head.length && !(await walk(since, ids, oldest, false))) return false;
+            if (head.length && !(await walk(since, ids, last, false))) return false;
             left.from = from;
-            if (!(await walk(left.since, [], left.until!, true))) return false;
+            if (!(await walk(left.since, [], { at: reached, id: reachedId }, true))) return false;
           }
           left = null;
           for (const resolve of waiting.splice(0)) resolve();

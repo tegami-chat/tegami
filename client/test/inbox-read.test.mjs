@@ -26,7 +26,7 @@ const DAY = 86400;
 
 /** `refuse` returns why a REQ is refused; `size` is how many envelopes one answer holds; `silent` answers nothing. */
 async function relay() {
-  const r = { events: [], size: 2, refuse: null, silent: false, asked: [] };
+  const r = { events: [], size: 2, refuse: null, silent: false, untilId: false, asked: [] };
   const server = new WebSocketServer({ port: 0, host: '127.0.0.1' });
   await new Promise((ok) => server.on('listening', ok));
   server.on('connection', (ws) => {
@@ -39,6 +39,8 @@ async function relay() {
       if (why) return ws.send(JSON.stringify(['CLOSED', id, why]));
       r.events
         .filter((e) => (f.since === undefined || e.created_at >= f.since) && (f.until === undefined || e.created_at <= f.until))
+        // As relay.tegami.chat: until_id, with until, goes on after that envelope within its second.
+        .filter((e) => !(r.untilId && f.until_id && e.created_at === f.until && e.id <= f.until_id))
         .sort((a, b) => b.created_at - a.created_at || (a.id < b.id ? -1 : 1))
         .slice(0, r.size)
         .forEach((e) => ws.send(JSON.stringify(['EVENT', id, e])));
@@ -177,6 +179,30 @@ await test('a relay that says nothing is not an empty mailbox', async (r, pool) 
   pool.ensureRelay = async (u, o) => Object.assign(await ensure(u, o), { baseEoseTimeout: 300 });
   const res = await once(pool, r.url, { kinds: [1059] }, new Set(), 200);
   assert.equal(res.closed, 'no answer');
+});
+
+await test('a relay with until_id: a second that holds more than one answer is read whole', async (r, pool) => {
+  const second = NOW - 10 * DAY;
+  r.untilId = true;
+  r.events = [0, 1, 2, 3, 4].map((i) => note(second, `same${i}`)).concat(note(second - 100, 'older'));
+  const got = new Set();
+  assert.equal(await connect(await read(), pool, r.url, got), true);
+  assert.equal(got.size, 6, `read ${got.size} of 6`);
+});
+
+await test('a relay with until_id: reading stopped inside a second goes on inside it', async (r, pool) => {
+  const second = NOW - 10 * DAY;
+  r.untilId = true;
+  r.events = [0, 1, 2, 3, 4, 5].map((i) => note(second, `same${i}`));
+  let pages = 0;
+  r.refuse = (f) => (f.until !== undefined && ++pages > 1 ? 'error: not now' : null);
+  const reading = await read();
+  const got = new Set();
+  assert.equal(await connect(reading, pool, r.url, got), false);
+  assert.equal(got.size, 4, `read ${got.size} before the refusal`);
+  r.refuse = null;
+  assert.equal(await connect(reading, pool, r.url, got), true);
+  assert.equal(got.size, 6, `read ${got.size} of 6`);
 });
 
 console.log(failed ? `${failed} failed` : 'all passed');
