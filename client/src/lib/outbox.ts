@@ -413,6 +413,8 @@ export type FollowTab<M extends Bubble> = {
   stored: Set<string>;
   /** See followedOutbox. */
   sure: Set<string>;
+  /** Asked for by the person while it was waited for (retrySend). */
+  pressed?: Set<string>;
   /** How long to wait for the other tabs' turn before going on without it. */
   lockWait?: number;
   /** Waits until what was saved from this tab is written; false when it could not be. */
@@ -526,6 +528,8 @@ async function merge<M extends Bubble>(told: FollowNotice, tab: FollowTab<M>) {
       // another tab) says nothing yet. Leaving a group has no message, and sending it again does no harm.
       else if (box.some((o) => o.id === id && !o.ask) || item.peer.endsWith('#leave')) continue;
       else if (before === 'sent' || (row && !row.pending)) sent.push(id);
+      // Asked to be sent again during the wait: it goes, and is not asked about.
+      else if (tab.pressed?.has(id)) continue;
       else if (before === 'none' || !row) ask.add(id);
     }
     gone = [...gone, ...sent, ...erasedHere];
@@ -615,6 +619,8 @@ export type SendTab = {
   stored: Set<string>;
   /** See followedOutbox. What is returned here is added to it. */
   sure: Set<string>;
+  /** Asked for by the person while it was waited for (retrySend). */
+  pressed?: Set<string>;
   peek(name: 'outbox' | 'messages'): Promise<string | null>;
   peekRows?(): Promise<() => Promise<string | null>>;
   /** The stored outbox as just read. */
@@ -682,7 +688,7 @@ export async function lookBeforeSend(tab: SendTab): Promise<Unseen[]> {
       const row = list.find((m) => m.id === id);
       return { id, before: !row ? 'none' : row.pending ? 'pending' : 'sent' };
     });
-    for (const { id } of found) (tab.stored.delete(id), tab.sure.add(id));
+    for (const { id } of found) (tab.stored.delete(id), tab.sure.add(id), tab.pressed?.delete(id));
     return found;
   } catch {
     return [];

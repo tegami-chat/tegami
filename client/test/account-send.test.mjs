@@ -433,6 +433,7 @@ function screenTab(disk, box = [], rows = [], limits = {}) {
     deleted: { current: new Set() },
     cleared: { current: {} },
     sure: new Set(),
+    pressed: new Set(),
     ask: (ids) => t.keep(t.outbox.current.map((o) => (ids.includes(o.id) ? { ...o, ask: true } : o)), false),
     read: (list) => (t.there = list),
     keep: (list, write = true, others = []) => {
@@ -472,6 +473,7 @@ function screenTab(disk, box = [], rows = [], limits = {}) {
   // As retrySend() does.
   t.retry = (id) => {
     t.sure.add(id);
+    t.pressed.add(id);
     t.keep(t.outbox.current.map((o) => (o.id === id ? (({ ask: _, ...rest }) => rest)(o) : o)));
   };
   t.wait = O.unseenWait(
@@ -984,6 +986,19 @@ test('one retried here is sent although an older copy stored it as asked again',
   await t.flush();
   assert.equal(t.sent.includes('x'), true);
   assert.equal(t.outbox.current.find((o) => o.id === 'x').ask, undefined);
+  t.wait.close();
+});
+
+test('one asked to be sent again during its wait is not marked as to be asked about after it', async () => {
+  const shared = disk([item('x')], [message('x')]);
+  const t = screenTab(shared, [item('x')], [message('x')], short);
+  Object.assign(shared, disk());
+  await t.flush();
+  assert.equal(t.wait.held.has('x'), true);
+  t.retry('x'); // pressed while it waits
+  await sleep(600);
+  assert.equal(t.outbox.current[0].ask, undefined);
+  assert.equal(t.sent.includes('x'), true);
   t.wait.close();
 });
 
