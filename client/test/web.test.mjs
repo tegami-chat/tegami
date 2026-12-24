@@ -4788,6 +4788,47 @@ async function main() {
       await a.context.close();
     });
 
+    await test('AI opt-out: removing a friend and adding them again keeps 「AIに読ませない」 against an older card, also after a reload', async () => {
+      const a = await person(browser, 'あおい');
+      const sk = generateSecretKey();
+      const hex = getPublicKey(sk);
+      await devTrust(sk);
+      const link = `${ORIGIN}/i#${nip19.npubEncode(hex)}&n=${encodeURIComponent('テストB')}`;
+      await befriend(a, link);
+      const now = Math.floor(Date.now() / 1000);
+      const card = (noai, at) => nip59.wrapEvent({ kind: 10100, content: JSON.stringify({ name: 'テストB', noai }), tags: [['p', a.hex]], created_at: at }, sk, a.hex);
+      const newer = card(true, now);
+      let held = false;
+      await a.context.routeWebSocket(new RegExp(`localhost:${RELAY_PORT}`), (ws) => {
+        const server = ws.connectToServer();
+        server.onMessage((msg) => {
+          if (!held || !String(msg).includes(newer.id)) ws.send(msg);
+        });
+      });
+      const p = a.page;
+      const stored = () => p.evaluate((h) => !!JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').find((c) => c.pubkey === h)?.noai, hex);
+      await p.goto(ORIGIN + '/');
+      await waitOpen(p);
+      await relaySend(sk, newer);
+      await p.waitForFunction((h) => JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').some((c) => c.pubkey === h && c.noai), hex, { timeout: 15000 });
+      await goList(p, '友だち');
+      await p.getByText('テストB', { exact: true }).first().click({ button: 'right' });
+      await button(p, '削除').click();
+      await waitText(p, 'テストBを友だちから削除しますか？');
+      await button(p, '削除').click();
+      await waitText(p, '友だち（0）');
+      // From here the relay does not give the newer card again, so only what stayed on the device counts.
+      held = true;
+      await befriend(a, link);
+      await p.waitForFunction((h) => JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').some((c) => c.pubkey === h && c.noai), hex, { timeout: 15000 });
+      await p.goto(ORIGIN + '/');
+      await waitOpen(p);
+      await relaySend(sk, card(false, now - 100));
+      await p.waitForTimeout(3000);
+      assert(await stored(), 'an older card let their messages be read again');
+      await a.context.close();
+    });
+
     await test('AI opt-out: a 「AIに読ませない」 that arrives before I add the person is kept when I add them', async () => {
       const a = await person(browser, 'あおい');
       const sk = generateSecretKey();
