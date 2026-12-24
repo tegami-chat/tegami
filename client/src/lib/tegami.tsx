@@ -62,6 +62,7 @@ import {
   handledAsk,
   loadAiGroups,
   loadProposals,
+  proposalSent,
   markHandled,
   myAiMayRead,
   parseAiGroup,
@@ -1374,6 +1375,27 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
             return;
           }
           if (rumor.kind !== 14 && rumor.kind !== 15) return;
+          // My other device already sent what my AI asked: the same waiting message here goes. Looked at also
+          // when the chat was cleared since and the copy itself is not shown.
+          if (rumor.pubkey === me && rumor.kind === 14 && aiProposalsRef.current.length) {
+            const copy = chatMessage(rumor, { ...reader, cleared: {}, deleted: new Set() });
+            if (copy && !('waitFor' in copy)) {
+              const { peer: to, ai: marked } = copy.message;
+              const gone = proposalSent(aiProposalsRef.current, { to, text: rumor.content, at: rumor.created_at, ai: marked?.pubkey });
+              if (gone) {
+                // A copy without the mark names no AI: this device keeps the mark itself.
+                if (!marked) {
+                  const ai = contactsRef.current.find((c) => c.pubkey === gone.ai);
+                  rememberMarked(rumor.id, { pubkey: gone.ai, ...(ai?.model ? { model: ai.model } : {}), ...(ai?.name ? { name: ai.name } : {}) });
+                }
+                const sent = (x: AiProposal) => x.to === gone.to && x.text === gone.text && x.ai === gone.ai;
+                const left = aiProposalsRef.current.filter((x) => !sent(x));
+                aiProposalsRef.current = left;
+                saveProposals(left);
+                setAiProposals(left);
+              }
+            }
+          }
           const read = chatMessage(rumor, reader);
           if (!read) return;
           if ('waitFor' in read) {
@@ -1383,32 +1405,12 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
           }
           const { message: m, byAi } = read;
           const peer = m.peer;
-          let writtenByAi = m.ai;
           // An AI friend writing as itself: its owner's card, or none (concern 4).
           if (byAi && byAi.pubkey === rumor.pubkey && rumor.pubkey !== me) takeOwnerRef.current(rumor.pubkey, rumor.tags, rumor.created_at);
-          // My other device already sent what my AI asked: the same waiting message here goes. A copy
-          // without the mark names no AI, so the same words at the time the AI asked are the same send.
-          if (rumor.pubkey === me && rumor.kind === 14 && aiProposalsRef.current.length) {
-            const sent = (x: AiProposal) =>
-              x.to === peer && x.text === rumor.content && (writtenByAi ? x.ai === writtenByAi.pubkey : x.askAt === rumor.created_at);
-            const gone = aiProposalsRef.current.find(sent);
-            if (gone) {
-              if (!writtenByAi) {
-                const ai = contactsRef.current.find((c) => c.pubkey === gone.ai);
-                writtenByAi = { pubkey: gone.ai, ...(ai?.model ? { model: ai.model } : {}), ...(ai?.name ? { name: ai.name } : {}) };
-                rememberMarked(rumor.id, writtenByAi);
-              }
-              const left = aiProposalsRef.current.filter((x) => !sent(x));
-              aiProposalsRef.current = left;
-              saveProposals(left);
-              setAiProposals(left);
-            }
-          }
           if (isGroup(peer) && !gidOf(peer)) {
             const subject = rumor.tags.find((t) => t[0] === 'subject')?.[1]?.slice(0, 60);
             rememberGroup(peer, subject, rumor.pubkey);
           }
-          if (writtenByAi) m.ai = writtenByAi;
           addMessage(m);
           // Next time this envelope can be skipped. One from an AI also says which AI runs, so it is read every time.
           if (!byAi) {

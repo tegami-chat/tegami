@@ -135,4 +135,21 @@ test('the people my AI may answer: friends who are people, when the account, the
   assert.ok(A.ALLOW_RENEW < A.ALLOW_TTL);
 });
 
+test('a copy of my own message answers the waiting send it was made from', () => {
+  const p = (id, o) => ({ id, ai: AI, to: B, text: 'hi', at: 500, askAt: 400, ...o });
+  const list = [p('1'), p('2', { text: 'other' }), p('3', { to: C })];
+  // With the mark: the same AI. Without: the same words at the time the AI asked.
+  assert.equal(A.proposalSent(list, { to: B, text: 'hi', at: 900, ai: AI })?.id, '1');
+  assert.equal(A.proposalSent(list, { to: B, text: 'hi', at: 400 })?.id, '1');
+  assert.equal(A.proposalSent(list, { to: B, text: 'hi', at: 401 }), undefined);
+  assert.equal(A.proposalSent(list, { to: B, text: 'hi', at: 400, ai: C }), undefined);
+});
+
+// Where a copy is looked at is in lib/tegami.tsx, which does not load here: the order is read in its text.
+const app = (await import('node:fs')).readFileSync(new URL('../src/lib/tegami.tsx', import.meta.url), 'utf8');
+test('the window of a waiting send closes also when the copy is in a chat cleared since', () => {
+  const looked = app.indexOf('proposalSent(');
+  assert.ok(looked > 0 && looked < app.indexOf('const read = chatMessage(rumor, reader);'), 'looked at only after the cleared chat is left out');
+});
+
 console.log(`${n} passed`);
