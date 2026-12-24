@@ -108,13 +108,16 @@ export function earliestTimer(run: () => void) {
   };
 }
 
-/** `work`, given up only when nothing has moved for `ms`: `movedAt` says when something last did. */
-export function whileMoving<T>(work: Promise<T>, movedAt: () => number, ms: number): Promise<T> {
+/**
+ * `work`, given up when nothing has moved for `ms` (`movedAt` says when something last did), and after
+ * `most` in all even while things move.
+ */
+export function whileMoving<T>(work: Promise<T>, movedAt: () => number, ms: number, most = Infinity): Promise<T> {
   const began = Date.now();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const stuck = new Promise<never>((_, fail) => {
     const look = () => {
-      const left = Math.max(began, movedAt()) + ms - Date.now();
+      const left = Math.min(Math.max(began, movedAt()) + ms, began + most) - Date.now();
       if (left <= 0) return fail(new Error('inbox not read'));
       timer = setTimeout(look, left);
     };

@@ -307,6 +307,8 @@ const REPORT_TEXT = 2000;
 const MAX_DELETED_IDS = 500;
 /** A move gives up starting when the reading of the inbox has not moved for this long. */
 const INBOX_MS = 20_000;
+/** And when it is not over after this long, even while something keeps arriving. */
+const INBOX_MOST_MS = 3 * 60_000;
 /** When to go on reading the mailbox after a page was refused or did not come. */
 const UNREAD_RETRY_MS = 60_000;
 
@@ -4546,7 +4548,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     const unsent = () => starting.current > 0 || outbox.current.length > 0 || messagesRef.current.some((m) => m.pending);
     if (unsent()) throw new UnsentError();
     // What is already waiting at the relay goes into the history; without it the move does not start.
-    await whileMoving(inboxRead.current(), () => inboxMovedAt.current, INBOX_MS);
+    await whileMoving(inboxRead.current(), () => inboxMovedAt.current, INBOX_MS, INBOX_MOST_MS);
     scope.check();
     const sk = generateSecretKey();
     const newPub = getPublicKey(sk);

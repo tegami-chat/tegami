@@ -351,6 +351,11 @@ await test('waiting for the inbox: as long as it moves, given up when it stands 
   assert.equal(await whileMoving(work, () => moved, 200), 'read');
   clearInterval(beat);
   await assert.rejects(whileMoving(new Promise(() => {}), () => moved, 200), /inbox not read/);
+  // Something keeps arriving and the work never ends: given up at the limit for the whole wait.
+  const busy = setInterval(() => (moved = Date.now()), 50);
+  const never = whileMoving(new Promise(() => {}), () => moved, 200, 500).then(() => 'read', (e) => e.message);
+  assert.equal(await Promise.race([never, new Promise((ok) => setTimeout(() => ok('still waiting'), 1500))]), 'inbox not read');
+  clearInterval(busy);
 });
 
 await test('a page cut off with nothing new in it is not the end', async () => {
