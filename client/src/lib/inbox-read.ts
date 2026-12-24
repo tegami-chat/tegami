@@ -9,41 +9,56 @@ import { catchUp, type Page } from './catch-up';
 
 /** A later connection asks for this much: the time on an envelope is up to 2 days back. */
 const WINDOW_SECONDS = 3 * 86400;
-/** An end of answer reported after this long is the pool's time limit, not the relay's answer. */
+/** An answer is given up when the relay says nothing for this long, counted from the last envelope. */
 export const ANSWER_MS = 30_000;
+/** The pool's own time limit for the stored events of a subscription: long, so that ours comes first. */
+export const POOL_ANSWER_MS = 10 * 60_000;
 
 /**
  * Callbacks for one subscription of the pool. The pool reports the end of the stored events also when the
  * relay refused or could not be reached (before it calls `onclose`), and after its own time limit. `answered`
- * is called for the relay's own end only, `failed` otherwise. `late`: the time limit, so the subscription is
- * still open and nothing else will tell.
+ * is called for the relay's own end only, `failed` otherwise. `late`: nothing came for too long, so the
+ * subscription is still open and nothing else will tell. Call `beat` for every envelope.
  */
-export function hearAnswer(h: { answered: () => void; failed: (why: string, late?: boolean) => void; ms?: number }) {
+export function hearAnswer(h: { answered: () => void; failed: (why: string, late?: boolean) => void; ms?: number; poolMs?: number }) {
   const asked = Date.now();
-  let answered = false;
+  let done = false;
   let closed = false;
+  let quiet: ReturnType<typeof setTimeout> | undefined;
+  const end = (then: () => void) => {
+    if (done) return;
+    done = true;
+    clearTimeout(quiet);
+    then();
+  };
+  const beat = () => {
+    if (done) return;
+    clearTimeout(quiet);
+    quiet = setTimeout(() => end(() => h.failed('no answer', true)), h.ms ?? ANSWER_MS);
+  };
+  beat();
   return {
+    beat,
     oneose: () =>
       queueMicrotask(() => {
         if (closed) return;
         // 100ms: a timer may fire a little early by the clock.
-        if (Date.now() - asked >= (h.ms ?? ANSWER_MS) - 100) return h.failed('no answer', true);
-        answered = true;
-        h.answered();
+        if (Date.now() - asked >= (h.poolMs ?? POOL_ANSWER_MS) - 100) return end(() => h.failed('no answer', true));
+        end(h.answered);
       }),
     onclose: (reasons: { reason: string }[]) => {
       closed = true;
-      if (!answered) h.failed(reasons.map((r) => r.reason).join(' ') || 'closed');
+      end(() => h.failed(reasons.map((r) => r.reason).join(' ') || 'closed'));
     },
   };
 }
 
 /**
- * The callbacks of the app's own subscription: the envelopes of the first answer, then what to do. An answer
- * cut off by the time limit is the newest part of the whole one, so reading goes on from what arrived.
- * With nothing arrived, `again`. When the subscription is closed, the caller asks again by itself.
+ * The callbacks of the app's own subscription: the envelopes of the first answer, then what to do. `silent`:
+ * nothing came for too long while the connection stays open, so nothing else would ask again. When the
+ * subscription is closed, the caller asks again by itself.
  */
-export function hearFirst(h: { answered: (head: Page['events']) => void; again: () => void; ms?: number }) {
+export function hearFirst(h: { answered: (head: Page['events']) => void; silent: () => void; ms?: number }) {
   const head: Page['events'] = [];
   let answered = false;
   const heard = hearAnswer({
@@ -53,15 +68,13 @@ export function hearFirst(h: { answered: (head: Page['events']) => void; again: 
       h.answered(head.slice());
     },
     failed: (_why, late) => {
-      if (!late) return;
-      if (!head.length) return h.again();
-      answered = true;
-      h.answered(head.slice());
+      if (late) h.silent();
     },
   });
   return {
     onevent: (ev: Page['events'][number]) => {
       if (!answered) head.push({ id: ev.id, created_at: ev.created_at });
+      heard.beat();
     },
     oneose: heard.oneose,
     onclose: heard.onclose,

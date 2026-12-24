@@ -123,7 +123,7 @@ import { disablePush, enablePush, refreshPush, replaceSubscription, watchPushTok
 import { DEVICE_KIND, DEVICE_LOGOUT_KIND, DEVICE_REFRESH_MS, DEVICE_SHOW_SECONDS, deviceId, mergeDevice, parseDevice, parseLogout, thisDevice, type DeviceInfo } from './devices';
 import { SIGNAL_KIND, freshSignal, wrapQuiet, wrapSignal } from './signal';
 import type { Page } from './catch-up';
-import { ANSWER_MS, earliestTimer, hearAnswer, hearFirst, inboxReading, whileMoving, type Range } from './inbox-read';
+import { hearAnswer, hearFirst, inboxReading, POOL_ANSWER_MS, earliestTimer, whileMoving, type Range } from './inbox-read';
 import {
   BackupGoneError,
   type BackupRef,
@@ -1239,7 +1239,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     // The pool ends a subscription's stored events by itself after a few seconds. A large answer on a slow
     // network takes longer, and what had not come yet would count as not there (lib/inbox-read.ts).
     const ensureRelay = p.ensureRelay.bind(p);
-    p.ensureRelay = async (url, params) => Object.assign(await ensureRelay(url, params), { baseEoseTimeout: ANSWER_MS });
+    p.ensureRelay = async (url, params) => Object.assign(await ensureRelay(url, params), { baseEoseTimeout: POOL_ANSWER_MS });
     pool.current = p;
     const reading = inboxReading();
     inboxRead.current = () => reading.whenRead().then(() => new Promise<void>(afterThese));
@@ -1466,6 +1466,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
             onauth,
             onevent: (ev) => {
               events.push({ id: ev.id, created_at: ev.created_at });
+              heard.beat();
               take(ev);
             },
             ...heard,
@@ -1490,9 +1491,12 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
             });
           });
         },
-        // Nothing came in time and the connection stays open: nothing else would ask again.
-        again: () => {
-          if (!stopped()) openAfter(UNREAD_RETRY_MS);
+        // Given up: closed here (taken out first, so that its `onclose` does not ask again), and asked once more later.
+        silent: () => {
+          if (stopped()) return;
+          sub = null;
+          s.close();
+          openAfter(UNREAD_RETRY_MS);
         },
       });
       const s = p.subscribe(RELAYS, ask.since === undefined ? base : { ...base, since: ask.since }, {

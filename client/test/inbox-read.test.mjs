@@ -37,16 +37,23 @@ async function relay() {
       if (r.silent) return;
       const why = r.refuse?.(f);
       if (why) return ws.send(JSON.stringify(['CLOSED', id, why]));
+      // With `pace`, one envelope at a time, in one line for the whole connection.
+      const send = (m) => {
+        if (!r.pace) return ws.send(m);
+        ws.line = (ws.line ?? Promise.resolve()).then(
+          () => new Promise((ok) => setTimeout(() => ok(ws.readyState === 1 && ws.send(m)), r.pace)),
+        );
+      };
       r.events
         .filter((e) => (f.since === undefined || e.created_at >= f.since) && (f.until === undefined || e.created_at <= f.until))
         // As relay.tegami.chat: until_id, with until, goes on after that envelope within its second.
         .filter((e) => !(r.untilId && f.until_id && e.created_at === f.until && e.id <= f.until_id))
         .sort((a, b) => b.created_at - a.created_at || (a.id < b.id ? -1 : 1))
         .slice(0, r.size)
-        .forEach((e) => ws.send(JSON.stringify(['EVENT', id, e])));
+        .forEach((e) => send(JSON.stringify(['EVENT', id, e])));
       // A slow line: the end of the first answer does not come in time.
       if (r.slow && f.until === undefined) return;
-      ws.send(JSON.stringify(['EOSE', id]));
+      send(JSON.stringify(['EOSE', id]));
     });
   });
   r.url = `ws://127.0.0.1:${server.address().port}`;
@@ -207,39 +214,94 @@ await test('a relay with until_id: reading stopped inside a second goes on insid
   assert.equal(got.size, 6, `read ${got.size} of 6`);
 });
 
+/**
+ * The pool's time limit as the app sets it: far behind ours. Before it had its own name it was ours, `ms`.
+ * Returns the function it replaces.
+ */
+async function poolLimit(pool, ms) {
+  const { POOL_ANSWER_MS } = await import('../src/lib/inbox-read.ts');
+  const ensure = pool.ensureRelay.bind(pool);
+  pool.ensureRelay = async (u, o) => Object.assign(await ensure(u, o), { baseEoseTimeout: POOL_ANSWER_MS ? 60_000 : ms });
+  return ensure;
+}
+
 /** The app's own subscription: what `hearFirst` calls, after `after` ms of waiting. */
 async function first(pool, url, after = 700) {
   const { hearFirst } = await import('../src/lib/inbox-read.ts');
   const heard = { answered: [], again: 0 };
-  const ensure = pool.ensureRelay.bind(pool);
-  pool.ensureRelay = async (u, o) => Object.assign(await ensure(u, o), { baseEoseTimeout: 300 });
-  pool.subscribe([url], { kinds: [1059] }, hearFirst({ ms: 300, answered: (head) => heard.answered.push(head), again: () => heard.again++ }));
+  const ensure = await poolLimit(pool, 300);
+  pool.subscribe([url], { kinds: [1059] }, hearFirst({ ms: 300, answered: (head) => heard.answered.push(head), silent: () => heard.again++, again: () => heard.again++ }));
   await new Promise((r) => setTimeout(r, after));
   pool.ensureRelay = ensure;
   return heard;
 }
 
-await test('a first answer that never comes is asked again', async (r, pool) => {
+await test('a first answer that never comes: given up once, asked once more', async (r, pool) => {
   r.silent = true;
-  const heard = await first(pool, r.url);
+  const heard = await first(pool, r.url, 1000);
   assert.deepEqual([heard.answered.length, heard.again], [0, 1], `answered ${heard.answered.length}, asked again ${heard.again}`);
 });
 
-await test('a first answer cut off by the time limit: reading goes on from what arrived', async (r, pool) => {
-  r.events = [0, 1, 2, 3, 4, 5].map((i) => note(NOW - 10 * DAY - i * 100, `old${i}`));
+await test('an answer that stops half way: the subscription is closed once and asked once more', async (r, pool) => {
+  r.events = [0, 1, 2].map((i) => note(NOW - 10 * DAY - i * 100, `old${i}`));
+  r.size = 3;
   r.slow = true;
+  const heard = await first(pool, r.url, 1000);
+  assert.deepEqual([heard.answered.length, heard.again], [0, 1], `read on ${heard.answered.length}, asked again ${heard.again}`);
+});
+
+await test('closing a subscription stops its clock', async (r, pool) => {
+  r.silent = true;
+  const { hearFirst } = await import('../src/lib/inbox-read.ts');
+  let gaveUp = 0;
+  const sub = pool.subscribe([r.url], { kinds: [1059] }, hearFirst({ ms: 200, answered: () => {}, silent: () => gaveUp++, again: () => gaveUp++ }));
+  await new Promise((ok) => setTimeout(ok, 50));
+  sub.close();
+  await new Promise((ok) => setTimeout(ok, 400));
+  assert.equal(gaveUp, 0);
+});
+
+await test('a slow line that keeps delivering: the whole mailbox is read and the reading ends', async (r, pool) => {
+  // One line for all subscriptions of the connection, one envelope every 20 ms: 100 take 2 s, and the
+  // silence limit is 400 ms. What the relay has queued goes out before anything asked for later.
+  const { hearAnswer, hearFirst } = await import('../src/lib/inbox-read.ts');
+  r.events = Array.from({ length: 100 }, (_, i) => note(NOW - 10 * DAY - i * 100, `old${i}`));
+  r.size = 1000;
+  r.pace = 20;
+  await poolLimit(pool, 400);
   const reading = await read();
-  const ask = reading.ask();
-  const heard = await first(pool, r.url);
-  assert.equal(heard.answered.length, 1, `asked again ${heard.again}, read on ${heard.answered.length}`);
-  const got = new Set(heard.answered[0].map((e) => e.id));
-  const page = async (range) => {
-    const res = await once(pool, r.url, { kinds: [1059], ...range }, new Set());
-    for (const e of res.events) got.add(e.id);
-    return res;
-  };
-  assert.equal(await ask.read(heard.answered[0], page, { stopped: () => false }), true);
-  assert.equal(got.size, 6, `read ${got.size} of 6`);
+  const got = new Set();
+  const connectOnce = () =>
+    new Promise((resolve) => {
+      const ask = reading.ask();
+      const page = (range) =>
+        new Promise((answer) => {
+          const events = [];
+          const heard = hearAnswer({
+            ms: 400,
+            answered: () => (q.close(), answer({ events: events.slice(), closed: null })),
+            failed: (why, late) => {
+              if (late) q.close();
+              answer(late && events.length ? { events: events.slice(), closed: null, partial: true } : { events: [], closed: why });
+            },
+          });
+          const q = pool.subscribe([r.url], { kinds: [1059], ...range }, {
+            ...heard,
+            onevent: (e) => (events.push({ id: e.id, created_at: e.created_at }), got.add(e.id), heard.beat?.()),
+          });
+        });
+      const giveUp = () => (sub.close(), resolve(false));
+      const heard = hearFirst({ ms: 400, answered: (head) => void ask.read(head, page, { stopped: () => false }).then(resolve), silent: giveUp, again: giveUp });
+      const sub = pool.subscribe([r.url], { kinds: [1059] }, { ...heard, onevent: (e) => (got.add(e.id), heard.onevent(e)) });
+    });
+  const until = Date.now() + 8000;
+  let all = false;
+  while (!all && Date.now() < until) {
+    all = await Promise.race([connectOnce(), new Promise((ok) => setTimeout(() => ok(false), until - Date.now()))]);
+    if (!all) await new Promise((ok) => setTimeout(ok, 500));
+  }
+  assert.equal(all, true, `not read to the end in 8 s (${got.size} of 100 arrived)`);
+  assert.equal(got.size, 100);
 });
 
 await test('of two times to ask again, the earlier one stands', async () => {
