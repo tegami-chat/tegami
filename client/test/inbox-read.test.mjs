@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { register } from 'node:module';
 import { finalizeEvent, generateSecretKey } from 'nostr-tools/pure';
 import { SimplePool } from 'nostr-tools/pool';
-import { WebSocketServer } from 'ws';
+import WebSocket, { WebSocketServer } from 'ws';
 
 register(
   'data:text/javascript,' +
@@ -479,7 +479,18 @@ await test('after the account is closed, the connection is not closed or made an
 
 await test('open() while the library is stuck connecting again: asking goes on once the line is back', async (r) => {
   r.events = [note(NOW - 100, 'old')];
-  const pool = new SimplePool({ enableReconnect: true });
+  // The `ws` client: it reports a drop as a close only, so the library connects again by itself.
+  // A socket given up while connecting reports an error after its listeners are taken off.
+  class Socket extends WebSocket {
+    constructor(url) {
+      super(url);
+      this.on('error', () => {});
+    }
+  }
+  const pool = new SimplePool({ enableReconnect: true, websocketImplementation: Socket });
+  // The library connects again soon after a drop.
+  const ensure = pool.ensureRelay.bind(pool);
+  pool.ensureRelay = async (u, o) => Object.assign(await ensure(u, o), { resubscribeBackoff: [300] });
   const a = await app(r, pool);
   try {
     assert.ok(await until(() => a.got.has('old'), 3000), 'nothing read at first');
