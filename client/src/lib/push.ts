@@ -4,7 +4,7 @@
 // the relay. iPhone allows web notifications only for a web app added to the Home Screen.
 
 import { relayHttp, signedFetch } from './relay-http';
-import { otherAccountsHave } from './accounts';
+import { hasKey, otherAccountsHave } from './accounts';
 import { k, load, openScope, remove, save } from './storage';
 import type { NotificationTap } from './push-core';
 import { fromB64u } from './vault';
@@ -49,13 +49,22 @@ export async function enablePush(secret: Uint8Array): Promise<PushState> {
   if (!pushSupported()) return pushState();
   // The open account can change while this waits: keep to the one it started for.
   const saveAt = k('push');
+  // A switch of account is no reason to stop; the account leaving this device is.
+  const { id } = openScope();
+  const had = hasKey(id);
+  const gone = () => had && !hasKey(id);
   const permission = await Notification.requestPermission();
   if (permission !== 'granted') return permission === 'denied' ? 'denied' : 'off';
   const reg = await navigator.serviceWorker.register('/sw.js');
   await navigator.serviceWorker.ready;
   const { key } = (await (await fetch(`${relayHttp()}/push/key`)).json()) as { key: string };
   const sub = (await reg.pushManager.getSubscription()) ?? (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: fromB64u(key) }));
+  if (gone()) return pushState();
   await tellRelay('POST', sub.endpoint, secret, sub.toJSON?.().keys);
+  if (gone()) {
+    await tellRelay('DELETE', sub.endpoint, secret).catch(() => undefined);
+    return pushState();
+  }
   save(saveAt, sub.endpoint);
   return 'on';
 }

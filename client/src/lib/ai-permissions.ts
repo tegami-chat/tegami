@@ -28,8 +28,8 @@
 import { useSyncExternalStore } from 'react';
 
 import { findContact, findMoney, findSecret } from './ai-screen';
-import { onSealedChange } from './at-rest';
-import { k, load, openScope, rawOf, save } from './storage';
+import { onSealedChange, writeOutcome } from './at-rest';
+import { onAccountSwitch, k, load, openScope, rawOf, save } from './storage';
 
 /** Actions, from the least to the most power. */
 export const AI_ACTIONS = ['contacts', 'read', 'draft', 'send', 'autosend', 'otherAi'] as const;
@@ -289,17 +289,89 @@ export function aiWidened(prev: AiPermissions, next: AiPermissions, at = now()):
   return AI_LIMIT_KEYS.some((key) => b[key] > a[key]);
 }
 
+/**
+ * What both settings allow, for two copies of which neither is known to be the newer one: each switch takes
+ * the narrower value (of two time limits the one that ends first), a permission for another person's AI
+ * stays only when both have it, and each limit is the lower one. Asking each time against a time limit that
+ * still runs becomes off: either one alone would allow more than the other after, or before, the limit ends.
+ */
+export function narrowerAi(a: AiPermissions, b: AiPermissions, at = now()): AiPermissions {
+  // How much a switch allows: its level, then how long. Not set: off, or (follows) whatever the layer above says.
+  const rank = (v: SwitchValue | undefined, follows: boolean): [number, number] => {
+    if (v === undefined) return follows ? [2, Infinity] : [0, 0];
+    const l = level(v, at);
+    return [l, l !== 2 ? 0 : typeof v === 'object' ? v.until : Infinity];
+  };
+  const timed = (v: SwitchValue | undefined) => typeof v === 'object' && at < v.until;
+  // What is not set follows the layer above, as the gate reads it (decideAi), except on the account itself
+  // and, for a chat, sending without asking.
+  const switches = (x: Switches = {}, y: Switches = {}, layer: 'all' | 'ais' | 'friends') => {
+    const out: Switches = {};
+    for (const act of AI_ACTIONS) {
+      if ((x[act] === 'ask' && timed(y[act])) || (y[act] === 'ask' && timed(x[act]))) {
+        out[act] = false;
+        continue;
+      }
+      const follows = layer === 'ais' || (layer === 'friends' && act !== 'autosend');
+      const [lx, ux] = rank(x[act], follows);
+      const [ly, uy] = rank(y[act], follows);
+      // A set value rather than none when both allow the same.
+      const v = ly < lx || (ly === lx && uy < ux) || (ly === lx && uy === ux && x[act] === undefined) ? y[act] : x[act];
+      if (v !== undefined) out[act] = v;
+    }
+    return out;
+  };
+  const table = (field: 'ais' | 'friends') =>
+    Object.fromEntries(
+      [...new Set([...Object.keys(a[field]), ...Object.keys(b[field])])].map((id) => [id, switches(a[field][id], b[field][id], field)]),
+    );
+  const peerAis: AiPermissions['peerAis'] = {};
+  for (const [id, g] of Object.entries(a.peerAis)) if (b.peerAis[id]) peerAis[id] = { until: Math.min(g.until, b.peerAis[id].until) };
+  const la = aiLimits(a);
+  const lb = aiLimits(b);
+  const limits: Partial<AiLimits> = {};
+  for (const key of AI_LIMIT_KEYS) if (Math.min(la[key], lb[key]) !== DEFAULT_AI_LIMITS[key]) limits[key] = Math.min(la[key], lb[key]);
+  return cleanAiPermissions({ all: switches(a.all, b.all, 'all'), ais: table('ais'), friends: table('friends'), peerAis, limits });
+}
+
 /** Replaces every switch at once (an account moved or restored from another device). The log stays. */
 export function replaceAiPermissions(next: unknown) {
   put(cleanAiPermissions(next));
 }
 
+// The screens keep the old value until the new one is on the device, so that nothing looks saved
+// that a page change could still lose. The gate (getAiPermissions) uses the new one at once.
+let held: { key: string; value: AiPermissions; write: number } | null = null;
+let writes = 0;
+let failedKey: string | null = null;
+
+/** The text on a screen when the settings could not be written to the device. */
+export const AI_SAVE_FAILED = '設定を保存できませんでした。';
+
 function put(next: AiPermissions) {
   const key = k('ai.permissions');
+  const before = shownAiPermissions();
+  const write = ++writes;
   save(key, next);
   // Without storage (private mode) raw stays null and the switches live in memory.
   cache = { key, raw: rawOf(key), value: next };
+  held = { key, value: before, write };
+  void writeOutcome(key).then((ok) => {
+    failedKey = ok ? null : key;
+    // A later change is still being written: it says when the screen moves on.
+    if (held?.write === write) held = null;
+    for (const l of listeners) l();
+  });
   for (const l of listeners) l();
+}
+
+/** The settings as the screens show them: written to the device, or failed to be. */
+export function shownAiPermissions(): AiPermissions {
+  return held && held.key === k('ai.permissions') ? held.value : getAiPermissions();
+}
+
+export function aiSaveFailed(): boolean {
+  return failedKey === k('ai.permissions');
 }
 
 function subscribe(l: () => void) {
@@ -313,7 +385,16 @@ function subscribe(l: () => void) {
 }
 
 export function useAiPermissions(): AiPermissions {
+  return useSyncExternalStore(subscribe, shownAiPermissions, shownAiPermissions);
+}
+
+/** For what the app does with the settings (not what it shows): the newest, written or not. */
+export function useAiPermissionsNow(): AiPermissions {
   return useSyncExternalStore(subscribe, getAiPermissions, getAiPermissions);
+}
+
+export function useAiSaveFailed(): boolean {
+  return useSyncExternalStore(subscribe, aiSaveFailed, aiSaveFailed);
 }
 
 export type Scope = { layer: 'all' } | { layer: 'ai' | 'friend'; id: string };
@@ -424,6 +505,20 @@ export function setAiLevel(scope: Scope, lv: AiLevel, term: 'always' | 'today' |
   const values: Switches = {};
   for (const a of LEVEL_ACTIONS) values[a] = LEVEL_ON[lv].includes(a) ? on : false;
   setAiSwitches(scope, values);
+}
+
+/**
+ * A step or a term picked on the screen. Both are put together from the newest values, not from the ones on
+ * screen: those stay the old ones until written, and would bring back a permission just taken away.
+ */
+export function pickAiLevel(scope: Scope, lv: AiLevel) {
+  const p = getAiPermissions();
+  const own = setLevel(p, scope);
+  setAiLevel(scope, lv, own && own !== 'none' ? levelTerm(p, scope) : 'always');
+}
+export function pickAiTerm(scope: Scope, term: 'always' | 'today' | 'hour') {
+  const own = setLevel(getAiPermissions(), scope);
+  if (own) setAiLevel(scope, own, term);
 }
 
 /** Gives an AI or a friend back to the layer above: the four switches it set are taken away. */
@@ -603,6 +698,8 @@ export function untilFor(choice: 'hour' | 'today'): { until: number } {
 }
 
 let queue: Promise<unknown> = Promise.resolve();
+// A window left by the account before is closed as "no"; its answer() writes nothing by then.
+onAccountSwitch(() => asking?.answer('no'));
 
 /**
  * The gate with asking: decides the request and, when the user must answer, shows the

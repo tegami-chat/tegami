@@ -6,7 +6,7 @@
 import * as Notifications from 'expo-notifications';
 import { AppState, Platform } from 'react-native';
 
-import { accounts } from './accounts';
+import { accounts, hasKey } from './accounts';
 import { accountForTag, kindOfNotification, normalizeToken, notificationTimeMs, parseSaved, planRegistration, shownWhileOpen, stateFromPermission, tagOfNotification, type NotificationTap, type SavedPush } from './push-core';
 import { relayHttp, signedFetch } from './relay-http';
 import { k, keyFor, load, openScope, remove, save } from './storage';
@@ -49,12 +49,16 @@ async function register(secret: Uint8Array, given?: unknown) {
   // The open account can change while this waits: keep to the one it started for.
   const key = k('push');
   const before = parseSaved(load<unknown>(key, null));
+  const { id } = openScope();
+  const had = hasKey(id);
+  const gone = () => had && !hasKey(id);
   const token = normalizeToken(given ?? (await Notifications.getDevicePushTokenAsync()).data);
   if (!token) throw new Error('no push token');
   const plan = planRegistration(before, token);
+  if (gone()) return;
   await tellRelay('POST', plan.next, secret);
   // Turned off (or the account removed) meanwhile: undo.
-  if (before && !parseSaved(load<unknown>(key, null))) return forget(plan.next);
+  if (gone() || (before && !parseSaved(load<unknown>(key, null)))) return forget(plan.next);
   save(key, plan.next);
   if (plan.stale) await forget(plan.stale);
 }

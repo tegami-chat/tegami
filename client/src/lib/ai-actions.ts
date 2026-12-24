@@ -131,6 +131,17 @@ export function parsePeerAsk(content: string): { pubkey: string; name?: string; 
 /** askAt: when the AI asked (the sent message gets this time, so two devices build the same one). */
 export type AiProposal = { id: string; ai: string; to: string; text: string; at: number; askAt?: number };
 
+/**
+ * The waiting sends that a copy of my own message (from another of my devices) answers, and those left; null
+ * when it answers none. With the mark it names the AI, and the send is at the time the AI asked or later (an
+ * older copy of the same words is another send); a copy without it is at exactly that time.
+ */
+export function takeSent(list: AiProposal[], copy: { to: string; text: string; at: number; ai?: string }) {
+  const answers = (x: AiProposal) =>
+    x.to === copy.to && x.text === copy.text && (copy.ai ? x.ai === copy.ai && (x.askAt === undefined || copy.at >= x.askAt) : x.askAt === copy.at);
+  const gone = list.find(answers);
+  return gone ? { gone, left: list.filter((x) => !answers(x)) } : null;
+}
 export function loadProposals(now = Math.floor(Date.now() / 1000)): AiProposal[] {
   return load<AiProposal[]>(k('ai.proposals'), []).filter((p) => p && now - p.at < PROPOSAL_TTL);
 }

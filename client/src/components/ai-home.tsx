@@ -4,7 +4,7 @@ import { MenuSheet } from '@/components/menu-sheet';
 import { ActionRow, LinkRow, SettingsPage, SettingsSection, SwitchRow, cardRow } from '@/components/settings-ui';
 import { customTotal } from '@/lib/ai-custom';
 import { setAiMarkAll, useAiMark } from '@/lib/ai-mark';
-import { AI_LEVEL_SHORT, effectiveLevel, useAiPermissions } from '@/lib/ai-permissions';
+import { AI_LEVEL_SHORT, AI_SAVE_FAILED, effectiveLevel, useAiPermissions, useAiSaveFailed } from '@/lib/ai-permissions';
 import { useAiAlive } from '@/lib/ai-alive';
 import { useRefreshOnFocus } from '@/lib/focus-refresh';
 import { PHONE_AI_TAG, usePhoneAiName, usePhoneKeySaved } from '@/lib/phone-ai/ask';
@@ -38,6 +38,7 @@ export function AiHome({ othersAi = false }: { othersAi?: boolean }) {
   // In the settings of the desktop layout: friend AIs are added from the add-a-friend screen (the desktop app's own screen is the app settings' item).
   const inWindow = useInPageStack();
   const p = useAiPermissions();
+  const failed = useAiSaveFailed();
   const m = useAiMark();
   const { contacts, stopAi, aiStopped, resumeAi, seenAiWidened, myNoAi, setMyNoAi } = useTegami();
   const phoneKey = usePhoneKeySaved();
@@ -94,7 +95,7 @@ export function AiHome({ othersAi = false }: { othersAi?: boolean }) {
 
       {/* Hidden only when there is no AI of mine (not even the phone AI's key) and nothing is allowed: then there is nothing to stop. */}
       {(mine.length > 0 || phoneKey || level !== 'none' || aiStopped) && (
-        <SettingsSection>
+        <SettingsSection footer={failed && AI_SAVE_FAILED}>
           {aiStopped ? (
             <ActionRow label="すべての友だちAIを再開する" onPress={() => void resumeAi()} />
           ) : (

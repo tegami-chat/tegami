@@ -4,7 +4,7 @@
 
 import { chatsWithReadChoice, setChatReadChoice } from './ai-optout';
 import { resetAiMarkChoices, type AiMark } from './ai-mark';
-import { followAbove, type AiPermissions } from './ai-permissions';
+import { followAbove, getAiPermissions, type AiPermissions } from './ai-permissions';
 
 export type CustomSet = { ais: string[]; chats: string[] };
 
@@ -33,7 +33,9 @@ export function customTotal(p: AiPermissions, m: AiMark, tick = 0): number {
 }
 
 /** Gives every AI and every chat back to the whole account's settings. */
-export function resetCustom(p: AiPermissions) {
+export function resetCustom() {
+  // The newest, not what the screen shows: that stays behind until written.
+  const p = getAiPermissions();
   for (const id of Object.keys(p.ais)) followAbove({ layer: 'ai', id });
   for (const id of Object.keys(p.friends)) followAbove({ layer: 'friend', id });
   resetAiMarkChoices();

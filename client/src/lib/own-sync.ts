@@ -37,7 +37,7 @@
 // so two devices answering the same AI request with different settings send two different messages.
 // Its own section, so that a device on an older version ignores these entries and does not remove them.
 
-import { AI_ACTIONS, AI_LIMIT_KEYS, clampLimit, cleanAiPermissions, type AiLimits, type AiPermissions } from './ai-permissions';
+import { AI_ACTIONS, AI_LIMIT_KEYS, clampLimit, cleanAiPermissions, narrowerAi, type AiLimits, type AiPermissions } from './ai-permissions';
 import type { AiMark } from './ai-mark';
 import type { Contact, Group } from './tegami';
 
@@ -148,6 +148,14 @@ export function stampAll(ledger: Ledger | null, lists: AccountLists, at: number)
   return next ?? {};
 }
 
+/**
+ * A group deleted on this device, so that taking back an older backup here does not bring it back.
+ * Kept on this device only. Old groups get the same from stamp(); Tegami groups have no other entry.
+ */
+export function groupRemoved(ledger: Ledger | null, id: string, at: number): Ledger {
+  return { ...(ledger ?? {}), [`g:${id}`]: { at, local: true } };
+}
+
 /** Whether entry a wins over entry b: the later time, and on the same time a fixed order of the values. */
 function wins(a: Entry, b: Entry) {
   if (a.at !== b.at) return a.at > b.at;
@@ -175,7 +183,7 @@ export function materialize(ledger: Ledger, current: AccountLists): AccountLists
       .sort((x, y) => x[1].at - y[1].at);
   const contactValues = new Map(live('c:').map(([key, e]) => [key.slice(2), e.v as { n: string; p?: string; m?: string; y?: 1 }]));
   const contacts: Contact[] = [];
-  const contactOf = (pubkey: string, v: { n: string; p?: string; m?: string; y?: 1 }, avatar?: Contact['avatar'], noai?: true, owner?: Contact['owner'], self?: Contact['self'], profileName?: string, since?: number): Contact => ({
+  const contactOf = (pubkey: string, v: { n: string; p?: string; m?: string; y?: 1 }, avatar?: Contact['avatar'], noai?: true, owner?: Contact['owner'], self?: Contact['self'], profileName?: string, since?: number, about?: Contact['about']): Contact => ({
     pubkey,
     name: v.n,
     ...(since ? { since } : {}),
@@ -186,11 +194,12 @@ export function materialize(ledger: Ledger, current: AccountLists): AccountLists
     ...(noai ? { noai } : {}),
     ...(owner ? { owner } : {}),
     ...(self ? { self } : {}),
+    ...(about ? { about } : {}),
   });
   for (const c of current.contacts) {
     const v = contactValues.get(c.pubkey);
     if (!v) continue;
-    contacts.push(contactOf(c.pubkey, v, c.avatar, c.noai, c.owner, c.self, c.profileName, c.since));
+    contacts.push(contactOf(c.pubkey, v, c.avatar, c.noai, c.owner, c.self, c.profileName, c.since, c.about));
     contactValues.delete(c.pubkey);
   }
   // A friend added on another device carries no time of adding: the time of its entry is the time of
@@ -381,6 +390,58 @@ export function withDeviceOnly<T extends { contacts: Contact[]; groups: Group[];
     contacts: extra(device.contacts, moved.contacts, (c) => c.pubkey, (c) => `c:${c.pubkey}`).map((c) => (refused.has(c.pubkey) ? { ...c, noai: true as const } : c)),
     groups: extra(device.groups, moved.groups, (g) => g.id, (g) => `g:${g.id}`),
   };
+}
+
+/** What a device that already held the account has in its own records. */
+export type DeviceCopy = { contacts: Contact[]; groups: Group[]; blocked: string[]; ai: AiPermissions; stamps: { sha256: string }[]; ledger: Ledger | null };
+
+/**
+ * The backup of an account being restored on the device that already held it, joined with what the
+ * device has: the backup may be older. Friends, their names, blocks, AI switches and 「読ませない」 each
+ * take the newer of the two ledgers. What neither ledger records stays. When one side has no ledger,
+ * the backup stands (with what only the device has), with the blocks of both and the narrower AI switches.
+ */
+export function joinDevice<T extends { contacts: Contact[]; groups: Group[]; blocked?: string[]; ai?: AiPermissions; stamps?: { sha256: string }[]; sync?: unknown }>(
+  moved: T,
+  device: DeviceCopy,
+): T & { localMarks?: Ledger } {
+  const has = new Set((moved.stamps ?? []).map((s) => s.sha256));
+  const stamps = [...device.stamps.filter((s) => !has.has(s.sha256)), ...(moved.stamps ?? [])] as T['stamps'];
+  // What this device deleted and has not been given again, here or (the backup's entry is newer) on another
+  // device. The marks stay its own: they are not sent, so no other device loses a group by them.
+  const theirs = cleanEntries(moved.sync);
+  const joinedSince = (key: string, mark: Entry) => theirs[key]?.v !== undefined && theirs[key].at > mark.at;
+  const onDevice = new Set(device.groups.map((g) => g.id));
+  const localMarks = Object.fromEntries(
+    Object.entries(device.ledger ?? {}).filter(([key, e]) => key.startsWith('g:') && e.local && e.v === undefined && !onDevice.has(key.slice(2)) && !joinedSince(key, e)),
+  );
+  const kept = (groups: Group[]) => groups.filter((g) => !localMarks[`g:${g.id}`]);
+  const added = withDeviceOnly(moved, device);
+  const base = { ...added, groups: kept(added.groups), stamps, localMarks };
+  // Which side is newer cannot be told then: what either blocks stays blocked, and AI gets the less of the two.
+  // Marks of deleted groups alone say nothing about which side is newer.
+  if (!moved.sync || !device.ledger || !Object.keys(device.ledger).some((key) => !key.startsWith('g:')))
+    return { ...base, blocked: [...new Set([...(moved.blocked ?? []), ...device.blocked])], ai: narrowerAi(cleanAiPermissions(moved.ai), device.ai) };
+  // The recovery code stays the backup's (the 'r' entry).
+  const mine = Object.fromEntries(Object.entries(device.ledger).filter(([key]) => !/^[#r]/.test(key)));
+  const { ledger } = merge(theirs, mine);
+  const backupLists: AccountLists = { contacts: moved.contacts, groups: moved.groups, blocked: moved.blocked ?? [], ai: cleanAiPermissions(moved.ai) };
+  const deviceLists: AccountLists = { contacts: device.contacts, groups: device.groups, blocked: device.blocked, ai: device.ai };
+  // An item with no entry in either ledger counts as the oldest state: any removal wins over it.
+  for (const section of ['c', 'g', 'b', 'a'] as const)
+    for (const [key, v] of Object.entries({ ...flatten(section, backupLists), ...flatten(section, deviceLists) })) ledger[key] ??= { at: BASELINE_AT, v };
+  const union = <I>(mine: I[], listed: I[], id: (i: I) => string) => {
+    const old = new Map(listed.map((i) => [id(i), i]));
+    const have = new Set(mine.map(id));
+    return [...mine.map((i) => ({ ...old.get(id(i)), ...i })), ...listed.filter((i) => !have.has(id(i)))];
+  };
+  const lists = materialize(ledger, {
+    ...backupLists,
+    contacts: union(device.contacts, moved.contacts, (c) => c.pubkey),
+    groups: union(device.groups, moved.groups, (g) => g.id),
+  });
+  for (const [key, mark] of Object.entries(localMarks)) ledger[key] = mark;
+  return { ...base, contacts: lists.contacts, groups: kept(lists.groups), blocked: lists.blocked, ai: lists.ai, sync: shareable(ledger) };
 }
 
 /** The AI mark setting that a ledger carries (marked for everyone when it says nothing). */

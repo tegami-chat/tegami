@@ -317,5 +317,56 @@ test('a read that keeps failing fails the opening and writes nothing', async () 
   A.closeAtRest();
 });
 
+test('an opening that was overtaken moves nothing more', async () => {
+  const name = 'tegami@late0001.messages';
+  store.set(name, JSON.stringify([{ id: 'p', text: WORDS }]));
+  const early = A.openAtRest('late0001', SECRET);
+  A.closeAtRest();
+  await assert.rejects(early, /switched/);
+  assert.equal(raw(name), undefined, 'nothing written');
+  assert.ok(store.has(name), 'the plain copy stays, for the next opening');
+});
+
+test('an account removed while it was being opened stays removed', async () => {
+  const name = 'tegami@late0002.messages';
+  store.set(name, JSON.stringify([{ id: 'p', text: WORDS }]));
+  const early = A.openAtRest('late0002', SECRET);
+  const settled = early.catch(() => {});
+  await A.forgetAccountRecords('late0002', () => store.delete(name));
+  await settled;
+  assert.equal(raw(name), undefined, 'no record came back');
+  assert.ok(!A.atRestOpen('late0002'), 'not open');
+});
+
+// An opening can be overtaken between reading a record and dropping the plain copy of it: the account may
+// have been removed or another one asked for by then, and nothing more is written or removed.
+for (const [what, account, sealedBefore] of [['a record with a plain copy left over', 'late0003', true], ['a plain copy being moved in', 'late0004', false]]) {
+  test(`an opening overtaken while ${what} is read removes no plain copy`, async () => {
+    const name = `tegami@${account}.messages`;
+    if (sealedBefore) {
+      await A.openAtRest(account, SECRET);
+      S.setStorageAccount(account);
+      save(k('messages'), [{ id: 'sealed' }]);
+      await A.flushAtRest();
+      S.setStorageAccount('main');
+      A.closeAtRest();
+      assert.ok(raw(name), 'the record is there');
+    }
+    store.set(name, JSON.stringify([{ id: 'plain' }]));
+    const real = crypto.subtle.decrypt;
+    crypto.subtle.decrypt = (...args) => {
+      crypto.subtle.decrypt = real;
+      A.closeAtRest();
+      return real.apply(crypto.subtle, args);
+    };
+    try {
+      await assert.rejects(A.openAtRest(account, SECRET), /switched/);
+    } finally {
+      crypto.subtle.decrypt = real;
+    }
+    assert.ok(store.has(name), 'the plain copy was removed');
+  });
+}
+
 await chain;
 console.log(`${n} passed`);

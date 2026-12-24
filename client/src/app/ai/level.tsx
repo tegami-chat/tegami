@@ -9,9 +9,12 @@ import {
   followAbove,
   levelTerm,
   maxAiLevel,
-  setAiLevel,
+  pickAiLevel,
+  pickAiTerm,
   setLevel,
   useAiPermissions,
+  useAiSaveFailed,
+  AI_SAVE_FAILED,
   type AiLevel,
   type Scope,
 } from '@/lib/ai-permissions';
@@ -39,6 +42,7 @@ export default function AiLevelRoute() {
 
 export function AiLevelScreen({ layer, id }: { layer?: string; id?: string }) {
   const p = useAiPermissions();
+  const failed = useAiSaveFailed();
   const scope: Scope | null = layer === 'all' ? { layer: 'all' } : (layer === 'ai' || layer === 'friend') && id ? { layer, id } : null;
   if (!scope) return null;
 
@@ -56,7 +60,7 @@ export function AiLevelScreen({ layer, id }: { layer?: string; id?: string }) {
   })();
 
   function pick(lv: AiLevel) {
-    setAiLevel(scope!, lv, own && own !== 'none' ? term : 'always');
+    pickAiLevel(scope!, lv);
   }
 
   return (
@@ -64,7 +68,9 @@ export function AiLevelScreen({ layer, id }: { layer?: string; id?: string }) {
       <PageTitle title="AIに任せること" />
       <SettingsSection
         footer={
-          scope.layer !== 'all' && upTo.length < aiLevelsUpTo(maxAiLevel()).length
+          failed
+            ? AI_SAVE_FAILED
+            : scope.layer !== 'all' && upTo.length < aiLevelsUpTo(maxAiLevel()).length
             ? `すべての友だちAIが「${ABOVE[all]}」になっているため、これより先は選べません`
             : undefined
         }>
@@ -91,7 +97,7 @@ export function AiLevelScreen({ layer, id }: { layer?: string; id?: string }) {
               key={t.value}
               label={t.value === 'hour' && term === 'hour' && hourUntil ? `1時間だけ（${hhmm(hourUntil)}まで）` : t.label}
               selected={term === t.value}
-              onPress={() => setAiLevel(scope, own, t.value)}
+              onPress={() => pickAiTerm(scope, t.value)}
               testID={`term-${t.value}`}
             />
           ))}

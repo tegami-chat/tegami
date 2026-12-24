@@ -6,7 +6,8 @@
 // (`until` includes its own second), which is how the app knows the end was reached without being told.
 // When the relay says it is rate-limited (it gives each key a budget of rows), the app waits and asks again.
 
-export type Page = { events: { id: string; created_at: number }[]; closed: string | null };
+/** `partial`: cut off by a time limit, so these are only the newest of the answer. */
+export type Page = { events: { id: string; created_at: number }[]; closed: string | null; partial?: boolean };
 
 export type CatchUp = {
   /** Ids already handed to the app (the first answer); new ones are added as pages arrive. */
@@ -22,6 +23,13 @@ export type CatchUp = {
   maxPages?: number;
   /** Called when that stop was reached before the end of the mailbox. */
   onLimit?: () => void;
+  /** Called when the end of the mailbox was reached. Not called when the reading gives up. */
+  onEnd?: () => void;
+  /**
+   * For a relay that does not read `until_id`: a second that holds more than one answer is repeated for ever.
+   * With this, an answer of nothing new is followed by one question for what is older than that second.
+   */
+  past?: boolean;
   /** How long to wait after "rate-limited", and how many times in a row before giving up. */
   retryMs?: number;
   maxRetries?: number;
@@ -55,7 +63,16 @@ export async function catchUp(c: CatchUp): Promise<number> {
       if (e.created_at < oldest) oldest = e.created_at;
     }
     added += fresh;
-    if (!fresh) return added;
+    if (!fresh) {
+      // Cut off before anything new: the rest of this answer is not known.
+      if (res.partial) return added;
+      if (!c.past || !res.events.length) {
+        c.onEnd?.();
+        return added;
+      }
+      // The same envelopes again. Older ones may still be behind that second.
+      oldest -= 1;
+    }
   }
   c.onLimit?.();
   return added;

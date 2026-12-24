@@ -370,4 +370,178 @@ test('a restore on the same device keeps a friend\'s mark against AIs that only 
   assert.equal(S.withDeviceOnly(moved, device).contacts[0].noai, true);
 });
 
+// The device that held the account takes back a backup older than what it has.
+const back = (backup, device) => {
+  const moved = { myName: 'me', contacts: backup.lists.contacts, groups: [], blocked: backup.lists.blocked, ai: backup.lists.ai, stamps: backup.stamps ?? [], sync: S.ledgerForBundle(backup.ledger) };
+  return S.joinDevice(moved, { ...device.lists, stamps: device.stamps ?? [], ledger: device.ledger });
+};
+const x = { pubkey: X, name: 'えっくす' };
+const y = { pubkey: Y, name: 'わい' };
+const stopped = { ...EMPTY_AI, all: { send: false } };
+
+test('taking back an older backup: what was removed, blocked, stopped or renamed afterwards stays so', () => {
+  const then = lists({ contacts: [x, y] });
+  const backup = { lists: then, ledger: all(null, then, 1000) };
+  const now = lists({ contacts: [{ ...y, name: 'わいさん' }], blocked: [Z], ai: stopped, stopped: true });
+  const got = back(backup, { lists: now, ledger: all(all(backup.ledger, then, 1000), now, 2000) });
+  assert.deepEqual(got.contacts.map((c) => c.name), ['わいさん']);
+  assert.deepEqual(got.blocked, [Z]);
+  assert.equal(got.ai.all.send, false);
+  assert.equal(got.sync['p:stopped'][1], 1);
+});
+
+test('taking back a backup: a friend added again after the backup removed it stays', () => {
+  const removed = all(S.stamp(all(null, lists(), 1), 'c', lists({ contacts: [x] }), 500).ledger, lists(), 1000);
+  const now = lists({ contacts: [x] });
+  const got = back({ lists: lists(), ledger: removed }, { lists: now, ledger: S.stamp(removed, 'c', now, 2000).ledger });
+  assert.deepEqual(got.contacts.map((c) => c.pubkey), [X]);
+});
+
+test('taking back a backup: a friend only the device has, and one only the backup has, are both there', () => {
+  const backup = { lists: lists({ contacts: [x] }), ledger: all(null, lists({ contacts: [x] }), 1000) };
+  // The device's ledger has no entry for its friend.
+  const got = back(backup, { lists: lists({ contacts: [y] }), ledger: { '#c': { at: 0, local: true } } });
+  assert.deepEqual(got.contacts.map((c) => c.pubkey).sort(), [X, Y]);
+});
+
+test('taking back a backup: the stamps of both', () => {
+  const backup = { lists: lists(), ledger: all(null, lists(), 1000), stamps: [{ sha256: '1' }] };
+  const got = back(backup, { lists: lists(), ledger: null, stamps: [{ sha256: '2' }] });
+  assert.deepEqual(got.stamps.map((s) => s.sha256).sort(), ['1', '2']);
+});
+
+test('taking back a backup with no ledger on one side: blocks of both, and each AI permission the narrower', () => {
+  const soon = Math.floor(Date.now() / 1000) + 600;
+  const later = soon + 600;
+  const wide = {
+    all: { send: true, read: { until: later }, draft: true, contacts: { until: soon } },
+    ais: { [X]: { send: true, read: 'ask' } },
+    friends: { [Y]: { send: true, read: true }, [Z]: { read: true } },
+    peerAis: { [`${X}>${Y}`]: { until: later }, [`${X}>${Z}`]: { until: later } },
+    limits: { day: 500 },
+  };
+  const narrow = {
+    all: { send: false, read: { until: soon }, draft: 'ask', contacts: true },
+    ais: { [X]: { send: false } },
+    friends: { [Y]: { send: 'ask', read: true } },
+    peerAis: { [`${X}>${Y}`]: { until: soon } },
+    limits: { minute: 2 },
+  };
+  const want = {
+    all: { send: false, read: { until: soon }, draft: 'ask', contacts: { until: soon } },
+    ais: { [X]: { send: false, read: 'ask' } },
+    // A chat that only one side set: the other follows the account, so it stays.
+    friends: { [Y]: { send: 'ask', read: true }, [Z]: { read: true } },
+    peerAis: { [`${X}>${Y}`]: { until: soon } },
+    limits: { minute: 2 },
+  };
+  for (const [a, b] of [[wide, narrow], [narrow, wide]]) {
+    const backup = { lists: lists({ blocked: [X], ai: a }), ledger: all(null, lists(), 1000) };
+    const device = { lists: lists({ blocked: [Z], ai: b }), ledger: null };
+    for (const got of [back(backup, device), back({ ...backup, ledger: null }, { ...device, ledger: backup.ledger })]) {
+      assert.deepEqual([...got.blocked].sort(), [X, Z]);
+      assert.deepEqual(got.ai, want);
+    }
+  }
+});
+
+test('taking back a backup: every field of a friend and of a group stays', () => {
+  const file = { url: 'u', sha256: 's' };
+  const friend = { pubkey: X, name: 'えっくす', profileName: 'p', model: 'm', avatar: file, mine: true, noai: true, owner: { by: Y }, self: { model: 'm' }, about: { provider: 'p' }, since: 5 };
+  const group = { id: `${X},${Y}`, name: 'ぐる', members: [X, Y], mode: 'open', admins: [X], avatar: file, v: 2, vid: 'i', since: 3, past: [Z], left: true, note: 'n' };
+  const then = lists({ contacts: [friend], groups: [group] });
+  const ledger = all(null, then, 1000);
+  const moved = { contacts: [friend], groups: [group], blocked: [], ai: EMPTY_AI, sync: S.ledgerForBundle(ledger) };
+  const got = S.joinDevice(moved, { ...then, stamps: [], ledger });
+  assert.deepEqual(got.contacts, [friend]);
+  assert.deepEqual(got.groups, [group]);
+  // The same when a change of another device is merged in.
+  assert.deepEqual(S.materialize(ledger, then).contacts, [friend]);
+});
+
+test('taking back a backup: a group deleted here stays deleted, and no other device loses one', () => {
+  const tegami = { id: 'g-abc', gid: 'abc', name: 'ぐる', members: [X, Y] };
+  const old = { id: `${X},${Y}`, name: 'ふる', members: [X, Y] };
+  const then = lists({ groups: [tegami, old] });
+  const ledger = all(null, then, 1000);
+  const moved = { contacts: [], groups: [tegami, old], blocked: [], ai: EMPTY_AI, sync: S.ledgerForBundle(ledger) };
+  const mark = { at: 2000, local: true };
+  const device = { ...lists(), stamps: [], ledger: { ...ledger, 'g:g-abc': mark, [`g:${old.id}`]: mark } };
+  const got = S.joinDevice(moved, device);
+  assert.deepEqual(got.groups, [], 'a deleted group is back');
+  assert.ok(!(`g:${old.id}` in got.sync), 'the deletion is sent to the other devices');
+  assert.deepEqual(got.localMarks, { 'g:g-abc': mark, [`g:${old.id}`]: mark }, 'the next restore would bring them back');
+  // A group I was added to again since is on the device, and stays.
+  assert.deepEqual(S.joinDevice(moved, { ...device, groups: [tegami] }).groups, [tegami]);
+  // Without the backup's record of changes too.
+  assert.deepEqual(S.joinDevice({ ...moved, sync: undefined }, device).groups.filter((g) => g.gid), []);
+});
+
+test('the narrower AI settings: asking each time against a time limit that still runs is off', () => {
+  const at = 1000;
+  const a = { ...EMPTY_AI, all: { read: true }, friends: { [Y]: { read: 'ask' } } };
+  const b = { ...EMPTY_AI, all: { read: true } };
+  for (const got of [P.narrowerAi(a, b, at), P.narrowerAi(b, a, at)]) assert.deepEqual(got.friends[Y], { read: 'ask' }, 'a chat that set nothing follows the account');
+  const c = { ...EMPTY_AI, all: { read: { until: at + 100 } } };
+  const d = { ...EMPTY_AI, all: { read: 'ask' } };
+  for (const got of [P.narrowerAi(c, d, at), P.narrowerAi(d, c, at)]) assert.equal(got.all.read, false);
+});
+
+test('the narrower AI settings are never wider than either side, now or after the time limits', () => {
+  let seed = 12345;
+  const rand = (k) => {
+    seed = (seed * 48271) % 2147483647;
+    return seed % k;
+  };
+  const at = 100_000;
+  const values = [undefined, false, true, 'ask', { until: at - 100 }, { until: at + 100 }, { until: at + 200 }];
+  const switches = () => Object.fromEntries(P.AI_ACTIONS.map((a) => [a, values[rand(values.length)]]).filter(([, v]) => v !== undefined));
+  const side = () => ({
+    all: switches(),
+    ais: rand(2) ? { [X]: switches() } : {},
+    friends: rand(2) ? { [Y]: switches() } : {},
+    peerAis: rand(2) ? { [`${X}>${Z}`]: { until: at + 100 + rand(200) } } : {},
+  });
+  const rank = { deny: 0, ask: 1, allow: 2 };
+  for (let i = 0; i < 3000; i++) {
+    const a = side();
+    const b = side();
+    const got = P.narrowerAi(a, b, at);
+    for (const when of [at, at + 1000])
+      for (const action of P.AI_ACTIONS) {
+        const r = { ai: X, action, friend: Y, peer: { pubkey: Z }, content: { kind: 'text', text: 'はい' }, readOthers: false };
+        const may = (p) => rank[P.decideAi(p, r, () => true, when, 3).verdict];
+        assert.ok(may(got) <= Math.min(may(a), may(b)), `wider: ${action} at ${when - at}: ${JSON.stringify({ a, b, got })}`);
+      }
+  }
+});
+
+test('taking back a backup with only group marks in the ledger here: the same as no ledger', () => {
+  const backup = { lists: lists({ blocked: [X], ai: { ...EMPTY_AI, all: { read: true, send: true } } }), ledger: all(null, lists(), 1000) };
+  const got = back(backup, { lists: lists({ blocked: [Z], ai: { ...EMPTY_AI, all: { read: true } } }), ledger: { 'g:g-abc': { at: 2000, local: true } } });
+  assert.deepEqual([...got.blocked].sort(), [X, Z], 'a block is lost');
+  assert.deepEqual(got.ai.all, { read: true }, 'the wider switch came back');
+  assert.deepEqual(Object.keys(got.localMarks), ['g:g-abc']);
+});
+
+test('taking back a backup: a group joined again on another device after it was deleted here comes back', () => {
+  const group = { id: `${X},${Y}`, name: 'ふる', members: [X, Y] };
+  const moved = (at) => ({ contacts: [], groups: [group], blocked: [], ai: EMPTY_AI, sync: { [`g:${group.id}`]: [at, { n: group.name }] } });
+  const mark = { at: 2000, local: true };
+  // With the rest of a ledger on this device, and with the marks alone.
+  for (const ledger of [{ ...all(null, lists(), 1000), [`g:${group.id}`]: mark }, { [`g:${group.id}`]: mark }]) {
+    const device = { ...lists(), stamps: [], ledger };
+    const got = S.joinDevice(moved(3000), device);
+    assert.deepEqual(got.groups.map((g) => g.id), [group.id], 'the group joined again is hidden');
+    assert.deepEqual(got.localMarks, {});
+    assert.equal(got.sync[`g:${group.id}`][1].n, group.name);
+    for (const old of [1000, 2000]) {
+      const kept = S.joinDevice(moved(old), device);
+      assert.deepEqual(kept.groups, []);
+      assert.deepEqual(kept.localMarks, { [`g:${group.id}`]: mark });
+      if (ledger['#c']) assert.ok(!(`g:${group.id}` in kept.sync), 'the deletion is sent');
+    }
+  }
+});
+
 console.log(`${n} passed`);

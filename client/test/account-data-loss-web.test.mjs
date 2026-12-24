@@ -1177,6 +1177,36 @@ async function failedRestore(browser) {
   return { x, p, friend, xPub, fake, marks };
 }
 
+/** 暗号化の前の友だちの一覧だけが残り、鍵の記録が無い端末で、新しいアカウントを作る。 */
+async function newOverPlainLeftover(browser) {
+  const { page } = await newUser(browser);
+  const mark = 'テストまえのともだち';
+  await page.evaluate(
+    ({ pubkey, name }) => {
+      localStorage.setItem('tegami.contacts', JSON.stringify([{ pubkey, name }]));
+      localStorage.setItem('tegami.ai.phoneChat', JSON.stringify([{ id: name, text: name }]));
+      localStorage.setItem('tegami.strangerCards', JSON.stringify({ [pubkey]: { name } }));
+      localStorage.setItem('tegami.ai.apiKeys', JSON.stringify({ openai: 'test-not-a-key' }));
+    },
+    { pubkey: getPublicKey(generateSecretKey()), name: mark },
+  );
+  await page.reload();
+  await createPlain(page);
+  await page.reload();
+  await unlockIfAsked(page);
+  await sleep(1500);
+  const names = await page.evaluate(async () => {
+    await __tegamiStore.flush();
+    const own = ['contacts', 'ai.phoneChat', 'strangerCards', 'ai.apiKeys'].map((n) => __tegamiStore.getItem(`tegami.${n}`) || '').join();
+    return { contacts: __tegamiStore.getItem('tegami.contacts') || '', own, aside: __tegamiStore.getItem('tegami.aside') || '', plain: localStorage.getItem('tegami.aside') };
+  });
+  assert(!names.contacts.includes(mark) && !(await text(page)).includes(mark), '前の友だちが新しいアカウントに出る');
+  assert(!names.own.includes(mark), '前の人の記録が新しいアカウントから読める');
+  assert(!(names.own + names.aside).includes('test-not-a-key'), '前の人の API キーが残る');
+  assert(names.aside.includes(mark), '前の友だちが退避されていない');
+  assert(names.plain === null, '退避した物が平文で置かれている');
+}
+
 async function newAfterFailedRestore(browser, how) {
   const { x, p, friend, marks } = await failedRestore(browser);
   await p.unroute('**/backup/*');
@@ -1448,6 +1478,32 @@ async function historyOnSameDevice(browser) {
   assert(!after.texts.includes('後で消す手紙'), '消した手紙が戻った');
 }
 
+async function unlockOrShown(page, s) {
+  await page.waitForFunction((s) => document.body.innerText.includes('ロックを解除') || document.body.innerText.includes(s), s, { timeout: 15000 });
+  const lock = page.getByRole('button', { name: 'ロックを解除', exact: true });
+  if (await lock.isVisible()) await lock.click();
+  await waitText(page, s);
+}
+
+// 引っ越しを始めて、新しいアカウントを作る前にやめても、元の復旧コードは使える。
+async function moveCancelled(browser) {
+  const x = await newUser(browser, { prf: true });
+  const p = x.page;
+  await button(p, 'アカウントを作成').click();
+  const code = await codeShown(p);
+  await waitOpen(p);
+  await backupOf(code);
+  await p.goto(ORIGIN + '/settings/account');
+  await unlockOrShown(p, '新しいアカウントに引っ越す');
+  await button(p, '新しいアカウントに引っ越す').click();
+  await p.getByTestId('dialog').getByRole('button', { name: '引っ越す', exact: true }).click();
+  await waitText(p, '新しいアカウントに引っ越します', 60000);
+  await p.getByRole('button', { name: 'キャンセル', exact: true }).click();
+  await sleep(3000);
+  await backupOf(code);
+  await x.context.close();
+}
+
 async function main() {
   assert(CHROME, 'Google Chrome が見つからない。CHROME_PATH を指定する');
   for (const port of [RELAY_PORT, WEB_PORT]) assert(await portFree(port), `番地 ${port} は使われている。RELAY_PORT と WEB_PORT で変える`);
@@ -1474,6 +1530,7 @@ async function main() {
     await test('5c', '読み直してから作っても同じ', () => newAfterFailedRestore(browser, 'reload'));
     await test('5d', '復元の失敗の後に別のアカウントを受け取っても、前の物が入らない', () => otherAfterFailedRestore(browser));
     await test('5e', '復元の失敗の後に同じアカウントでやり直すと、全部戻る', () => sameAgainAfterFailedRestore(browser));
+    await test('8a', '暗号化の前の友だちの一覧だけが残る端末で作ったアカウントに、前の友だちが出ない', () => newOverPlainLeftover(browser));
     await test('1', '写真を上げている途中で切り替えても、B の保存は変わらず、A の写真は1回だけ届く', () => switchWhileSending(browser, 'upload'));
     await test('1b', '写真を小さくしている途中で切り替えても同じ', () => switchWhileSending(browser, 'shrink'));
     await test('1c', '2つのタブで開いていても、上げている途中の写真は相手に1通だけ届く', () => twoTabs(browser, false));
@@ -1484,6 +1541,7 @@ async function main() {
     await test('2b', 'パスキーを使わない新規作成をキャンセルしても、元のアカウントの鍵は変わらない', () => cancelPlainCreate(browser));
     await test('4', '端末の鍵へ移す時に保存できなくても、前の鍵は消えない', () => fullWhileMigrating(browser));
     await test('4b', '新しいアカウントの鍵が保存できなければ、開かない', () => fullWhileCreating(browser));
+    await test('9b', '引っ越しを始めてやめても、元の復旧コードの控えが残る', () => moveCancelled(browser));
     await test('3a', '引っ越し（通常）：手紙と写真が写り、古いアカウントが消える', () => moveNormal(browser));
     await test('3b', '引っ越し中のスタンプの PUT /stamp が中断されても、履歴は失われず、やり直せる', () => moveAborted(browser, 'upload'));
     await test('3c', '引っ越し中のスタンプの GET が中断されても、履歴は失われず、やり直せる', () => moveAborted(browser, 'download'));

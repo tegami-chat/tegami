@@ -21,6 +21,10 @@ globalThis.localStorage = {
   getItem: (k) => (store.has(k) ? store.get(k) : null),
   setItem: (k, v) => store.set(k, String(v)),
   removeItem: (k) => store.delete(k),
+  key: (i) => [...store.keys()][i] ?? null,
+  get length() {
+    return store.size;
+  },
 };
 
 const held = new Map();
@@ -164,7 +168,7 @@ test('an account opened again takes the send on its screen, keeping what is newe
   await open('aa000005', SECRET);
   save(k('messages'), [message('old', 1), message('newer', 5)]);
   await O.leaveSend(held, item('local:1'), message('local:1'));
-  assert.deepEqual(ids('messages'), ['old', 'newer']);
+  assert.deepEqual(ids('messages'), ['old', 'local:1', 'newer']);
   const got = [];
   const stop = O.receiveLateSends('aa000005', (i) => got.push(i.id) > 0);
   assert.deepEqual(got, ['local:1']);
@@ -429,6 +433,7 @@ function screenTab(disk, box = [], rows = [], limits = {}) {
     deleted: { current: new Set() },
     cleared: { current: {} },
     sure: new Set(),
+    pressed: new Set(),
     ask: (ids) => t.keep(t.outbox.current.map((o) => (ids.includes(o.id) ? { ...o, ask: true } : o)), false),
     read: (list) => (t.there = list),
     keep: (list, write = true, others = []) => {
@@ -468,6 +473,7 @@ function screenTab(disk, box = [], rows = [], limits = {}) {
   // As retrySend() does.
   t.retry = (id) => {
     t.sure.add(id);
+    t.pressed.add(id);
     t.keep(t.outbox.current.map((o) => (o.id === id ? (({ ask: _, ...rest }) => rest)(o) : o)));
   };
   t.wait = O.unseenWait(
@@ -983,6 +989,19 @@ test('one retried here is sent although an older copy stored it as asked again',
   t.wait.close();
 });
 
+test('one asked to be sent again during its wait is not marked as to be asked about after it', async () => {
+  const shared = disk([item('x')], [message('x')]);
+  const t = screenTab(shared, [item('x')], [message('x')], short);
+  Object.assign(shared, disk());
+  await t.flush();
+  assert.equal(t.wait.held.has('x'), true);
+  t.retry('x'); // pressed while it waits
+  await sleep(600);
+  assert.equal(t.outbox.current[0].ask, undefined);
+  assert.equal(t.sent.includes('x'), true);
+  t.wait.close();
+});
+
 test('a retry in another tab takes the mark off here too', async () => {
   const shared = disk([item('x')], [message('x')]);
   const t = screenTab(shared, [{ ...item('x'), ask: true }], [message('x')], short);
@@ -1122,5 +1141,184 @@ test('nothing is written back when the stored outbox cannot be read again', asyn
   assert.deepEqual(await storedMeanwhile(async () => { throw new Error('read'); }), ['z']);
 });
 
+// ---------- a send left behind that cannot be written at once ----------
+
+/** `fn` with no record taken by the storage. */
+async function full(fn) {
+  const set = localStorage.setItem;
+  localStorage.setItem = () => {
+    throw new Error('full');
+  };
+  try {
+    return await fn();
+  } finally {
+    localStorage.setItem = set;
+  }
+}
+
+test('a send left behind that could not be written is written once it can be', async () => {
+  const held = await started('dd000001');
+  await A.flushAtRest();
+  await open('bb000001', OTHER);
+  await full(() => O.leaveSend(held, item('local:1'), message('local:1')));
+  await sleep(2600);
+  await open('dd000001', SECRET);
+  assert.deepEqual(ids('messages'), ['old', 'local:1']);
+  assert.deepEqual(ids('outbox'), ['local:1']);
+});
+
+test('one not written yet goes to the screen of its account when that is opened', async () => {
+  const held = await started('dd000002');
+  await A.flushAtRest();
+  await open('bb000001', OTHER);
+  await full(() => O.leaveSend(held, item('local:1'), message('local:1')));
+  await open('dd000002', SECRET);
+  const got = [];
+  O.receiveLateSends('dd000002', (i) => got.push(i.id) > 0)();
+  assert.deepEqual(got, ['local:1']);
+});
+
+test('one that ends while its account is being opened is on the device before a screen takes it', async () => {
+  const held = await started('dd000003');
+  await A.flushAtRest();
+  await open('bb000001', OTHER);
+  A.closeAtRest();
+  setStorageAccount('dd000003');
+  const opened = A.openAtRest('dd000003', SECRET);
+  await O.leaveSend(held, item('local:1'), message('local:1'));
+  await opened;
+  await open('bb000001', OTHER); // closed again with no screen
+  await open('dd000003', SECRET);
+  assert.deepEqual(ids('messages'), ['old', 'local:1']);
+  assert.deepEqual(ids('outbox'), ['local:1']);
+});
+
+test('a photo that could not be kept is tried again before anything is added', async () => {
+  const held = await started('dd000004');
+  await A.flushAtRest();
+  await open('bb000001', OTHER);
+  let tries = 0;
+  await O.leaveSend(held, item('local:1'), message('local:1'), async () => {
+    if (!tries++) throw new Error('full');
+  });
+  await sleep(2600);
+  assert.equal(tries, 2);
+  await open('dd000004', SECRET);
+  assert.deepEqual(ids('outbox'), ['local:1']);
+});
+
+test('nothing is tried again for a removed account', async () => {
+  const held = await started('dd000005');
+  await A.flushAtRest();
+  await open('bb000001', OTHER);
+  await full(() => O.leaveSend(held, item('local:1'), message('local:1')));
+  await A.forgetAccountRecords('dd000005');
+  await sleep(2600);
+  assert.deepEqual([...store.keys()].filter((key) => key.includes('dd000005')), []);
+});
+
 await chain;
 A.closeAtRest();
+
+// ---------- entries cancelled ----------
+
+/** A screenTab that reads the marks (`marks`) as the screen does. */
+function markedTab(marks, ...args) {
+  const t = screenTab(...args);
+  t.cancelled = (list) => O.cancelledOf(list, async (wanted) => new Set(wanted.filter((id) => marks.has(id))));
+  return t;
+}
+
+test('a marked entry that a tab saved again, or was told of late, is not shown or sent', async () => {
+  const marks = new Set(['x']);
+  const t = markedTab(marks, disk([item('x'), item('y')], [message('x'), message('y')]), [item('x'), item('y')], [message('x'), message('y')]);
+  await t.take(opening('x', 'y'));
+  assert.deepEqual(t.outbox.current.map((o) => o.id), ['y']);
+  assert.deepEqual(t.rows.map((m) => m.id), ['y']);
+  await t.take(added('x'));
+  await t.flush();
+  assert.deepEqual(t.sent, ['y']);
+});
+
+test('a photo is known by the id it had before; marks that cannot be read in time stop nothing', async () => {
+  const list = [{ id: 'new', was: 'local:1' }, { id: 'other' }];
+  assert.deepEqual([...(await O.cancelledOf(list, async () => new Set(['local:1'])))], ['new']);
+  assert.deepEqual([...(await O.cancelledOf(list, never, 20))], []);
+  assert.deepEqual([...(await O.cancelledOf(list, async () => Promise.reject(new Error('read'))))], []);
+});
+
+test('a mark is one record each, is read back after opening again, and can be taken away', async () => {
+  await open('cc000001', SECRET);
+  A.markCancelled(['x']);
+  A.markCancelled(['y']);
+  assert.deepEqual([...(await A.cancelledStored(['x', 'y', 'z']))], ['x', 'y']);
+  assert.equal([...store.keys()].filter((key) => key.includes('cc000001.cancelled:')).length, 2);
+  await open('bb000001', OTHER);
+  assert.deepEqual([...(await A.cancelledStored(['x']))], []);
+  await open('cc000001', SECRET);
+  assert.equal(A.cancelledHere('x'), true);
+  A.unmarkCancelled(['x']); // asked for again
+  assert.deepEqual([...(await A.cancelledStored(['x', 'y']))], ['y']);
+  assert.equal(A.cancelledHere('x'), false);
+});
+
+test('a mark another tab wrote or took away is read from the device', async () => {
+  await open('cc000002', SECRET);
+  A.markCancelled(['x']);
+  await A.flushAtRest();
+  const name = [...store.keys()].find((key) => key.includes('cc000002.cancelled:x'));
+  const record = store.get(name);
+  A.unmarkCancelled(['x']);
+  await A.flushAtRest();
+  assert.equal(store.has(name), false);
+  store.set(name, record); // the other tab
+  assert.deepEqual([...(await A.cancelledStored(['x']))], ['x']);
+  store.delete(name);
+  assert.deepEqual([...(await A.cancelledStored(['x']))], []);
+});
+
+test('a mark that could not be written still holds in this tab', async () => {
+  await open('cc000003', SECRET);
+  const set = localStorage.setItem;
+  localStorage.setItem = () => {
+    throw new Error('full');
+  };
+  try {
+    A.markCancelled(['x']);
+    assert.deepEqual([...(await A.cancelledStored(['x']))], ['x']);
+  } finally {
+    localStorage.setItem = set;
+  }
+});
+
+test('marks older than 30 days go at the start, and all go with the account', async () => {
+  await open('cc000004', SECRET);
+  const now = Date.now;
+  Date.now = () => now() - 31 * 24 * 3600_000;
+  A.markCancelled(['old']);
+  Date.now = now;
+  A.markCancelled(['fresh']);
+  await A.flushAtRest();
+  await open('bb000001', OTHER);
+  await open('cc000004', SECRET);
+  await A.flushAtRest();
+  const left = () => [...store.keys()].filter((key) => key.includes('cc000004.cancelled:'));
+  assert.deepEqual(left().map((key) => key.split('cancelled:')[1]), ['fresh']);
+  A.closeAtRest();
+  await A.forgetAccountRecords('cc000004');
+  assert.deepEqual(left(), []);
+});
+
+test('without Web Locks the marks are still read', async () => {
+  const locks = navigator.locks;
+  Object.defineProperty(globalThis.navigator, 'locks', { configurable: true, value: undefined });
+  try {
+    const turn = await O.holdLock('tegami-follow:main', false, 2000);
+    await open('cc000005', SECRET);
+    A.markCancelled(['x']);
+    assert.deepEqual([...(await O.cancelledOf([item('x'), item('y')], A.cancelledStored))], ['x']);
+    await turn();
+  } finally {
+    Object.defineProperty(globalThis.navigator, 'locks', { configurable: true, value: locks });
+  }
+});

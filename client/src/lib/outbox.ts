@@ -10,7 +10,7 @@ import type { NostrEvent, EventTemplate } from 'nostr-tools/core';
 import type { SimplePool } from 'nostr-tools/pool';
 import type { finalizeEvent } from 'nostr-tools/pure';
 
-import { atRestOpen, changeClosed, heldGone, type Held } from './at-rest';
+import { atRestOpen, changeLeft, heldGone, type Held } from './at-rest';
 import { k, load, save } from './storage';
 
 export type Outgoing = {
@@ -178,6 +178,9 @@ export type OutboxChange = {
   gone: string[];
   cancelled?: string[];
   items?: { item: Outgoing; message?: { id: string; peer?: string; at: number } }[];
+  /** What is stored changed though the outbox did not: messages deleted or brought in, a friend moved. */
+  changed?: boolean;
+  moved?: { old: string; to: string };
 };
 
 /** How the message of an entry was stored when the entry was first missed. */
@@ -231,7 +234,7 @@ export function onPhotoTaken(take: (t: PhotoTaken) => void) {
 // next save drops it. Told only once it is written; what a tab takes in this way it does not tell again.
 
 export function announceOutbox(c: OutboxChange) {
-  if (!c.added.length && !c.gone.length) return;
+  if (!c.added.length && !c.gone.length && !c.changed) return;
   try {
     photos?.postMessage(c);
   } catch {
@@ -269,6 +272,24 @@ export function collectNotices() {
       taker = null;
     },
   };
+}
+
+/**
+ * Which of these entries or messages were cancelled, going by the marks on the device (lib/at-rest.ts), under
+ * their id or the one a photo had before. None when the marks cannot be read in time: sending does not stop for it.
+ */
+export async function cancelledOf(list: { id: string; was?: string }[], read: (ids: string[]) => Promise<ReadonlySet<string>>, wait = 2000): Promise<Set<string>> {
+  if (!list.length) return new Set();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const slow = new Promise<never>((_, no) => (timer = setTimeout(() => no(new Error('slow')), wait)));
+    const marked = await Promise.race([read(list.flatMap((o) => (o.was ? [o.id, o.was] : [o.id]))), slow]);
+    return new Set(list.filter((o) => marked.has(o.id) || (o.was && marked.has(o.was))).map((o) => o.id));
+  } catch {
+    return new Set();
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 type Skip = (x: { id: string; peer: string; at: number }) => boolean;
@@ -395,12 +416,16 @@ export type FollowTab<M extends Bubble> = {
   stored: Set<string>;
   /** See followedOutbox. */
   sure: Set<string>;
+  /** Asked for by the person while it was waited for (retrySend). */
+  pressed?: Set<string>;
   /** How long to wait for the other tabs' turn before going on without it. */
   lockWait?: number;
   /** Waits until what was saved from this tab is written; false when it could not be. */
   written(): Promise<boolean>;
   /** The `waited` entries are judged: what is saved from now on holds them again. */
   release?(ids: string[]): void;
+  /** Those of these that are marked as cancelled on this device (cancelledOf). */
+  cancelled?(list: { id: string; was?: string }[]): Promise<Set<string>>;
   /** What was judged is written, so these may wait again the next time they are missed. */
   settled?(ids: string[]): void;
 };
@@ -506,6 +531,8 @@ async function merge<M extends Bubble>(told: FollowNotice, tab: FollowTab<M>) {
       // another tab) says nothing yet. Leaving a group has no message, and sending it again does no harm.
       else if (box.some((o) => o.id === id && !o.ask) || item.peer.endsWith('#leave')) continue;
       else if (before === 'sent' || (row && !row.pending)) sent.push(id);
+      // Asked to be sent again during the wait: it goes, and is not asked about.
+      else if (tab.pressed?.has(id)) continue;
       else if (before === 'none' || !row) ask.add(id);
     }
     gone = [...gone, ...sent, ...erasedHere];
@@ -521,6 +548,12 @@ async function merge<M extends Bubble>(told: FollowNotice, tab: FollowTab<M>) {
     cancelled = [...(cancelled ?? []), ...left.filter((id) => !rows.has(id))];
   }
   ({ box, theirs } = withNoticed(box, theirs, items));
+  // What was cancelled leaves, whatever is stored and whether or not the word of it arrived.
+  const marked = (await tab.cancelled?.([...tab.outbox.current, ...box, ...theirs.filter((m) => m.pending)])) ?? new Set<string>();
+  if (!tab.alive()) return;
+  for (const id of marked) (tab.tookOut.add(id), tab.dropped.add(id), ask.delete(id));
+  box = box.filter((o) => !marked.has(o.id));
+  theirs = theirs.filter((m) => !marked.has(m.id));
   // From a tab that does not say what was cancelled, one still stored as waiting is not taken as sent.
   for (const id of gone) if (cancelled || !theirs.find((m) => m.id === id)?.pending) tab.tookOut.add(id);
   // What another tab deleted or cleared leaves this one too.
@@ -559,7 +592,9 @@ async function merge<M extends Bubble>(told: FollowNotice, tab: FollowTab<M>) {
   let writeRows = false;
   await tab.show(
     (prev) => {
-      const here = prev.filter((m) => !erased.has(m.id) && !(m.at <= (upTo[m.peer] ?? 0)));
+      const here = prev.filter(
+        (m) => !erased.has(m.id) && !marked.has(m.id) && !tab.deleted.current.has(m.id) && !(m.at <= (upTo[m.peer] ?? 0)) && !(!m.pending && m.at <= (tab.cleared.current[m.peer] ?? 0)),
+      );
       // What is not sent by itself shows so, with the buttons under it.
       return followedMessages(here, theirs, gone, skip, cancelled).map((m) => (ask.has(m.id) || (asked.has(m.id) && m.pending) ? { ...m, pending: 'unsent' } : m));
     },
@@ -572,7 +607,8 @@ async function merge<M extends Bubble>(told: FollowNotice, tab: FollowTab<M>) {
 
 async function showNoticed<M extends Bubble>(tab: FollowTab<M>, items: OutboxChange['items']) {
   const { box, theirs } = withNoticed<M>([], [], items);
-  const kept = box.filter((o) => !tab.dropped.has(o.id) && !tab.tookOut.has(o.id));
+  const marked = (await tab.cancelled?.(box)) ?? new Set<string>();
+  const kept = box.filter((o) => !marked.has(o.id) && !tab.dropped.has(o.id) && !tab.tookOut.has(o.id));
   const fresh = kept.filter((o) => !tab.outbox.current.some((mine) => mine.id === o.id));
   if (fresh.length) tab.keep([...tab.outbox.current, ...fresh].sort((a, b) => a.at - b.at), false);
   const rows = theirs.filter((m) => kept.some((o) => o.id === m.id));
@@ -588,6 +624,8 @@ export type SendTab = {
   stored: Set<string>;
   /** See followedOutbox. What is returned here is added to it. */
   sure: Set<string>;
+  /** Asked for by the person while it was waited for (retrySend). */
+  pressed?: Set<string>;
   peek(name: 'outbox' | 'messages'): Promise<string | null>;
   peekRows?(): Promise<() => Promise<string | null>>;
   /** The stored outbox as just read. */
@@ -655,7 +693,7 @@ export async function lookBeforeSend(tab: SendTab): Promise<Unseen[]> {
       const row = list.find((m) => m.id === id);
       return { id, before: !row ? 'none' : row.pending ? 'pending' : 'sent' };
     });
-    for (const { id } of found) (tab.stored.delete(id), tab.sure.add(id));
+    for (const { id } of found) (tab.stored.delete(id), tab.sure.add(id), tab.pressed?.delete(id));
     return found;
   } catch {
     return [];
@@ -794,13 +832,28 @@ const listOf = <T>(json: string | null): T[] => (json ? (JSON.parse(json) as T[]
 /**
  * Leaves a send in the account it began in, which is no longer on the screen: the outbox
  * entry and the message, sent when that account is open again. `keepPhoto` keeps the bytes
- * first; when it fails nothing is added (an entry without its photo could never be sent).
+ * first; nothing is added until it has (an entry without its photo could never be sent).
+ * What cannot be written stays in memory and is tried again until it is.
  */
 export async function leaveSend(held: Held, item: Outgoing, message: Shown, keepPhoto?: () => Promise<void>) {
-  if (heldGone(held)) return;
-  try {
-    if (keepPhoto) await keepPhoto(); // without one the change is queued at once
-    const result = await changeClosed(held, [
+  const account = held.account;
+  const left = { held, item, message };
+  let photoKept = !keepPhoto;
+  let waiting = false;
+  const forget = () => late.set(account, (late.get(account) ?? []).filter((w) => w !== left));
+  const wait = () => {
+    waiting = true;
+    if (!late.get(account)?.includes(left)) late.set(account, [...(late.get(account) ?? []), left]);
+  };
+  const onScreen = () => atRestOpen(account) && !!receivers.get(account)?.(item, message);
+  const deliver = async () => {
+    if (heldGone(held)) return forget();
+    if (!photoKept) {
+      await keepPhoto!(); // without one the change is queued at once
+      photoKept = true;
+    }
+    if (onScreen()) return forget();
+    const result = await changeLeft(held, [
       // The outbox first: without its message an entry is dropped, while a message without its
       // entry would look sent.
       ['outbox', (json) => {
@@ -812,16 +865,30 @@ export async function leaveSend(held: Held, item: Outgoing, message: Shown, keep
         return JSON.stringify(list.some((m) => m.id === message.id) ? list : [...list, message].sort((a, b) => a.at - b.at));
       }],
     ]);
-    // Written: nothing on a screen holds it, so the other tabs are told from here. Opened again meanwhile
+    if (result === 'gone') return forget();
+    // Written with nothing on a screen holding it, so the other tabs are told from here. Opened again
     // ('open'): the screen that takes it tells them.
-    if (result === 'written') announceOutbox({ account: held.account, added: [item.id], gone: [], cancelled: [], items: [{ item, message }] });
-    if (result !== 'open') return;
-    // Opened again meanwhile: its screen takes it, now or as soon as it has loaded.
-    if (atRestOpen(held.account) && receivers.get(held.account)?.(item, message)) return;
-    late.set(held.account, [...(late.get(held.account) ?? []), { held, item, message }]);
-  } catch {
-    // No room to keep it: there is nowhere left to say so, the account is not on the screen.
-  }
+    if (result === 'written') {
+      forget();
+      return announceOutbox({ account, added: [item.id], gone: [], cancelled: [], items: [{ item, message }] });
+    }
+    // Stored already; its screen takes it, now or as soon as it has loaded.
+    if (onScreen()) return forget();
+    wait();
+  };
+  const again = async (failures: number): Promise<void> => {
+    // Taken by a screen meanwhile.
+    if (waiting && !late.get(account)?.includes(left)) return;
+    try {
+      await deliver();
+    } catch {
+      if (heldGone(held)) return void forget();
+      if (photoKept) wait();
+      const timer = setTimeout(() => void again(failures + 1), backoff(failures));
+      (timer as { unref?: () => void }).unref?.(); // the tests end without waiting for it
+    }
+  };
+  if (!heldGone(held)) await again(1);
 }
 
 /** Registers the loaded screen of an account, and hands it what came in before. Returns the way to stop. */
@@ -843,7 +910,7 @@ export function backoff(failures: number) {
 type Auth = (t: EventTemplate) => Promise<ReturnType<typeof finalizeEvent>>;
 
 /** Sends one envelope. True when at least one relay accepted it. Never throws. */
-export async function publishOne(pool: SimplePool, relays: string[], wrap: NostrEvent, onauth: Auth | undefined, ms = 15_000) {
+export async function publishOne(pool: SimplePool, relays: string[], wrap: NostrEvent, onauth: Auth | undefined, ms = 15_000, heard?: (why: unknown) => void) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const sent = Promise.any(pool.publish(relays, wrap, { onauth }));
@@ -852,9 +919,37 @@ export async function publishOne(pool: SimplePool, relays: string[], wrap: Nostr
     });
     await Promise.race([sent, late]);
     return true;
-  } catch {
+  } catch (e) {
+    heard?.(e);
     return false;
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** publishOne, and `note` that it went: only when a relay took it, so one that did not go is sent again. */
+export async function publishNoted(pool: SimplePool, relays: string[], wrap: NostrEvent, onauth: Auth | undefined, note: () => void, ms?: number) {
+  if (await publishOne(pool, relays, wrap, onauth, ms)) note();
+}
+
+/** What the relay takes in one message (max_message_length). Over it there is no OK, only a NOTICE. */
+const MAX_MESSAGE = 128 * 1024;
+
+/** True when one of these envelopes can never reach the relay. Its JSON is ASCII but for tags. */
+export function tooLarge(wraps: NostrEvent[]) {
+  return wraps.some((w) => JSON.stringify(['EVENT', w]).length > MAX_MESSAGE);
+}
+
+/**
+ * publishOne, for an envelope kept in the outbox. 'never': the same envelope would be refused again
+ * (too large, or the relay calls it invalid). Anything else that fails is tried again later.
+ */
+export async function publishKept(pool: SimplePool, relays: string[], wrap: NostrEvent, onauth: Auth | undefined, ms?: number): Promise<'sent' | 'later' | 'never'> {
+  if (tooLarge([wrap])) return 'never';
+  let reasons: unknown[] = [];
+  const heard = (e: unknown) => {
+    reasons = e instanceof AggregateError ? e.errors : [e];
+  };
+  if (await publishOne(pool, relays, wrap, onauth, ms, heard)) return 'sent';
+  return reasons.length && reasons.every((e) => e instanceof Error && e.message.startsWith('invalid:')) ? 'never' : 'later';
 }

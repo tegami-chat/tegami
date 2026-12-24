@@ -23,6 +23,16 @@ export const MAX_HISTORY_PARTS = 4;
 
 export type History = { messages: Message[]; cleared: Record<string, number>; deleted: string[] };
 
+/**
+ * The ids deleted here with those deleted elsewhere, at most `max`: what only the others have goes first, so
+ * that what was deleted here last is the last to fall out.
+ */
+export function joinDeleted(mine: Iterable<string>, others: string[][], max: number) {
+  const own = new Set(mine);
+  const theirs = new Set(others.flat().filter((id) => !own.has(id)));
+  return [...theirs, ...own].slice(-max);
+}
+
 const HEX = /^[0-9a-f]{64}$/;
 
 /**

@@ -66,6 +66,8 @@ export const SEALED_NAMES: readonly string[] = [
   'moves',
   'ai.allowSent',
   'ai.stopTold',
+  // What a new account found under its own names (storage.ts setAside).
+  'aside',
 ];
 const SEALED = new Set(SEALED_NAMES);
 
@@ -191,7 +193,56 @@ type Session = {
   chain: Promise<void>;
   /** How often the account's records had been removed when it was opened (see gone()). */
   born: number;
+  /** A key of the account has been seen on this device. */
+  keyed: boolean;
 };
+
+/** The names a key of an account is kept under. All of them gone: the account was removed from this device. */
+export const KEY_NAMES = ['vault', 'device', 'account'];
+
+/**
+ * Whether another tab or view removed the account from this device: a key was seen and now none is there.
+ * False when that cannot be read, and for an account whose key is not saved yet.
+ */
+function keysRemoved(s: Session) {
+  try {
+    const ls = globalThis.localStorage;
+    if (!ls) return false;
+    if (KEY_NAMES.some((n) => ls.getItem(keyFor(s.account, n)) != null)) {
+      s.keyed = true;
+      return false;
+    }
+    return s.keyed;
+  } catch {
+    return false;
+  }
+}
+
+const RECORDS_WAIT_MS = 5000;
+
+/**
+ * Runs `work` under the lock that keeps a write and a removal of an account's records apart, across tabs.
+ * Writes share it. Without Web Locks, or when it is not granted in time, `work` runs all the same.
+ */
+async function underRecords<T>(account: string, mode: 'shared' | 'exclusive', work: () => Promise<T>): Promise<T> {
+  const locks = globalThis.navigator?.locks;
+  if (!locks) return work();
+  let ran: Promise<T> | undefined;
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), RECORDS_WAIT_MS);
+  try {
+    await locks.request(`tegami-records:${account}`, { mode, signal: stop.signal }, async () => {
+      clearTimeout(timer);
+      ran = work();
+      await ran;
+    });
+  } catch {
+    // Not granted; an error of `work` itself is passed on below.
+  } finally {
+    clearTimeout(timer);
+  }
+  return ran ?? work();
+}
 
 let cur: Session | null = null;
 let opening: { account: string; fingerprint: string; promise: Promise<void> } | null = null;
@@ -243,6 +294,38 @@ export function removeSealed(key: string) {
     return;
   }
   void writeRecords([[key, null]]).catch(() => {});
+}
+
+/** A name of the open account reads as empty from now on. What is stored under it stays as it is. */
+export function hideSealed(key: string) {
+  if (!cur || !mine(key)) return;
+  cur.cache.set(key, null);
+  cur.dirty.delete(key);
+}
+
+/**
+ * Writes one value in a write of its own, and says whether it is stored. Unlike a save, one that cannot be
+ * written is dropped: a value the device has no room for would otherwise take every later write with it.
+ */
+export async function saveAlone(key: string, json: string): Promise<boolean> {
+  const s = cur;
+  if (!s || !s.cache.has(key)) return false;
+  await flush(s);
+  let ok = false;
+  s.chain = s.chain.then(async () => {
+    try {
+      await underRecords(s.account, 'shared', async () => {
+        if (keysRemoved(s)) return;
+        await writeRecords([[key, await encryptWith(s.key, key, enc.encode(json))]]);
+        ok = true;
+      });
+    } catch {
+      // Storage full or unavailable.
+    }
+  });
+  await s.chain;
+  if (ok) s.cache.set(key, json);
+  return ok && cur === s;
 }
 
 // ---------- other tabs of the same browser ----------
@@ -301,6 +384,8 @@ function announce(key: string, raw: string | null) {
 
 function touch(s: Session, key: string) {
   s.dirty.add(key);
+  // The AI switches are written at once: a page changed just after a press must not lose it.
+  if (KEY_NAME.exec(key)?.[1] === 'ai.permissions') return void flush(s);
   if (s.timer === undefined) s.timer = setTimeout(() => void flush(s), 0);
 }
 
@@ -316,10 +401,17 @@ function flush(s: Session): Promise<void> {
   const values = names.map((n) => [n, s.cache.get(n) ?? null] as const);
   s.chain = s.chain.then(async () => {
     try {
-      const entries: [string, SealedRecord | null][] = [];
-      for (const [n, v] of values) entries.push([n, v === null ? null : await encryptWith(s.key, n, enc.encode(v))]);
-      await writeRecords(entries);
-      for (const [n] of values) s.failed.delete(n);
+      await underRecords(s.account, 'shared', async () => {
+        // Removed by another tab: nothing is written back.
+        if (keysRemoved(s)) {
+          for (const [n] of values) s.failed.add(n);
+          return;
+        }
+        const entries: [string, SealedRecord | null][] = [];
+        for (const [n, v] of values) entries.push([n, v === null ? null : await encryptWith(s.key, n, enc.encode(v))]);
+        await writeRecords(entries);
+        for (const [n] of values) s.failed.delete(n);
+      });
     } catch {
       // Storage full or unavailable: the next save of these names tries again.
       for (const [n] of values) (s.dirty.add(n), s.failed.add(n));
@@ -342,6 +434,14 @@ export async function written(...keys: string[]): Promise<boolean> {
   if (!s) return false;
   await flush(s);
   return cur === s && keys.every((key) => !s.failed.has(key));
+}
+
+/** Like written(), but the answer stands when another account is opened meanwhile: only a failed write is a no. */
+export async function writeOutcome(key: string): Promise<boolean> {
+  const s = cur;
+  if (!s) return false;
+  await flush(s);
+  return !s.failed.has(key);
 }
 
 /**
@@ -481,6 +581,11 @@ async function readAll(account: string, fingerprint: string, secret: Uint8Array,
     throw mine === latest ? e : new ScopeClosed();
   });
   const key = await deriveKey(secret);
+  // Another account asked for, or this one removed, while this goes on: nothing more is written or removed.
+  const current = () => mine === latest;
+  const still = () => {
+    if (!current()) throw new ScopeClosed();
+  };
   const cache = new Map<string, string | null>();
   const unwritten: string[] = [];
   let own = false;
@@ -503,19 +608,24 @@ async function readAll(account: string, fingerprint: string, secret: Uint8Array,
       // The encrypted record is the one that counts. A plain copy beside it is left over.
       cache.set(k, stored);
       if (!movedIn.has(k)) own = true;
+      still();
       if (plain !== null) removePlain(k);
     } else if (plain !== null) {
       movedIn.add(k);
       cache.set(k, plain);
-      if (await moveIn(key, k, plain)) removePlain(k);
+      const kept = await moveIn(key, k, plain, current);
+      still();
+      if (kept) removePlain(k);
       else unwritten.push(k);
     } else {
       cache.set(k, null);
     }
   }
-  const s: Session = { account, fingerprint, own, key, cache, dirty: new Set(), failed: new Set(), timer: undefined, chain: Promise.resolve(), born: forgets.get(account) ?? 0 };
+  const expired = await readMarks(account, key, cache);
+  const s: Session = { account, fingerprint, own, key, cache, dirty: new Set(), failed: new Set(), timer: undefined, chain: Promise.resolve(), born: forgets.get(account) ?? 0, keyed: false };
+  keysRemoved(s); // notes whether a key is there now
   // What could not be written yet is tried again with the next write.
-  for (const k of unwritten) s.dirty.add(k);
+  for (const k of [...unwritten, ...expired]) s.dirty.add(k);
   if (mine !== latest) throw new ScopeClosed();
   cur = s;
   if (s.dirty.size) s.timer = setTimeout(() => void flush(s), 0);
@@ -530,9 +640,11 @@ function removePlain(k: string) {
 }
 
 /** Encrypts a plain value, writes it, reads it back and compares. True only when it is safely kept. */
-async function moveIn(key: CryptoKey, k: string, plain: string): Promise<boolean> {
+async function moveIn(key: CryptoKey, k: string, plain: string, current: () => boolean): Promise<boolean> {
   try {
-    await writeRecords([[k, await encryptWith(key, k, enc.encode(plain))]]);
+    const sealed = await encryptWith(key, k, enc.encode(plain));
+    if (!current()) return false;
+    await writeRecords([[k, sealed]]);
     const back = await getRecord(k);
     if (!back) return false;
     return dec.decode(await decryptWith(key, k, back)) === plain;
@@ -542,25 +654,129 @@ async function moveIn(key: CryptoKey, k: string, plain: string): Promise<boolean
 }
 
 /** Removes every encrypted record of an account (it does not need to be open). */
-export async function forgetAccountRecords(account: string) {
+export async function forgetAccountRecords(account: string, removeNames?: () => void) {
   // From here on nothing held from before is written for it; a write already under way ends first.
   forgets.set(account, (forgets.get(account) ?? 0) + 1);
-  if (cur && cur.account === account) closeAtRest(true);
+  if (cur?.account === account || opening?.account === account) closeAtRest(true);
   await closing.get(account);
-  const prefix = keyFor(account, '');
-  if (hasIdb()) {
-    await withStore('readwrite', (s) => {
-      s.delete(IDBKeyRange.bound(prefix, prefix + '￿'));
-    }).catch(() => {});
-    return;
-  }
-  for (const name of SEALED_NAMES) {
-    try {
-      globalThis.localStorage?.removeItem(LS_PREFIX + keyFor(account, name));
-    } catch {
-      // Storage unavailable.
+  // With the names, where given: no write of another tab can come between the two.
+  await underRecords(account, 'exclusive', async () => {
+    const prefix = keyFor(account, '');
+    if (hasIdb()) {
+      await withStore('readwrite', (s) => {
+        s.delete(IDBKeyRange.bound(prefix, prefix + '￿'));
+      }).catch(() => {});
+    } else {
+      try {
+        for (const key of await markKeys(account)) globalThis.localStorage?.removeItem(LS_PREFIX + key);
+      } catch {
+        // Storage unavailable.
+      }
+      for (const name of SEALED_NAMES) {
+        try {
+          globalThis.localStorage?.removeItem(LS_PREFIX + keyFor(account, name));
+        } catch {
+          // Storage unavailable.
+        }
+      }
     }
+    removeNames?.();
+  });
+}
+
+// ---------- entries cancelled ----------
+// One record for each cancelled outbox entry, `cancelled:<id>`, holding when. A tab that missed the word of
+// it saves its older list; the mark tells every reader that the entry is not to come back. One record each,
+// so that two tabs cancelling never write over each other's marks. They are written with the next flush, in
+// the same transaction as the outbox saved beside them.
+
+const MARK = 'cancelled:';
+const MARK_TTL_MS = 30 * 24 * 3600_000;
+
+function setMarks(ids: string[], value: string | null) {
+  if (!cur) return;
+  for (const id of ids) {
+    const key = keyFor(cur.account, MARK + id);
+    cur.cache.set(key, value);
+    touch(cur, key);
   }
+}
+
+export const markCancelled = (ids: string[]) => setMarks(ids, JSON.stringify(Date.now()));
+/** For one sent after all (asked for again, or the same words written again). */
+export const unmarkCancelled = (ids: string[]) => setMarks(ids, null);
+
+/** Whether an id was marked when the account was opened, or has been marked here since. */
+export function cancelledHere(id: string) {
+  return !!cur && !!cur.cache.get(keyFor(cur.account, MARK + id));
+}
+
+/** Which of these ids are marked, read from the device (another tab may have marked them). Throws when unreadable. */
+export async function cancelledStored(ids: string[]): Promise<Set<string>> {
+  const s = cur;
+  if (!s) throw new ScopeClosed();
+  // What this tab marked or unmarked is on its way there first.
+  await flush(s);
+  const found = new Set<string>();
+  const ask: [string, string][] = [];
+  for (const id of ids) {
+    const key = keyFor(s.account, MARK + id);
+    // Not written yet: what this tab says counts.
+    if (!s.dirty.has(key)) ask.push([id, key]);
+    else if (s.cache.get(key)) found.add(id);
+  }
+  if (!ask.length) return found;
+  if (hasIdb()) {
+    const hits: [string, IDBRequest][] = [];
+    await withStore('readonly', (store) => {
+      for (const [id, key] of ask) hits.push([id, store.getKey(key)]);
+    });
+    for (const [id, req] of hits) if (req.result !== undefined) found.add(id);
+  } else {
+    for (const [id, key] of ask) if (globalThis.localStorage?.getItem(LS_PREFIX + key)) found.add(id);
+  }
+  return found;
+}
+
+async function markKeys(account: string): Promise<string[]> {
+  const prefix = keyFor(account, MARK);
+  if (hasIdb()) {
+    const keys = await withStore<IDBValidKey[]>('readonly', (s) => s.getAllKeys(IDBKeyRange.bound(prefix, prefix + '￿')));
+    return (keys ?? []).map(String);
+  }
+  const ls = globalThis.localStorage;
+  const found: string[] = [];
+  for (let i = 0; ls && i < ls.length; i++) {
+    const name = ls.key(i);
+    if (name?.startsWith(LS_PREFIX + prefix)) found.push(name.slice(LS_PREFIX.length));
+  }
+  return found;
+}
+
+/**
+ * Reads the marks of an account into `cache` as it is opened. Answers those older than 30 days, to be removed.
+ * One that cannot be read is left: it is asked for again before anything is sent.
+ */
+async function readMarks(account: string, key: CryptoKey, cache: Map<string, string | null>): Promise<string[]> {
+  const expired: string[] = [];
+  try {
+    for (const name of await markKeys(account)) {
+      const record = await getRecord(name);
+      if (!record) continue;
+      let at: string;
+      try {
+        at = dec.decode(await decryptWith(key, name, record));
+      } catch {
+        continue; // another key: not this account's to judge
+      }
+      const old = Date.now() - Number(at) > MARK_TTL_MS;
+      cache.set(name, old ? null : at);
+      if (old) expired.push(name);
+    }
+  } catch {
+    // Storage unavailable just now.
+  }
+  return expired;
 }
 
 // ---------- work that outlives its account ----------
@@ -580,7 +796,7 @@ export function holdAtRest(account: string): Held | null {
 
 /** Whether the held account was removed here: nothing may be written for it any more. */
 export function heldGone(s: Held) {
-  return s.born !== (forgets.get(s.account) ?? 0);
+  return s.born !== (forgets.get(s.account) ?? 0) || keysRemoved(s);
 }
 
 /** The text a name had in the held account when it was last seen. */
@@ -610,9 +826,11 @@ export function changeClosed(s: Held, changes: [name: string, change: (json: str
       const before = record ? dec.decode(await decryptWith(s.key, key, record)) : (globalThis.localStorage?.getItem(key) ?? null);
       entries.push([key, await encryptWith(s.key, key, enc.encode(change(before)))]);
     }
-    if (heldGone(s)) return 'gone' as const;
-    await writeRecords(entries);
-    return 'written' as const;
+    return underRecords(s.account, 'shared', async () => {
+      if (heldGone(s)) return 'gone' as const;
+      await writeRecords(entries);
+      return 'written' as const;
+    });
   });
   // Opening the account again, or the next change, waits for this one.
   const done = work.then(
@@ -624,6 +842,27 @@ export function changeClosed(s: Held, changes: [name: string, change: (json: str
     if (closing.get(s.account) === done) closing.delete(s.account);
   });
   return work;
+}
+
+/**
+ * changeClosed, also for an account that is open again: the change is then made to what it holds and written
+ * at once, also while its screen is still loading. 'open' in that case. Throws when it could not be written.
+ */
+export async function changeLeft(s: Held, changes: [name: string, change: (json: string | null) => string][]): Promise<'written' | 'open' | 'gone'> {
+  if (heldGone(s)) return 'gone';
+  if (opening?.account === s.account) await opening.promise.catch(() => {});
+  if (cur?.account !== s.account) {
+    const result = await changeClosed(s, changes);
+    if (result === 'open') throw new Error('opened meanwhile');
+    return result;
+  }
+  const keys = changes.map(([name, change]) => {
+    const key = keyFor(s.account, name);
+    saveSealed(key, change(cur!.cache.get(key) ?? null));
+    return key;
+  });
+  if (!(await written(...keys))) throw new Error('not written');
+  return 'open';
 }
 
 // ---------- bytes for other stores (photos, lib/files.ts) ----------
