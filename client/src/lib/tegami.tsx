@@ -91,11 +91,11 @@ import { clearNewMark } from './sw-store';
 import { createDeviceVault, deviceVaultAvailable, openDeviceVault, type DeviceVault } from './device-vault';
 import { setCrashReports } from './crash';
 import { MAX_FILE_BYTES, deleteStampFile, encryptAndUpload, fileFromRumor, fileTags, forgetFile, isKeptStamp, isStampRumor, keepSent, keepSentHeld, keptFile, findKept, openFile, sealLegacyFiles, shrinkAvatar, shrinkImage, shrinkStamp, uploadStamp, validFileName, validFileRef, type FileRef, copyKept } from './files';
-import { announceOutbox, followNotice, lookBeforeSend, noticeQueue, otherTabsPossible, collectNotices, readCopy, type FollowNotice, type OutboxChange, announcePhoto, backoff, holdLock, leaveSend, judgedNotice, loadOutbox, onPhotoTaken, photoLock, publishOne, readyToSend, receiveLateSends, saveOutbox, sendRound, storedBox, takenPhoto, unseenWait, type Outgoing, type PhotoTaken, type Tried, type Unseen, writtenOrLate, storedElsewhere, lateRests } from './outbox';
+import { announceOutbox, followNotice, lookBeforeSend, noticeQueue, otherTabsPossible, collectNotices, readCopy, type FollowNotice, type OutboxChange, announcePhoto, backoff, holdLock, leaveSend, judgedNotice, loadOutbox, onPhotoTaken, photoLock, publishOne, readyToSend, receiveLateSends, saveOutbox, sendRound, storedBox, takenPhoto, unseenWait, type Outgoing, type PhotoTaken, type Tried, type Unseen, writtenOrLate, storedElsewhere, lateRests, cancelledOf } from './outbox';
 import { isScopeClosed, keyFor, load, openScope, rawOf, save as saveDeviceWide, watchKeySlot, type Scope } from './storage';
 import { DeviceKeyUnreadable } from './store-names';
 import { moveToDeviceVault, rewriteVault, saveKeyRecord } from './key-record';
-import { checkAtRest, closeAtRest, flushAtRest, heldText, holdAtRest, openAtRest, openedOwnRecords, type Held, peekStored, peekStoredLater, readStored, written } from './at-rest';
+import { checkAtRest, closeAtRest, flushAtRest, heldText, holdAtRest, openAtRest, openedOwnRecords, type Held, peekStored, peekStoredLater, readStored, written , cancelledHere, cancelledStored, markCancelled, unmarkCancelled } from './at-rest';
 import { replaceAiPermissions, useAiPermissions } from './ai-permissions';
 import { adoptChatDefaults, chatDefaultsDone, freezeBeforeAccountChange, migrateChatDefaults } from './ai-chat-defaults';
 import { chatReadTable, onChatReadChanged, replaceChatReadTable } from './ai-optout';
@@ -829,12 +829,16 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     // being sent when the app closed is now waiting; a mark without an outbox entry is stale.
     const deletedSet = new Set(load<string[]>(k('deleted'), []));
     deletedRef.current = deletedSet;
-    const box = loadOutbox();
-    const stored = load<Message[]>(k('messages'), []).filter((m) => !deletedSet.has(m.id));
+    // Cancelled entries stay out, also when a tab that missed the word of it saved them again.
+    const cancelled = (o: { id: string; was?: string }) => cancelledHere(o.id) || (!!o.was && cancelledHere(o.was));
+    const all = loadOutbox();
+    const box = all.filter((o) => !cancelled(o));
+    const unsent = new Set(all.filter(cancelled).map((o) => o.id));
+    const stored = load<Message[]>(k('messages'), []).filter((m) => !deletedSet.has(m.id) && !unsent.has(m.id) && !(m.pending && cancelled(m)));
     const ids = new Set(stored.map((m) => m.id));
     // Leaving a group has no message left on this device (lib/groups.ts), but must still go.
     outbox.current = box.filter((o) => ids.has(o.id) || o.peer.endsWith('#leave'));
-    if (outbox.current.length !== box.length) saveOutbox(outbox.current);
+    if (outbox.current.length !== all.length) saveOutbox(outbox.current);
     loadedBox.current = outbox.current.map((o) => o.id);
     for (const o of box) storedIds.current.add(o.id);
     const waiting = new Set(outbox.current.map((o) => o.id));
@@ -2384,6 +2388,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         if (!quiet && id !== sent) dropped.current.add(id);
       }
       outbox.current = list;
+      // One written here now is meant to go, also with the id of one cancelled before (the same words, the same second).
+      if (!quiet) unmarkCancelled(list.filter((o) => !before.has(o.id)).map((o) => o.id));
       if (!stored) {
         const kept = [...storedBox(list, unseenRef.current!.held, messagesRef.current), ...others].sort((a, b) => a.at - b.at);
         saveOutbox(kept);
@@ -2499,6 +2505,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         cleared: clearedRef,
         keep: (list, write) => saveBox(list, true, undefined, !write),
         written: () => written(k('outbox'), k('messages')),
+        cancelled: (list) => cancelledOf(list, cancelledStored),
         show: (update, write) =>
           new Promise<void>((done) => {
             setMessages((prev) => {
@@ -2533,8 +2540,12 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     return detach;
   }, [secret, me, followOutbox]);
 
-  /** Tells the other tabs at once, before anything is written, that these are not to be sent. */
-  const tellCancelled = useCallback((ids: string[]) => {
+  /**
+   * Marks these as cancelled (written with the outbox saved in the same go) and tells the other tabs at once,
+   * before anything is written, that they are not to be sent. A photo goes under both its ids.
+   */
+  const tellCancelled = useCallback((ids: string[], was: string[] = []) => {
+    if (scope.alive()) markCancelled([...ids, ...was, ...ids.flatMap((id) => takenPhoto(id)?.rumorId ?? [])]);
     if (scope.alive() && ids.length) announceOutbox({ account: scope.id, added: [], gone: ids, cancelled: ids });
   }, []);
 
@@ -2626,6 +2637,22 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     [secret, build, saveBox, editMessages, onDisk],
   );
 
+  /** Takes out those of these that are marked as cancelled, read from the device now. Answers their ids. */
+  const dropCancelled = useCallback(
+    async (list: Outgoing[]) => {
+      const ids = await cancelledOf(list, cancelledStored);
+      if (!ids.size || !scope.alive()) return ids;
+      for (const id of ids) {
+        dropped.current.add(id);
+        if (id.startsWith('local:')) void forgetFile(id);
+      }
+      saveBox(outbox.current.filter((o) => !ids.has(o.id)), true);
+      editMessages([...ids], () => null);
+      return ids;
+    },
+    [saveBox, editMessages],
+  );
+
   /** One try at one waiting message. */
   const attempt = useCallback(
     async (item: Outgoing): Promise<Tried> => {
@@ -2639,6 +2666,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
           return 'elsewhere';
         }
         try {
+          if ((await dropCancelled([cur])).size) return 'sent';
           const told = takenPhoto(cur.id);
           const taken = told ? await takePhoto(told) : 'none';
           if (taken === 'sent') return 'sent';
@@ -2652,6 +2680,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       }
       for (const wrap of cur.wraps) {
         if (cur.done.includes(wrap.id)) continue;
+        if ((await dropCancelled([cur])).size) return 'sent';
         if (!scope.alive() || !pool.current) return 'later';
         if (!(await publishOne(pool.current, RELAYS, wrap, authRef.current ?? undefined))) return 'later';
         if (!scope.alive()) return 'later';
@@ -2666,7 +2695,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       setPending([doneId], undefined);
       return 'sent';
     },
-    [secret, saveBox, setPending, waitForTab, takePhoto, uploadWaiting],
+    [secret, saveBox, setPending, waitForTab, takePhoto, uploadWaiting, dropCancelled],
   );
 
   /** Sends what is waiting, oldest first. Stops when it cannot send now and tries again later. */
@@ -2685,6 +2714,14 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       setPending([id], 'unsent');
     };
     try {
+      // What another tab cancelled goes first. In the same turn the tabs take to read and write the outbox.
+      const turn = await holdLock(`tegami-follow:${scope.id}`, false, 2000);
+      try {
+        await dropCancelled(outbox.current);
+      } finally {
+        await turn!();
+      }
+      if (!scope.alive()) return;
       // An entry gone from the stored outbox waits for word of why; the others go now.
       const unseen = await lookBeforeSend({
         box: () => outbox.current,
@@ -2733,7 +2770,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     failures.current += 1;
     setPending(waiting.map((o) => o.id), 'unsent');
     outboxTimer.current = setTimeout(() => void flushRef.current(), backoff(failures.current));
-  }, [attempt, saveBox, setPending]);
+  }, [attempt, saveBox, setPending, dropCancelled]);
   flushRef.current = flush;
   useEffect(() => () => clearTimeout(outboxTimer.current), []);
   // Opening the app with messages waiting: try once the connection is up (the subscription's
@@ -3315,7 +3352,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       const waiting = outbox.current.filter((o) => o.peer === room);
       if (waiting.length) {
         saveBox(outbox.current.filter((o) => o.peer !== room));
-        tellCancelled(waiting.map((o) => o.id));
+        tellCancelled(waiting.map((o) => o.id), waiting.flatMap((o) => o.was ?? []));
         for (const o of waiting) if (o.id.startsWith('local:')) void forgetFile(o.id);
       }
       for (const m of messagesRef.current) {
@@ -3351,9 +3388,10 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       const kept = [...deletedRef.current].slice(-MAX_DELETED_IDS);
       deletedRef.current = new Set(kept);
       save(k('deleted'), kept);
-      if (outbox.current.some((o) => o.id === id)) {
+      const entry = outbox.current.find((o) => o.id === id);
+      if (entry) {
         saveBox(outbox.current.filter((o) => o.id !== id));
-        tellCancelled([id]);
+        tellCancelled([id], entry.was ? [entry.was] : []);
         if (id.startsWith('local:')) void forgetFile(id);
       }
       const target = messagesRef.current.find((m) => m.id === id);
@@ -3372,7 +3410,12 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
 
   const retrySend = useCallback((id?: string) => {
     // One held because nothing said what became of it goes only when it is the one asked for.
-    if (id) sureIds.current.add(id);
+    if (id) {
+      sureIds.current.add(id);
+      // Asked for: it goes, also when another tab cancelled it meanwhile.
+      const entry = outbox.current.find((o) => o.id === id);
+      if (entry) unmarkCancelled(entry.was ? [id, entry.was] : [id]);
+    }
     if (outbox.current.some((o) => o.id === id && o.ask)) {
       saveBox(outbox.current.map((o) => (o.id === id ? (({ ask: _, ...rest }) => rest)(o) : o)));
       setPending([id!], 'sending');
@@ -3386,9 +3429,10 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
 
   const cancelSend = useCallback(
     (id: string) => {
-      if (!outbox.current.some((o) => o.id === id)) return;
+      const entry = outbox.current.find((o) => o.id === id);
+      if (!entry) return;
       saveBox(outbox.current.filter((o) => o.id !== id));
-      tellCancelled([id]);
+      tellCancelled([id], entry.was ? [entry.was] : []);
       editMessages([id], () => null);
       if (id.startsWith('local:')) void forgetFile(id);
     },

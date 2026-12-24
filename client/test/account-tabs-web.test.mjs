@@ -1155,6 +1155,24 @@ async function cancelledWithoutWord(browser) {
   await unsent(b).click();
   await button(b, '削除する').click();
   await b.waitForTimeout(1500); // 端末に書かれるまで
+  // 印を書かない版のタブが取り消した形にする。印がある時は 22 が見る。
+  const taken = await b.evaluate(
+    () =>
+      new Promise((done, no) => {
+        const open = indexedDB.open('tegami-store');
+        open.onerror = () => no(open.error);
+        open.onsuccess = () => {
+          const tx = open.result.transaction('records', 'readwrite');
+          const marks = tx.objectStore('records').getAllKeys();
+          let found = 0;
+          marks.onsuccess = () => {
+            for (const key of marks.result) if (String(key).includes('.cancelled:')) (found++, tx.objectStore('records').delete(key));
+          };
+          tx.oncomplete = () => (open.result.close(), done(found));
+        };
+      }),
+  );
+  assert(taken === 1, `準備：取り消しの印が1件ではない（${taken}）`);
   await b.close();
   // 確かめるのは、A の送る前の確認が先に走る場合。消えた文は「本人に聞く」印を付けて端末に残るので、それを待つ。
   await a
@@ -1236,6 +1254,60 @@ async function closedWhileWaiting(browser) {
   assert(words().join() === ['あとのぶん', 'まっていたぶん'].sort().join(), `1通ずつ届いていない（${words()}）`);
 }
 
+/** 知らせより先に A が保存する順番：取り消した文は、書き戻されても送らない。 */
+async function savedBeforeWord(browser) {
+  const u = await newUser(browser);
+  const relay = new RegExp(`localhost:${RELAY_PORT}`);
+  let up = false; // つながる
+  let mute = false; // A の封筒だけを飲み込む（A の送信が返事待ちのままになる）
+  let friend;
+  let stuck = 0;
+  const wraps = new Map();
+  await u.context.routeWebSocket(relay, (ws) => (up ? ws.connectToServer() : ws.close()));
+  const a = u.page;
+  await a.routeWebSocket(relay, (ws) => {
+    if (!up && !mute) return ws.close();
+    const server = ws.connectToServer();
+    ws.onMessage((m) => {
+      const [type, event] = JSON.parse(String(m));
+      if (type === 'EVENT' && event.kind === 1059 && event.tags.some((t) => t[0] === 'p' && t[1] === friend?.hex)) {
+        if (mute) return void stuck++;
+        wraps.set(event.id, event);
+      }
+      server.send(m);
+    });
+  });
+  await a.goto(ORIGIN + '/');
+  await createPlain(a);
+  friend = await befriend(a, 'ともだち');
+  const b = await u.context.newPage();
+  b.on('pageerror', (e) => console.log('    page error:', e.message));
+  b.setDefaultTimeout(20000);
+  await b.goto(ORIGIN + '/');
+  await waitOpen(b);
+  await openChatFromList(b, 'ともだち');
+  const unsent = (page) => page.getByLabel('未送信のメッセージ');
+  await say(a, 'とりけすぶん');
+  await unsent(b).waitFor();
+  await b.waitForTimeout(1500);
+  await b.evaluate(() => (BroadcastChannel.prototype.postMessage = () => {})); // 知らせは届かない
+  mute = true;
+  for (let i = 0; i < 80 && !stuck; i++) await a.waitForTimeout(500);
+  assert(stuck, '準備：A の送信が返事待ちにならない');
+  await unsent(b).click();
+  await button(b, '削除する').click();
+  await b.waitForTimeout(1500);
+  await b.close();
+  mute = false;
+  up = true;
+  await say(a, 'つぎのぶん'); // A の次の確認より先の保存
+  await a.waitForTimeout(40000);
+  const words = [...wraps.values()].map((e) => nip59.unwrapEvent(e, friend.secret).content);
+  assert(words.includes('つぎのぶん'), `準備：新しい文が届いていない（${words}）`);
+  assert(!words.includes('とりけすぶん'), `取り消した文を送った（届いた文：${words}）`);
+  assert(!(await text(a)).includes('とりけすぶん'), `取り消した文が画面に残った（画面：${await screen(a)}）`);
+}
+
 // ---------- 実行 ----------
 
 async function main() {
@@ -1283,6 +1355,7 @@ async function main() {
     await test('9', '「パスキーを使わずに始める」を2回押しても、1回だけ始まる', () => pressedTwice(browser));
     await test('14', 'パスキーのログインに失敗した画面で別のアカウントを受け取っても、戻した鍵の控えは変わらない', () => restoredKeysStay(browser));
     await test('15', 'ロック画面の「復旧する」を2回押しても、パスキーは1回だけ作る', () => restorePressedTwice(browser));
+    await test('22', '知らせより先に保存しても、取り消した文は送らない', () => savedBeforeWord(browser));
     await test('17', '別のタブが知らせずに取り消した文は、自動では送らない', () => cancelledWithoutWord(browser));
     await test('21', '保存し損ねた文を待っている間に閉じても「未送信」で残り、選べば1通だけ届く', () => closedWhileWaiting(browser));
   } finally {

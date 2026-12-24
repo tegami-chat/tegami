@@ -21,6 +21,10 @@ globalThis.localStorage = {
   getItem: (k) => (store.has(k) ? store.get(k) : null),
   setItem: (k, v) => store.set(k, String(v)),
   removeItem: (k) => store.delete(k),
+  key: (i) => [...store.keys()][i] ?? null,
+  get length() {
+    return store.size;
+  },
 };
 
 const held = new Map();
@@ -1124,3 +1128,106 @@ test('nothing is written back when the stored outbox cannot be read again', asyn
 
 await chain;
 A.closeAtRest();
+
+// ---------- entries cancelled ----------
+
+/** A screenTab that reads the marks (`marks`) as the screen does. */
+function markedTab(marks, ...args) {
+  const t = screenTab(...args);
+  t.cancelled = (list) => O.cancelledOf(list, async (wanted) => new Set(wanted.filter((id) => marks.has(id))));
+  return t;
+}
+
+test('a marked entry that a tab saved again, or was told of late, is not shown or sent', async () => {
+  const marks = new Set(['x']);
+  const t = markedTab(marks, disk([item('x'), item('y')], [message('x'), message('y')]), [item('x'), item('y')], [message('x'), message('y')]);
+  await t.take(opening('x', 'y'));
+  assert.deepEqual(t.outbox.current.map((o) => o.id), ['y']);
+  assert.deepEqual(t.rows.map((m) => m.id), ['y']);
+  await t.take(added('x'));
+  await t.flush();
+  assert.deepEqual(t.sent, ['y']);
+});
+
+test('a photo is known by the id it had before; marks that cannot be read in time stop nothing', async () => {
+  const list = [{ id: 'new', was: 'local:1' }, { id: 'other' }];
+  assert.deepEqual([...(await O.cancelledOf(list, async () => new Set(['local:1'])))], ['new']);
+  assert.deepEqual([...(await O.cancelledOf(list, never, 20))], []);
+  assert.deepEqual([...(await O.cancelledOf(list, async () => Promise.reject(new Error('read'))))], []);
+});
+
+test('a mark is one record each, is read back after opening again, and can be taken away', async () => {
+  await open('cc000001', SECRET);
+  A.markCancelled(['x']);
+  A.markCancelled(['y']);
+  assert.deepEqual([...(await A.cancelledStored(['x', 'y', 'z']))], ['x', 'y']);
+  assert.equal([...store.keys()].filter((key) => key.includes('cc000001.cancelled:')).length, 2);
+  await open('bb000001', OTHER);
+  assert.deepEqual([...(await A.cancelledStored(['x']))], []);
+  await open('cc000001', SECRET);
+  assert.equal(A.cancelledHere('x'), true);
+  A.unmarkCancelled(['x']); // asked for again
+  assert.deepEqual([...(await A.cancelledStored(['x', 'y']))], ['y']);
+  assert.equal(A.cancelledHere('x'), false);
+});
+
+test('a mark another tab wrote or took away is read from the device', async () => {
+  await open('cc000002', SECRET);
+  A.markCancelled(['x']);
+  await A.flushAtRest();
+  const name = [...store.keys()].find((key) => key.includes('cc000002.cancelled:x'));
+  const record = store.get(name);
+  A.unmarkCancelled(['x']);
+  await A.flushAtRest();
+  assert.equal(store.has(name), false);
+  store.set(name, record); // the other tab
+  assert.deepEqual([...(await A.cancelledStored(['x']))], ['x']);
+  store.delete(name);
+  assert.deepEqual([...(await A.cancelledStored(['x']))], []);
+});
+
+test('a mark that could not be written still holds in this tab', async () => {
+  await open('cc000003', SECRET);
+  const set = localStorage.setItem;
+  localStorage.setItem = () => {
+    throw new Error('full');
+  };
+  try {
+    A.markCancelled(['x']);
+    assert.deepEqual([...(await A.cancelledStored(['x']))], ['x']);
+  } finally {
+    localStorage.setItem = set;
+  }
+});
+
+test('marks older than 30 days go at the start, and all go with the account', async () => {
+  await open('cc000004', SECRET);
+  const now = Date.now;
+  Date.now = () => now() - 31 * 24 * 3600_000;
+  A.markCancelled(['old']);
+  Date.now = now;
+  A.markCancelled(['fresh']);
+  await A.flushAtRest();
+  await open('bb000001', OTHER);
+  await open('cc000004', SECRET);
+  await A.flushAtRest();
+  const left = () => [...store.keys()].filter((key) => key.includes('cc000004.cancelled:'));
+  assert.deepEqual(left().map((key) => key.split('cancelled:')[1]), ['fresh']);
+  A.closeAtRest();
+  await A.forgetAccountRecords('cc000004');
+  assert.deepEqual(left(), []);
+});
+
+test('without Web Locks the marks are still read', async () => {
+  const locks = navigator.locks;
+  Object.defineProperty(globalThis.navigator, 'locks', { configurable: true, value: undefined });
+  try {
+    const turn = await O.holdLock('tegami-follow:main', false, 2000);
+    await open('cc000005', SECRET);
+    A.markCancelled(['x']);
+    assert.deepEqual([...(await O.cancelledOf([item('x'), item('y')], A.cancelledStored))], ['x']);
+    await turn();
+  } finally {
+    Object.defineProperty(globalThis.navigator, 'locks', { configurable: true, value: locks });
+  }
+});

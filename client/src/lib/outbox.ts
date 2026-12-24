@@ -271,6 +271,24 @@ export function collectNotices() {
   };
 }
 
+/**
+ * Which of these entries or messages were cancelled, going by the marks on the device (lib/at-rest.ts), under
+ * their id or the one a photo had before. None when the marks cannot be read in time: sending does not stop for it.
+ */
+export async function cancelledOf(list: { id: string; was?: string }[], read: (ids: string[]) => Promise<ReadonlySet<string>>, wait = 2000): Promise<Set<string>> {
+  if (!list.length) return new Set();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const slow = new Promise<never>((_, no) => (timer = setTimeout(() => no(new Error('slow')), wait)));
+    const marked = await Promise.race([read(list.flatMap((o) => (o.was ? [o.id, o.was] : [o.id]))), slow]);
+    return new Set(list.filter((o) => marked.has(o.id) || (o.was && marked.has(o.was))).map((o) => o.id));
+  } catch {
+    return new Set();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 type Skip = (x: { id: string; peer: string; at: number }) => boolean;
 
 const unasked = ({ ask: _, ...rest }: Outgoing): Outgoing => rest;
@@ -401,6 +419,8 @@ export type FollowTab<M extends Bubble> = {
   written(): Promise<boolean>;
   /** The `waited` entries are judged: what is saved from now on holds them again. */
   release?(ids: string[]): void;
+  /** Those of these that are marked as cancelled on this device (cancelledOf). */
+  cancelled?(list: { id: string; was?: string }[]): Promise<Set<string>>;
   /** What was judged is written, so these may wait again the next time they are missed. */
   settled?(ids: string[]): void;
 };
@@ -521,6 +541,12 @@ async function merge<M extends Bubble>(told: FollowNotice, tab: FollowTab<M>) {
     cancelled = [...(cancelled ?? []), ...left.filter((id) => !rows.has(id))];
   }
   ({ box, theirs } = withNoticed(box, theirs, items));
+  // What was cancelled leaves, whatever is stored and whether or not the word of it arrived.
+  const marked = (await tab.cancelled?.([...tab.outbox.current, ...box, ...theirs.filter((m) => m.pending)])) ?? new Set<string>();
+  if (!tab.alive()) return;
+  for (const id of marked) (tab.tookOut.add(id), tab.dropped.add(id), ask.delete(id));
+  box = box.filter((o) => !marked.has(o.id));
+  theirs = theirs.filter((m) => !marked.has(m.id));
   // From a tab that does not say what was cancelled, one still stored as waiting is not taken as sent.
   for (const id of gone) if (cancelled || !theirs.find((m) => m.id === id)?.pending) tab.tookOut.add(id);
   // What another tab deleted or cleared leaves this one too.
@@ -559,7 +585,7 @@ async function merge<M extends Bubble>(told: FollowNotice, tab: FollowTab<M>) {
   let writeRows = false;
   await tab.show(
     (prev) => {
-      const here = prev.filter((m) => !erased.has(m.id) && !(m.at <= (upTo[m.peer] ?? 0)));
+      const here = prev.filter((m) => !erased.has(m.id) && !marked.has(m.id) && !(m.at <= (upTo[m.peer] ?? 0)));
       // What is not sent by itself shows so, with the buttons under it.
       return followedMessages(here, theirs, gone, skip, cancelled).map((m) => (ask.has(m.id) || (asked.has(m.id) && m.pending) ? { ...m, pending: 'unsent' } : m));
     },
@@ -572,7 +598,8 @@ async function merge<M extends Bubble>(told: FollowNotice, tab: FollowTab<M>) {
 
 async function showNoticed<M extends Bubble>(tab: FollowTab<M>, items: OutboxChange['items']) {
   const { box, theirs } = withNoticed<M>([], [], items);
-  const kept = box.filter((o) => !tab.dropped.has(o.id) && !tab.tookOut.has(o.id));
+  const marked = (await tab.cancelled?.(box)) ?? new Set<string>();
+  const kept = box.filter((o) => !marked.has(o.id) && !tab.dropped.has(o.id) && !tab.tookOut.has(o.id));
   const fresh = kept.filter((o) => !tab.outbox.current.some((mine) => mine.id === o.id));
   if (fresh.length) tab.keep([...tab.outbox.current, ...fresh].sort((a, b) => a.at - b.at), false);
   const rows = theirs.filter((m) => kept.some((o) => o.id === m.id));

@@ -513,9 +513,10 @@ async function readAll(account: string, fingerprint: string, secret: Uint8Array,
       cache.set(k, null);
     }
   }
+  const expired = await readMarks(account, key, cache);
   const s: Session = { account, fingerprint, own, key, cache, dirty: new Set(), failed: new Set(), timer: undefined, chain: Promise.resolve(), born: forgets.get(account) ?? 0 };
   // What could not be written yet is tried again with the next write.
-  for (const k of unwritten) s.dirty.add(k);
+  for (const k of [...unwritten, ...expired]) s.dirty.add(k);
   if (mine !== latest) throw new ScopeClosed();
   cur = s;
   if (s.dirty.size) s.timer = setTimeout(() => void flush(s), 0);
@@ -554,6 +555,11 @@ export async function forgetAccountRecords(account: string) {
     }).catch(() => {});
     return;
   }
+  try {
+    for (const key of await markKeys(account)) globalThis.localStorage?.removeItem(LS_PREFIX + key);
+  } catch {
+    // Storage unavailable.
+  }
   for (const name of SEALED_NAMES) {
     try {
       globalThis.localStorage?.removeItem(LS_PREFIX + keyFor(account, name));
@@ -561,6 +567,101 @@ export async function forgetAccountRecords(account: string) {
       // Storage unavailable.
     }
   }
+}
+
+// ---------- entries cancelled ----------
+// One record for each cancelled outbox entry, `cancelled:<id>`, holding when. A tab that missed the word of
+// it saves its older list; the mark tells every reader that the entry is not to come back. One record each,
+// so that two tabs cancelling never write over each other's marks. They are written with the next flush, in
+// the same transaction as the outbox saved beside them.
+
+const MARK = 'cancelled:';
+const MARK_TTL_MS = 30 * 24 * 3600_000;
+
+function setMarks(ids: string[], value: string | null) {
+  if (!cur) return;
+  for (const id of ids) {
+    const key = keyFor(cur.account, MARK + id);
+    cur.cache.set(key, value);
+    touch(cur, key);
+  }
+}
+
+export const markCancelled = (ids: string[]) => setMarks(ids, JSON.stringify(Date.now()));
+/** For one sent after all (asked for again, or the same words written again). */
+export const unmarkCancelled = (ids: string[]) => setMarks(ids, null);
+
+/** Whether an id was marked when the account was opened, or has been marked here since. */
+export function cancelledHere(id: string) {
+  return !!cur && !!cur.cache.get(keyFor(cur.account, MARK + id));
+}
+
+/** Which of these ids are marked, read from the device (another tab may have marked them). Throws when unreadable. */
+export async function cancelledStored(ids: string[]): Promise<Set<string>> {
+  const s = cur;
+  if (!s) throw new ScopeClosed();
+  // What this tab marked or unmarked is on its way there first.
+  await flush(s);
+  const found = new Set<string>();
+  const ask: [string, string][] = [];
+  for (const id of ids) {
+    const key = keyFor(s.account, MARK + id);
+    // Not written yet: what this tab says counts.
+    if (!s.dirty.has(key)) ask.push([id, key]);
+    else if (s.cache.get(key)) found.add(id);
+  }
+  if (!ask.length) return found;
+  if (hasIdb()) {
+    const hits: [string, IDBRequest][] = [];
+    await withStore('readonly', (store) => {
+      for (const [id, key] of ask) hits.push([id, store.getKey(key)]);
+    });
+    for (const [id, req] of hits) if (req.result !== undefined) found.add(id);
+  } else {
+    for (const [id, key] of ask) if (globalThis.localStorage?.getItem(LS_PREFIX + key)) found.add(id);
+  }
+  return found;
+}
+
+async function markKeys(account: string): Promise<string[]> {
+  const prefix = keyFor(account, MARK);
+  if (hasIdb()) {
+    const keys = await withStore<IDBValidKey[]>('readonly', (s) => s.getAllKeys(IDBKeyRange.bound(prefix, prefix + '￿')));
+    return (keys ?? []).map(String);
+  }
+  const ls = globalThis.localStorage;
+  const found: string[] = [];
+  for (let i = 0; ls && i < ls.length; i++) {
+    const name = ls.key(i);
+    if (name?.startsWith(LS_PREFIX + prefix)) found.push(name.slice(LS_PREFIX.length));
+  }
+  return found;
+}
+
+/**
+ * Reads the marks of an account into `cache` as it is opened. Answers those older than 30 days, to be removed.
+ * One that cannot be read is left: it is asked for again before anything is sent.
+ */
+async function readMarks(account: string, key: CryptoKey, cache: Map<string, string | null>): Promise<string[]> {
+  const expired: string[] = [];
+  try {
+    for (const name of await markKeys(account)) {
+      const record = await getRecord(name);
+      if (!record) continue;
+      let at: string;
+      try {
+        at = dec.decode(await decryptWith(key, name, record));
+      } catch {
+        continue; // another key: not this account's to judge
+      }
+      const old = Date.now() - Number(at) > MARK_TTL_MS;
+      cache.set(name, old ? null : at);
+      if (old) expired.push(name);
+    }
+  } catch {
+    // Storage unavailable just now.
+  }
+  return expired;
 }
 
 // ---------- work that outlives its account ----------
