@@ -2792,7 +2792,10 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     if (!secret || !me) return;
     return receiveLateSends(scope.id, (item, message) => {
       if (!scope.alive()) return false;
-      saveBox([...outbox.current, item]);
+      // It was stored before it was handed over: it may have been loaded, sent or cancelled since.
+      const have = messagesRef.current.find((m) => m.id === item.id);
+      if (cancelledHere(item.id) || deletedRef.current.has(item.id) || dropped.current.has(item.id) || (have && !have.pending)) return true;
+      if (!outbox.current.some((o) => o.id === item.id)) saveBox([...outbox.current, item]);
       addMessage(message as Message);
       void flushRef.current();
       return true;

@@ -727,6 +727,27 @@ export function changeClosed(s: Held, changes: [name: string, change: (json: str
   return work;
 }
 
+/**
+ * changeClosed, also for an account that is open again: the change is then made to what it holds and written
+ * at once, also while its screen is still loading. 'open' in that case. Throws when it could not be written.
+ */
+export async function changeLeft(s: Held, changes: [name: string, change: (json: string | null) => string][]): Promise<'written' | 'open' | 'gone'> {
+  if (heldGone(s)) return 'gone';
+  if (opening?.account === s.account) await opening.promise.catch(() => {});
+  if (cur?.account !== s.account) {
+    const result = await changeClosed(s, changes);
+    if (result === 'open') throw new Error('opened meanwhile');
+    return result;
+  }
+  const keys = changes.map(([name, change]) => {
+    const key = keyFor(s.account, name);
+    saveSealed(key, change(cur!.cache.get(key) ?? null));
+    return key;
+  });
+  if (!(await written(...keys))) throw new Error('not written');
+  return 'open';
+}
+
 // ---------- bytes for other stores (photos, lib/files.ts) ----------
 
 /**

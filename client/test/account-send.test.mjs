@@ -168,7 +168,7 @@ test('an account opened again takes the send on its screen, keeping what is newe
   await open('aa000005', SECRET);
   save(k('messages'), [message('old', 1), message('newer', 5)]);
   await O.leaveSend(held, item('local:1'), message('local:1'));
-  assert.deepEqual(ids('messages'), ['old', 'newer']);
+  assert.deepEqual(ids('messages'), ['old', 'local:1', 'newer']);
   const got = [];
   const stop = O.receiveLateSends('aa000005', (i) => got.push(i.id) > 0);
   assert.deepEqual(got, ['local:1']);
@@ -1124,6 +1124,82 @@ test('what another tab stored since the look is kept when the held ones are writ
 
 test('nothing is written back when the stored outbox cannot be read again', async () => {
   assert.deepEqual(await storedMeanwhile(async () => { throw new Error('read'); }), ['z']);
+});
+
+// ---------- a send left behind that cannot be written at once ----------
+
+/** `fn` with no record taken by the storage. */
+async function full(fn) {
+  const set = localStorage.setItem;
+  localStorage.setItem = () => {
+    throw new Error('full');
+  };
+  try {
+    return await fn();
+  } finally {
+    localStorage.setItem = set;
+  }
+}
+
+test('a send left behind that could not be written is written once it can be', async () => {
+  const held = await started('dd000001');
+  await A.flushAtRest();
+  await open('bb000001', OTHER);
+  await full(() => O.leaveSend(held, item('local:1'), message('local:1')));
+  await sleep(2600);
+  await open('dd000001', SECRET);
+  assert.deepEqual(ids('messages'), ['old', 'local:1']);
+  assert.deepEqual(ids('outbox'), ['local:1']);
+});
+
+test('one not written yet goes to the screen of its account when that is opened', async () => {
+  const held = await started('dd000002');
+  await A.flushAtRest();
+  await open('bb000001', OTHER);
+  await full(() => O.leaveSend(held, item('local:1'), message('local:1')));
+  await open('dd000002', SECRET);
+  const got = [];
+  O.receiveLateSends('dd000002', (i) => got.push(i.id) > 0)();
+  assert.deepEqual(got, ['local:1']);
+});
+
+test('one that ends while its account is being opened is on the device before a screen takes it', async () => {
+  const held = await started('dd000003');
+  await A.flushAtRest();
+  await open('bb000001', OTHER);
+  A.closeAtRest();
+  setStorageAccount('dd000003');
+  const opened = A.openAtRest('dd000003', SECRET);
+  await O.leaveSend(held, item('local:1'), message('local:1'));
+  await opened;
+  await open('bb000001', OTHER); // closed again with no screen
+  await open('dd000003', SECRET);
+  assert.deepEqual(ids('messages'), ['old', 'local:1']);
+  assert.deepEqual(ids('outbox'), ['local:1']);
+});
+
+test('a photo that could not be kept is tried again before anything is added', async () => {
+  const held = await started('dd000004');
+  await A.flushAtRest();
+  await open('bb000001', OTHER);
+  let tries = 0;
+  await O.leaveSend(held, item('local:1'), message('local:1'), async () => {
+    if (!tries++) throw new Error('full');
+  });
+  await sleep(2600);
+  assert.equal(tries, 2);
+  await open('dd000004', SECRET);
+  assert.deepEqual(ids('outbox'), ['local:1']);
+});
+
+test('nothing is tried again for a removed account', async () => {
+  const held = await started('dd000005');
+  await A.flushAtRest();
+  await open('bb000001', OTHER);
+  await full(() => O.leaveSend(held, item('local:1'), message('local:1')));
+  await A.forgetAccountRecords('dd000005');
+  await sleep(2600);
+  assert.deepEqual([...store.keys()].filter((key) => key.includes('dd000005')), []);
 });
 
 await chain;

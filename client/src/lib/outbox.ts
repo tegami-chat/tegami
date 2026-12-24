@@ -10,7 +10,7 @@ import type { NostrEvent, EventTemplate } from 'nostr-tools/core';
 import type { SimplePool } from 'nostr-tools/pool';
 import type { finalizeEvent } from 'nostr-tools/pure';
 
-import { atRestOpen, changeClosed, heldGone, type Held } from './at-rest';
+import { atRestOpen, changeLeft, heldGone, type Held } from './at-rest';
 import { k, load, save } from './storage';
 
 export type Outgoing = {
@@ -821,13 +821,28 @@ const listOf = <T>(json: string | null): T[] => (json ? (JSON.parse(json) as T[]
 /**
  * Leaves a send in the account it began in, which is no longer on the screen: the outbox
  * entry and the message, sent when that account is open again. `keepPhoto` keeps the bytes
- * first; when it fails nothing is added (an entry without its photo could never be sent).
+ * first; nothing is added until it has (an entry without its photo could never be sent).
+ * What cannot be written stays in memory and is tried again until it is.
  */
 export async function leaveSend(held: Held, item: Outgoing, message: Shown, keepPhoto?: () => Promise<void>) {
-  if (heldGone(held)) return;
-  try {
-    if (keepPhoto) await keepPhoto(); // without one the change is queued at once
-    const result = await changeClosed(held, [
+  const account = held.account;
+  const left = { held, item, message };
+  let photoKept = !keepPhoto;
+  let waiting = false;
+  const forget = () => late.set(account, (late.get(account) ?? []).filter((w) => w !== left));
+  const wait = () => {
+    waiting = true;
+    if (!late.get(account)?.includes(left)) late.set(account, [...(late.get(account) ?? []), left]);
+  };
+  const onScreen = () => atRestOpen(account) && !!receivers.get(account)?.(item, message);
+  const deliver = async () => {
+    if (heldGone(held)) return forget();
+    if (!photoKept) {
+      await keepPhoto!(); // without one the change is queued at once
+      photoKept = true;
+    }
+    if (onScreen()) return forget();
+    const result = await changeLeft(held, [
       // The outbox first: without its message an entry is dropped, while a message without its
       // entry would look sent.
       ['outbox', (json) => {
@@ -839,16 +854,30 @@ export async function leaveSend(held: Held, item: Outgoing, message: Shown, keep
         return JSON.stringify(list.some((m) => m.id === message.id) ? list : [...list, message].sort((a, b) => a.at - b.at));
       }],
     ]);
-    // Written: nothing on a screen holds it, so the other tabs are told from here. Opened again meanwhile
+    if (result === 'gone') return forget();
+    // Written with nothing on a screen holding it, so the other tabs are told from here. Opened again
     // ('open'): the screen that takes it tells them.
-    if (result === 'written') announceOutbox({ account: held.account, added: [item.id], gone: [], cancelled: [], items: [{ item, message }] });
-    if (result !== 'open') return;
-    // Opened again meanwhile: its screen takes it, now or as soon as it has loaded.
-    if (atRestOpen(held.account) && receivers.get(held.account)?.(item, message)) return;
-    late.set(held.account, [...(late.get(held.account) ?? []), { held, item, message }]);
-  } catch {
-    // No room to keep it: there is nowhere left to say so, the account is not on the screen.
-  }
+    if (result === 'written') {
+      forget();
+      return announceOutbox({ account, added: [item.id], gone: [], cancelled: [], items: [{ item, message }] });
+    }
+    // Stored already; its screen takes it, now or as soon as it has loaded.
+    if (onScreen()) return forget();
+    wait();
+  };
+  const again = async (failures: number): Promise<void> => {
+    // Taken by a screen meanwhile.
+    if (waiting && !late.get(account)?.includes(left)) return;
+    try {
+      await deliver();
+    } catch {
+      if (heldGone(held)) return void forget();
+      if (photoKept) wait();
+      const timer = setTimeout(() => void again(failures + 1), backoff(failures));
+      (timer as { unref?: () => void }).unref?.(); // the tests end without waiting for it
+    }
+  };
+  if (!heldGone(held)) await again(1);
 }
 
 /** Registers the loaded screen of an account, and hands it what came in before. Returns the way to stop. */
