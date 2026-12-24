@@ -256,6 +256,16 @@ await test('of two times to ask again, the earlier one stands', async () => {
   assert.equal(ran, 1);
 });
 
+await test('waiting for the inbox: as long as it moves, given up when it stands still', async () => {
+  const { whileMoving } = await import('../src/lib/inbox-read.ts');
+  let moved = 0;
+  const beat = setInterval(() => (moved = Date.now()), 50);
+  const work = new Promise((ok) => setTimeout(() => ok('read'), 600));
+  assert.equal(await whileMoving(work, () => moved, 200), 'read');
+  clearInterval(beat);
+  await assert.rejects(whileMoving(new Promise(() => {}), () => moved, 200), /inbox not read/);
+});
+
 await test('a page cut off with nothing new in it is not the end', async () => {
   const { catchUp } = await import('../src/lib/catch-up.ts');
   let ended = false;

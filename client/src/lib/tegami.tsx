@@ -123,7 +123,7 @@ import { disablePush, enablePush, refreshPush, replaceSubscription, watchPushTok
 import { DEVICE_KIND, DEVICE_LOGOUT_KIND, DEVICE_REFRESH_MS, DEVICE_SHOW_SECONDS, deviceId, mergeDevice, parseDevice, parseLogout, thisDevice, type DeviceInfo } from './devices';
 import { SIGNAL_KIND, freshSignal, wrapQuiet, wrapSignal } from './signal';
 import type { Page } from './catch-up';
-import { ANSWER_MS, earliestTimer, hearAnswer, hearFirst, inboxReading, type Range } from './inbox-read';
+import { ANSWER_MS, earliestTimer, hearAnswer, hearFirst, inboxReading, whileMoving, type Range } from './inbox-read';
 import {
   BackupGoneError,
   type BackupRef,
@@ -305,7 +305,7 @@ const REPORT_MESSAGES = 20;
 const REPORT_TEXT = 2000;
 /** Deleted message ids kept per account so the relay's 30-day replay does not bring them back. */
 const MAX_DELETED_IDS = 500;
-/** How long a move waits for the inbox to be read before it gives up starting. */
+/** A move gives up starting when the reading of the inbox has not moved for this long. */
 const INBOX_MS = 20_000;
 /** When to go on reading the mailbox after a page was refused or did not come. */
 const UNREAD_RETRY_MS = 60_000;
@@ -1064,6 +1064,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const takeGroupStateRef = useRef<(rumor: { id: string; pubkey: string; created_at: number; content: string }) => string | null>(() => null);
   // Resolves once the relay has answered and what it sent is opened: a move takes the history only then.
   const inboxRead = useRef<() => Promise<void>>(() => new Promise<void>(() => {}));
+  /** When an envelope of the mailbox was last opened. */
+  const inboxMovedAt = useRef(0);
   // Messages of a group I do not know yet wait here for its state (envelopes come in any order).
   const waitingForGroup = useRef(new Map<string, Parameters<typeof nip17.unwrapEvent>[0][]>());
   const deleteChatRef = useRef<(room: string, until?: number) => void>(() => {});
@@ -1222,6 +1224,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     const take = (wrap: NostrEvent) =>
       inbox.add(() => {
         if (!scope.alive()) return;
+        inboxMovedAt.current = Date.now();
         if (here?.of !== messagesRef.current) here = { of: messagesRef.current, ids: shortIds(messagesRef.current) };
         if (!alreadyOpened(opened, wrap.id, here.ids) && verifyEvent(wrap)) onevent(wrap);
       });
@@ -4615,8 +4618,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     const unsent = () => starting.current > 0 || outbox.current.length > 0 || messagesRef.current.some((m) => m.pending);
     if (unsent()) throw new UnsentError();
     // What is already waiting at the relay goes into the history; without it the move does not start.
-    let late: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([inboxRead.current(), new Promise<never>((_, fail) => (late = setTimeout(() => fail(new Error('inbox not read')), INBOX_MS)))]).finally(() => clearTimeout(late));
+    await whileMoving(inboxRead.current(), () => inboxMovedAt.current, INBOX_MS);
     scope.check();
     const sk = generateSecretKey();
     const newPub = getPublicKey(sk);

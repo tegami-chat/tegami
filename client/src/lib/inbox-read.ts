@@ -90,6 +90,21 @@ export function earliestTimer(run: () => void) {
   };
 }
 
+/** `work`, given up only when nothing has moved for `ms`: `movedAt` says when something last did. */
+export function whileMoving<T>(work: Promise<T>, movedAt: () => number, ms: number): Promise<T> {
+  const began = Date.now();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stuck = new Promise<never>((_, fail) => {
+    const look = () => {
+      const left = Math.max(began, movedAt()) + ms - Date.now();
+      if (left <= 0) return fail(new Error('inbox not read'));
+      timer = setTimeout(look, left);
+    };
+    look();
+  });
+  return Promise.race([work, stuck]).finally(() => clearTimeout(timer));
+}
+
 /** `until_id`, with `until`: go on after that envelope. A relay that does not know it sends the whole second. */
 export type Range = { since?: number; until?: number; until_id?: string };
 
