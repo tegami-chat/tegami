@@ -20,26 +20,46 @@ export async function resolve(spec, ctx, next) {
 );
 
 const author = generateSecretKey();
-const note = (at, n) => finalizeEvent({ kind: 1059, created_at: at, tags: [], content: `${n}` }, author);
+const note = (at, n) => finalizeEvent({ kind: 1059, created_at: at, tags: [['p', 'me']], content: `${n}` }, author);
 const NOW = Math.floor(Date.now() / 1000);
 const DAY = 86400;
 
 /** `refuse` returns why a REQ is refused; `size` is how many envelopes one answer holds; `silent` answers nothing. */
 async function relay() {
-  const r = { events: [], size: 2, refuse: null, silent: false, slow: false, untilId: false, asked: [] };
+  const r = { events: [], size: 2, refuse: null, silent: false, slow: false, untilId: false, asked: [], connections: 0, stall: null, live: [] };
   const server = new WebSocketServer({ port: 0, host: '127.0.0.1' });
   await new Promise((ok) => server.on('listening', ok));
   server.on('connection', (ws) => {
+    r.connections++;
+    // With `stall`, each connection lets `after` envelopes through and then nothing for `ms` (0: for good).
+    // What was held back then follows at once, and the count begins again.
+    let passed = 0;
+    let held = null;
+    const through = (m) => {
+      if (held) return held.push(m);
+      if (ws.readyState !== 1) return;
+      ws.send(m);
+      if (!r.stall || !m.startsWith('["EVENT"') || ++passed < r.stall.after) return;
+      held = [];
+      if (r.stall.ms)
+        setTimeout(() => {
+          const rest = held;
+          held = null;
+          passed = 0;
+          if (ws.readyState === 1) rest.forEach((x) => ws.send(x));
+        }, r.stall.ms);
+    };
     ws.on('message', (raw) => {
       const [type, id, f] = JSON.parse(String(raw));
       if (type !== 'REQ') return;
       r.asked.push(f);
       if (r.silent) return;
       const why = r.refuse?.(f);
-      if (why) return ws.send(JSON.stringify(['CLOSED', id, why]));
+      if (why) return through(JSON.stringify(['CLOSED', id, why]));
+      r.live.push({ ws, f, send: (e) => through(JSON.stringify(['EVENT', id, e])) });
       // With `pace`, one envelope at a time, in one line for the whole connection.
       const send = (m) => {
-        if (!r.pace) return ws.send(m);
+        if (!r.pace) return through(m);
         ws.line = (ws.line ?? Promise.resolve()).then(
           () => new Promise((ok) => setTimeout(() => ok(ws.readyState === 1 && ws.send(m)), r.pace)),
         );
@@ -57,6 +77,11 @@ async function relay() {
     });
   });
   r.url = `ws://127.0.0.1:${server.address().port}`;
+  /** A new envelope: stored, and passed on to every subscription that is open. */
+  r.push = (e) => {
+    r.events.push(e);
+    for (const l of r.live) if (l.ws.readyState === 1 && l.f.until === undefined) l.send(e);
+  };
   r.close = () => {
     for (const c of server.clients) c.terminate();
     server.close();
@@ -228,33 +253,33 @@ async function poolLimit(pool, ms) {
 /** The app's own subscription: what `hearFirst` calls, after `after` ms of waiting. */
 async function first(pool, url, after = 700) {
   const { hearFirst } = await import('../src/lib/inbox-read.ts');
-  const heard = { answered: [], again: 0 };
+  const heard = { answered: [], silent: 0 };
   const ensure = await poolLimit(pool, 300);
-  pool.subscribe([url], { kinds: [1059] }, hearFirst({ ms: 300, answered: (head) => heard.answered.push(head), silent: () => heard.again++, again: () => heard.again++ }));
+  pool.subscribe([url], { kinds: [1059] }, hearFirst({ ms: 300, answered: (head) => heard.answered.push(head), silent: () => heard.silent++ }));
   await new Promise((r) => setTimeout(r, after));
   pool.ensureRelay = ensure;
   return heard;
 }
 
-await test('a first answer that never comes: given up once, asked once more', async (r, pool) => {
+await test('a first answer that never comes: given up once', async (r, pool) => {
   r.silent = true;
   const heard = await first(pool, r.url, 1000);
-  assert.deepEqual([heard.answered.length, heard.again], [0, 1], `answered ${heard.answered.length}, asked again ${heard.again}`);
+  assert.deepEqual([heard.answered.length, heard.silent], [0, 1], `answered ${heard.answered.length}, silent ${heard.silent}`);
 });
 
-await test('an answer that stops half way: the subscription is closed once and asked once more', async (r, pool) => {
+await test('a first answer that stops half way: what arrived counts as a part of it, once', async (r, pool) => {
   r.events = [0, 1, 2].map((i) => note(NOW - 10 * DAY - i * 100, `old${i}`));
   r.size = 3;
   r.slow = true;
   const heard = await first(pool, r.url, 1000);
-  assert.deepEqual([heard.answered.length, heard.again], [0, 1], `read on ${heard.answered.length}, asked again ${heard.again}`);
+  assert.deepEqual([heard.answered.map((h) => h.length), heard.silent], [[3], 0], `read on ${heard.answered.length}, silent ${heard.silent}`);
 });
 
 await test('closing a subscription stops its clock', async (r, pool) => {
   r.silent = true;
   const { hearFirst } = await import('../src/lib/inbox-read.ts');
   let gaveUp = 0;
-  const sub = pool.subscribe([r.url], { kinds: [1059] }, hearFirst({ ms: 200, answered: () => {}, silent: () => gaveUp++, again: () => gaveUp++ }));
+  const sub = pool.subscribe([r.url], { kinds: [1059] }, hearFirst({ ms: 200, answered: () => {}, silent: () => gaveUp++ }));
   await new Promise((ok) => setTimeout(ok, 50));
   sub.close();
   await new Promise((ok) => setTimeout(ok, 400));
@@ -291,7 +316,7 @@ await test('a slow line that keeps delivering: the whole mailbox is read and the
           });
         });
       const giveUp = () => (sub.close(), resolve(false));
-      const heard = hearFirst({ ms: 400, answered: (head) => void ask.read(head, page, { stopped: () => false }).then(resolve), silent: giveUp, again: giveUp });
+      const heard = hearFirst({ ms: 400, answered: (head) => void ask.read(head, page, { stopped: () => false }).then(resolve), silent: giveUp });
       const sub = pool.subscribe([r.url], { kinds: [1059] }, { ...heard, onevent: (e) => (got.add(e.id), heard.onevent(e)) });
     });
   const until = Date.now() + 8000;
@@ -339,6 +364,134 @@ await test('a page cut off with nothing new in it is not the end', async () => {
     page: async (until) => ({ events: until === 100 ? [{ id: 'b', created_at: 100 }] : [], closed: null, partial: true }),
   });
   assert.equal(ended, false, 'counted as read to the end');
+});
+
+/** The app's own wiring (`inboxWire`) on a pool of its own, with short clocks. */
+async function app(r, pool, { ms = 300 } = {}) {
+  const { inboxWire, inboxReading } = await import('../src/lib/inbox-read.ts');
+  await poolLimit(pool, 60_000);
+  const got = new Set();
+  const a = { got, synced: 0, held: false, closed: 0 };
+  const close = pool.close.bind(pool);
+  const wire = inboxWire({
+    pool: { subscribe: pool.subscribe.bind(pool), close: (u) => (a.closed++, close(u)) },
+    relays: [r.url],
+    me: 'me',
+    reading: inboxReading(),
+    afterThese: (then) => queueMicrotask(then),
+    take: (e) => got.add(e.content),
+    retryMs: 60_000,
+    ms,
+    connected: () => {},
+    hold: () => (a.held = true),
+    synced: () => a.synced++,
+    release: () => (a.held = false),
+  });
+  a.open = wire.open;
+  a.dispose = wire.dispose;
+  wire.open();
+  return a;
+}
+
+async function until(ok, ms) {
+  const end = Date.now() + ms;
+  while (!ok() && Date.now() < end) await new Promise((r) => setTimeout(r, 20));
+  return ok();
+}
+
+/** 200 envelopes, the newest 150 within the last three days. */
+const mailbox = () => Array.from({ length: 200 }, (_, i) => note(NOW - i * (i < 150 ? 1700 : 9000), `m${i}`));
+
+await test('a line that stops longer than the limit every 48 envelopes: all is read, and asking ends', async (r, pool) => {
+  r.events = mailbox();
+  r.size = 1000;
+  r.stall = { after: 48, ms: 450 };
+  const a = await app(r, pool);
+  try {
+    assert.ok(await until(() => a.got.size === 200 && !a.held, 12_000), `${a.got.size} of 200, held ${a.held}`);
+    const asked = r.asked.length;
+    await new Promise((ok) => setTimeout(ok, 1500));
+    assert.equal(r.asked.length, asked, 'asked again after all was read');
+  } finally {
+    a.dispose();
+  }
+});
+
+await test('a line that stops for good half way: the connection is made anew and new envelopes arrive', async (r, pool) => {
+  r.events = mailbox();
+  r.size = 1000;
+  r.stall = { after: 48, ms: 0 };
+  const a = await app(r, pool);
+  try {
+    await new Promise((ok) => setTimeout(ok, 800));
+    r.push(note(Math.floor(Date.now() / 1000), 'live'));
+    assert.ok(await until(() => a.got.has('live'), 8000), `the new envelope did not arrive (${r.connections} connections)`);
+  } finally {
+    a.dispose();
+  }
+});
+
+await test('a first answer of which nothing arrives: the connection is closed and made anew', async (r, pool) => {
+  r.silent = true;
+  const a = await app(r, pool);
+  try {
+    assert.ok(await until(() => r.connections >= 2, 6000), `${r.connections} connection(s), ${r.asked.length} asks`);
+  } finally {
+    a.dispose();
+  }
+});
+
+await test('after the account is closed, the connection is not closed or made anew by a clock', async (r, pool) => {
+  r.events = [note(NOW - 100, 'a'), note(NOW - 200, 'b')];
+  r.size = 1;
+  // The first page is never answered: the clocks of the page and of the first answer are both running.
+  r.refuse = () => null;
+  r.stall = { after: 1, ms: 0 };
+  const a = await app(r, pool);
+  await until(() => r.asked.length >= 1, 2000);
+  await new Promise((ok) => setTimeout(ok, 100));
+  a.dispose();
+  const [asked, connections] = [r.asked.length, r.connections];
+  await new Promise((ok) => setTimeout(ok, 3000));
+  assert.deepEqual([a.closed, r.asked.length, r.connections], [0, asked, connections]);
+});
+
+/** Pages over a subscription that did not close: what it still sends must not move the place reached. */
+await test('an envelope that comes between the end of a page and its opening does not move the place', async (r, pool) => {
+  const { inboxWire, inboxReading } = await import('../src/lib/inbox-read.ts');
+  const asked = [];
+  let n = 0;
+  const fake = {
+    close: () => {},
+    subscribe(_relays, f, h) {
+      asked.push(f.until === undefined ? null : NOW - f.until);
+      const k = n++;
+      queueMicrotask(() => {
+        if (k === 0) h.onevent({ id: 'a', created_at: NOW - 100 });
+        if (k === 1) h.onevent({ id: 'b', created_at: NOW - 200 });
+        h.oneose();
+        if (k === 1) setTimeout(() => h.onevent({ id: 'late', created_at: NOW - 2 * DAY }), 5);
+      });
+      return { close: () => {} };
+    },
+  };
+  const wire = inboxWire({
+    pool: fake,
+    relays: ['x'],
+    me: 'me',
+    reading: inboxReading(),
+    afterThese: (then) => setTimeout(then, 20),
+    take: () => {},
+    retryMs: 60_000,
+    connected: () => {},
+    hold: () => {},
+    synced: () => {},
+    release: () => {},
+  });
+  wire.open();
+  await new Promise((ok) => setTimeout(ok, 250));
+  wire.dispose();
+  assert.deepEqual(asked, [null, 100, 200], `asked until (seconds ago): ${asked.join(', ')}`);
 });
 
 console.log(failed ? `${failed} failed` : 'all passed');

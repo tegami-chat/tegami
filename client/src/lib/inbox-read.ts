@@ -55,9 +55,10 @@ export function hearAnswer(h: { answered: () => void; failed: (why: string, late
 }
 
 /**
- * The callbacks of the app's own subscription: the envelopes of the first answer, then what to do. `silent`:
- * nothing came for too long while the connection stays open, so nothing else would ask again. When the
- * subscription is closed, the caller asks again by itself.
+ * The callbacks of the app's own subscription: the envelopes of the first answer, then what to do. An answer
+ * that goes quiet is, as far as it came, the newest part of the whole one, so reading goes on from what
+ * arrived. `silent`: nothing came at all while the connection stays open, so nothing else would ask again.
+ * When the subscription is closed, the caller asks again by itself.
  */
 export function hearFirst(h: { answered: (head: Page['events']) => void; silent: () => void; ms?: number }) {
   const head: Page['events'] = [];
@@ -69,7 +70,10 @@ export function hearFirst(h: { answered: (head: Page['events']) => void; silent:
       h.answered(head.slice());
     },
     failed: (_why, late) => {
-      if (late) h.silent();
+      if (!late) return;
+      if (!head.length) return h.silent();
+      answered = true;
+      h.answered(head.slice());
     },
   });
   return {
@@ -232,6 +236,8 @@ export function inboxWire(o: {
   afterThese: (then: () => void) => void;
   take: (ev: Envelope) => void;
   retryMs: number;
+  /** The silence an answer is given up after; shorter in tests. */
+  ms?: number;
   connected: () => void;
   hold: () => void;
   synced: (at: number) => void;
@@ -264,6 +270,7 @@ export function inboxWire(o: {
       new Promise<Page>((resolve) => {
         const events: Page['events'] = [];
         const heard = hearAnswer({
+          ms: o.ms,
           answered: () => {
             // A copy: what a subscription that did not close still sends must not move the place reached.
             const got = events.slice();
@@ -276,7 +283,12 @@ export function inboxWire(o: {
             q.close();
             // What arrived in time counts, as the newest part of the answer.
             const got = events.slice();
-            if (!got.length) return resolve({ events: got, closed: why });
+            if (!got.length) {
+              resolve({ events: got, closed: why });
+              // Not one envelope: the connection itself may be dead.
+              if (!stopped()) pool.close(relays);
+              return;
+            }
             afterThese(() => resolve({ events: got, closed: null, partial: true }));
           },
         });
@@ -291,6 +303,7 @@ export function inboxWire(o: {
         });
       });
     const heard = hearFirst({
+      ms: o.ms,
       answered: (first) => {
         if (stopped()) return;
         const at = Date.now();
@@ -308,12 +321,9 @@ export function inboxWire(o: {
           });
         });
       },
-      // Given up: closed here (taken out first, so that its `onclose` does not ask again), and asked once more later.
+      // Not one envelope: the connection itself may be dead. Closed, and the `onclose` below asks again.
       silent: () => {
-        if (stopped()) return;
-        sub = null;
-        s.close();
-        openAfter(o.retryMs);
+        if (!stopped()) pool.close(relays);
       },
     });
     const s = pool.subscribe(relays, ask.since === undefined ? base : { ...base, since: ask.since }, {
