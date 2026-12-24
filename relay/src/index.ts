@@ -490,7 +490,9 @@ export class Relay extends DurableObject<Env> {
     this.sql = ctx.storage.sql;
     this.sql.exec(`CREATE TABLE IF NOT EXISTS events (
       id TEXT PRIMARY KEY, kind INTEGER, created_at INTEGER, received_at INTEGER, p TEXT, raw TEXT)`);
-    this.sql.exec('CREATE INDEX IF NOT EXISTS events_p ON events (p, created_at)');
+    // In the order a REQ answers (newest first, then by id). It replaces events_p (an older version of the relay creates that one again).
+    this.sql.exec('CREATE INDEX IF NOT EXISTS events_p_time_id ON events (p, created_at DESC, id)');
+    this.sql.exec('DROP INDEX IF EXISTS events_p');
     // Web Push: which devices to tell when an envelope for this key arrives. One device (one
     // push address) can hold several Tegami accounts, so a row is an address and a key together.
     // keys: the device's push keys (to encrypt what kind of thing arrived); older rows have none.
@@ -1801,19 +1803,28 @@ export class Relay extends DurableObject<Env> {
       const after = until !== null && typeof f.until_id === 'string' && /^[0-9a-f]{64}$/.test(f.until_id) ? f.until_id : null;
       // First only the size of each row (length reads no more than the row's header), then the envelopes that
       // fit one by one: a mailbox of large envelopes is never read into memory whole.
-      const cursor = this.sql.exec(
-        'SELECT rowid AS r, id, length(raw) AS n, open FROM events WHERE p = ? AND created_at >= ? AND created_at <= ? AND (? IS NULL OR created_at < ? OR id > ?) AND (expires_at IS NULL OR expires_at > ?) ORDER BY created_at DESC, id LIMIT ?',
-        att.pubkey,
-        Number(f.since) || 0,
-        until ?? MAX_CREATED_AT,
-        after,
-        until,
-        after,
-        t,
-        limit,
-      );
-      const found = cursor.toArray();
-      read += cursor.rowsRead;
+      const sizes = (where: string, order: string, n: number, ...values: (number | string)[]) => {
+        const cursor = this.sql.exec(
+          `SELECT rowid AS r, id, length(raw) AS n, open FROM events WHERE p = ? AND created_at >= ? AND ${where} AND (expires_at IS NULL OR expires_at > ?) ORDER BY ${order} LIMIT ?`,
+          att.pubkey!,
+          Number(f.since) || 0,
+          ...values,
+          t,
+          n,
+        );
+        const out = cursor.toArray();
+        read += cursor.rowsRead;
+        return out;
+      };
+      const newestFirst = 'created_at DESC, id';
+      let found;
+      if (after === null) found = sizes('created_at <= ?', newestFirst, limit, until ?? MAX_CREATED_AT);
+      else {
+        // Keep these as two queries, each a plain range of the index: the rest of the second `until` names, then
+        // what is older.
+        found = sizes('created_at = ? AND id > ?', 'id', limit, until!, after);
+        if (found.length < limit) found = found.concat(sizes('created_at < ?', newestFirst, limit - found.length, until!));
+      }
       for (const row of found) {
         const id = row.id as string;
         if (seen.has(id) || (wanted && !wanted.has(id))) {
