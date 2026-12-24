@@ -208,11 +208,18 @@ async function start(browser) {
   const gate = { until: 0 };
   await page.routeWebSocket(new RegExp(`localhost:${RELAY_PORT}`), (ws) => {
     const server = ws.connectToServer();
-    server.onMessage((m) => {
+    // Held answers go out in the order they came: a timer each could put CLOSED before AUTH.
+    const held = [];
+    const release = () => {
       const wait = gate.until - Date.now();
-      if (wait === Infinity) return;
-      if (wait > 0) setTimeout(() => ws.send(m), wait);
-      else ws.send(m);
+      if (wait === Infinity) held.length = 0;
+      else if (wait > 0) setTimeout(release, wait);
+      else for (const m of held.splice(0)) ws.send(m);
+    };
+    server.onMessage((m) => {
+      if (gate.until === Infinity) return;
+      if (!held.length && gate.until <= Date.now()) return ws.send(m);
+      if (held.push(m) === 1) release();
     });
   });
   const asked = [];
