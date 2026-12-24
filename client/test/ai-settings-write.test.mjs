@@ -28,6 +28,7 @@ globalThis.localStorage = {
 
 const A = await import('../src/lib/at-rest.ts');
 const P = await import('../src/lib/ai-permissions.ts');
+const C = await import('../src/lib/ai-custom.ts');
 
 const SECRET = new Uint8Array(32).fill(7);
 const ALL = { layer: 'all' };
@@ -83,6 +84,36 @@ test('a write that fails is said, and the screen does not go back', async () => 
   P.setAiLevel(ALL, 'none');
   await settled();
   assert.equal(P.aiSaveFailed(), false, 'still said after a write that worked');
+});
+
+test('a term picked on a screen that still shows the old step does not bring it back', async () => {
+  P.setAiLevel(ALL, 'send');
+  await settled();
+  P.setAiLevel(ALL, 'none');
+  P.pickAiTerm(ALL, 'today');
+  assert.equal(level(P.getAiPermissions()), 'none', 'the lowered step was widened again');
+  P.setAiLevel(ALL, 'send');
+  await settled();
+  P.setAiLevel(ALL, 'none');
+  P.pickAiLevel(ALL, 'read');
+  assert.equal(P.levelTerm(P.getAiPermissions(), ALL), 'always');
+  await settled();
+});
+
+test('giving every AI and chat back covers one set a moment ago', async () => {
+  P.setAiLevel({ layer: 'friend', id: 'f' }, 'read');
+  C.resetCustom();
+  assert.equal(P.setLevel(P.getAiPermissions(), { layer: 'friend', id: 'f' }), undefined);
+  await settled();
+});
+
+test('switching the account while the settings are written is not a failure', async () => {
+  P.setAiLevel(ALL, 'read');
+  A.closeAtRest();
+  await settled();
+  assert.equal(P.aiSaveFailed(), false, 'said although it was written');
+  await A.openAtRest('main', SECRET);
+  assert.equal(level(P.getAiPermissions()), 'read');
 });
 
 await chain;

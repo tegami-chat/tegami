@@ -436,6 +436,14 @@ export async function written(...keys: string[]): Promise<boolean> {
   return cur === s && keys.every((key) => !s.failed.has(key));
 }
 
+/** Like written(), but the answer stands when another account is opened meanwhile: only a failed write is a no. */
+export async function writeOutcome(key: string): Promise<boolean> {
+  const s = cur;
+  if (!s) return false;
+  await flush(s);
+  return !s.failed.has(key);
+}
+
 /**
  * The text of a name of the open account as it is stored now: written first, then read back and decrypted
  * (not the copy in memory). Throws when it could not be written or cannot be read.

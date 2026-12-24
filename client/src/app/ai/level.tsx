@@ -9,7 +9,8 @@ import {
   followAbove,
   levelTerm,
   maxAiLevel,
-  setAiLevel,
+  pickAiLevel,
+  pickAiTerm,
   setLevel,
   useAiPermissions,
   useAiSaveFailed,
@@ -59,7 +60,7 @@ export function AiLevelScreen({ layer, id }: { layer?: string; id?: string }) {
   })();
 
   function pick(lv: AiLevel) {
-    setAiLevel(scope!, lv, own && own !== 'none' ? term : 'always');
+    pickAiLevel(scope!, lv);
   }
 
   return (
@@ -96,7 +97,7 @@ export function AiLevelScreen({ layer, id }: { layer?: string; id?: string }) {
               key={t.value}
               label={t.value === 'hour' && term === 'hour' && hourUntil ? `1時間だけ（${hhmm(hourUntil)}まで）` : t.label}
               selected={term === t.value}
-              onPress={() => setAiLevel(scope, own, t.value)}
+              onPress={() => pickAiTerm(scope, t.value)}
               testID={`term-${t.value}`}
             />
           ))}

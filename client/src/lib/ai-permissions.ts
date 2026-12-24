@@ -28,7 +28,7 @@
 import { useSyncExternalStore } from 'react';
 
 import { findContact, findMoney, findSecret } from './ai-screen';
-import { onSealedChange, written } from './at-rest';
+import { onSealedChange, writeOutcome } from './at-rest';
 import { onAccountSwitch, k, load, openScope, rawOf, save } from './storage';
 
 /** Actions, from the least to the most power. */
@@ -347,7 +347,7 @@ function put(next: AiPermissions) {
   // Without storage (private mode) raw stays null and the switches live in memory.
   cache = { key, raw: rawOf(key), value: next };
   held = { key, value: before, write };
-  void written(key).then((ok) => {
+  void writeOutcome(key).then((ok) => {
     failedKey = ok ? null : key;
     // A later change is still being written: it says when the screen moves on.
     if (held?.write === write) held = null;
@@ -496,6 +496,20 @@ export function setAiLevel(scope: Scope, lv: AiLevel, term: 'always' | 'today' |
   const values: Switches = {};
   for (const a of LEVEL_ACTIONS) values[a] = LEVEL_ON[lv].includes(a) ? on : false;
   setAiSwitches(scope, values);
+}
+
+/**
+ * A step or a term picked on the screen. Both are put together from the newest values, not from the ones on
+ * screen: those stay the old ones until written, and would bring back a permission just taken away.
+ */
+export function pickAiLevel(scope: Scope, lv: AiLevel) {
+  const p = getAiPermissions();
+  const own = setLevel(p, scope);
+  setAiLevel(scope, lv, own && own !== 'none' ? levelTerm(p, scope) : 'always');
+}
+export function pickAiTerm(scope: Scope, term: 'always' | 'today' | 'hour') {
+  const own = setLevel(getAiPermissions(), scope);
+  if (own) setAiLevel(scope, own, term);
 }
 
 /** Gives an AI or a friend back to the layer above: the four switches it set are taken away. */

@@ -24,7 +24,7 @@ import { givePhoneConsent, phoneConsented } from '@/lib/phone-ai/consent';
 import { DRAFT_MESSAGES, PhoneAiRefused, buildDraft, refusalText } from '@/lib/phone-ai/guard';
 import type { ProviderId } from '@/lib/phone-ai/key-store';
 import { ProviderError, getProvider } from '@/lib/phone-ai/providers';
-import { aiStageAllows, useAiPermissions } from '@/lib/ai-permissions';
+import { aiStageAllows, getAiPermissions, useAiPermissionsNow } from '@/lib/ai-permissions';
 import { aiApproved, everyoneIn, myAiMayRead } from '@/lib/ai-actions';
 import { aiFeaturesShown } from '@/lib/features';
 import { useCall } from '@/lib/calls';
@@ -113,7 +113,8 @@ export default function Chat() {
     acceptMove,
     dismissMove,
   } = useTegami();
-  const aiPermissions = useAiPermissions();
+  // What this screen offers and forwards follows the newest settings, written or not.
+  const aiPermissions = useAiPermissionsNow();
   // Asking an AI friend for a reply draft (lib/ai-draft.ts): the ask it is waiting for, and
   // the AI whose first ask waits for the one-time notice about leaving the encryption.
   const [aiWaiting, setAiWaiting] = useState<{ id: string; ai: string } | null>(null);
@@ -593,7 +594,7 @@ ${text}` : text));
     const m = forwarding;
     setForwarding(null);
     // Someone else's words must not reach an AI as mine (lib/forward.ts).
-    const keep = !me || forwardKeepsFromAi(m, { me, contacts, target, blocked, permissions: aiPermissions });
+    const keep = !me || forwardKeepsFromAi(m, { me, contacts, target, blocked, permissions: getAiPermissions() });
     if (m.file) await forwardFile(target, m.file, m.stamp, keep);
     else await send(target, m.text, undefined, keep);
     if (target !== peer) router.replace({ pathname: '/chat/[peer]', params: { peer: target } });

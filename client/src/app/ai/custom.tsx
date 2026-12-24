@@ -38,7 +38,7 @@ export default function AiCustomScreen() {
                 variant: 'danger',
                 onPress: () => {
                   setConfirm(false);
-                  resetCustom(p);
+                  resetCustom();
                   refresh();
                 },
               },
@@ -67,7 +67,7 @@ export default function AiCustomScreen() {
               ))}
             </SettingsSection>
           )}
-          <SettingsSection>
+          <SettingsSection footer={failed && AI_SAVE_FAILED}>
             <ActionRow label="すべて元に戻す" danger onPress={() => setConfirm(true)} />
           </SettingsSection>
         </>
