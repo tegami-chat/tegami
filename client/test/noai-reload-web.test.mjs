@@ -5,6 +5,7 @@
 //   3. リレーにつながらない時は、約10秒の後、端末にある物で下書きを頼める
 //   4. ふつうの時は待たされない
 //   5. 開き直してすぐ自分のAIに転送した相手の文には、AIに読ませない印が付く
+//   6. 転送で待つ間は先に宛先のトークが開き、別の画面へ移っても後から戻されず、送信は続く
 //
 // 使い方：node test/noai-reload-web.test.mjs [--skip-build] [--only=1,3]
 //   番地は RELAY_PORT（既定 7485）と WEB_PORT（既定 7486）で変える。書き出しに番地が焼き込まれるので、
@@ -375,6 +376,25 @@ async function forwardMarked(browser) {
   assert(copy.tags.some((t) => t[0] === 'noai'), '自分のAIへの転送に、AIに読ませない印が無い');
 }
 
+async function forwardStays(browser) {
+  const u = await start(browser);
+  await reopen(u, HELD_MS);
+  await u.page.getByText(WORDS, { exact: true }).last().click({ button: 'right' });
+  await button(u.page, '転送').click();
+  await waitText(u.page, '転送先を選ぶ');
+  await button(u.page, 'クロード').click();
+  await u.page.waitForTimeout(500);
+  const opened = u.page.url().includes(u.ai.hex);
+  await u.page.evaluate(() => document.querySelector('[aria-label="戻る"]')?.click());
+  await u.page.waitForTimeout(500);
+  const left = u.page.url();
+  await u.page.waitForTimeout(HELD_MS + 2000);
+  assert(u.page.url() === left, '別の画面へ移った後に、画面が差し替わった');
+  assert(opened, '待つ間に、宛先のトークが開いていない');
+  const got = (await inboxOf(u.ai)).filter((r) => r.kind === 14 && r.content === WORDS);
+  assert(got.length === 1, `転送が ${got.length} 通`);
+}
+
 const results = [];
 async function test(id, name, fn) {
   if (ONLY.length && !ONLY.includes(id)) return;
@@ -404,6 +424,7 @@ try {
   await test('3', 'リレーにつながらない時は、約10秒の後に端末の物で頼める', () => relaySilent(browser));
   await test('4', 'ふつうの時は待たされない', () => noWait(browser));
   await test('5', '自分のAIへの転送に、AIに読ませない印が付く', () => forwardMarked(browser));
+  await test('6', '転送を待つ間に別の画面へ移っても、戻されずに送られる', () => forwardStays(browser));
 } finally {
   await browser?.close();
   server?.close();

@@ -605,14 +605,17 @@ ${text}` : text));
     if (!forwarding) return;
     const m = forwarding;
     setForwarding(null);
+    // The other chat opens first: waiting below must not move the screen later, after the person went elsewhere.
+    if (target !== peer) router.replace({ pathname: '/chat/[peer]', params: { peer: target } });
     // Someone else's words must not reach an AI as mine (lib/forward.ts).
     // To my own AIs only: the friends' marks against AIs are taken after the relay is read.
     const toMyAis = m.from !== me && target.split(',').every((ai) => contacts.some((x) => x.pubkey === ai && x.mine));
-    const friends = toMyAis ? (await chatForAi()).contacts : contacts;
+    // Nothing is sent when the account was closed during the wait (chatForAi throws then).
+    const friends = toMyAis ? await chatForAi().then((now) => now.contacts, () => null) : contacts;
+    if (!friends) return;
     const keep = !me || forwardKeepsFromAi(m, { me, contacts: friends, target, blocked, permissions: aiPermissions });
     if (m.file) await forwardFile(target, m.file, m.stamp, keep);
     else await send(target, m.text, undefined, keep);
-    if (target !== peer) router.replace({ pathname: '/chat/[peer]', params: { peer: target } });
   }
 
   // What is on the screen is read. Only on this device; nobody is told (no read receipts).
