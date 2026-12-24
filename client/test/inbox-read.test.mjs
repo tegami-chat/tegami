@@ -26,8 +26,9 @@ const DAY = 86400;
 
 /** `refuse` returns why a REQ is refused; `size` is how many envelopes one answer holds; `silent` answers nothing. */
 async function relay() {
-  const r = { events: [], size: 2, refuse: null, silent: false, slow: false, untilId: false, asked: [], connections: 0, stall: null, live: [] };
-  const server = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  const r = { events: [], size: 2, refuse: null, silent: false, slow: false, untilId: false, asked: [], connections: 0, stall: null, live: [], hang: false };
+  // With `hang`, the handshake of a new connection is never answered.
+  const server = new WebSocketServer({ port: 0, host: '127.0.0.1', verifyClient: (_info, done) => void (r.hang || done(true)) });
   await new Promise((ok) => server.on('listening', ok));
   server.on('connection', (ws) => {
     r.connections++;
@@ -81,6 +82,9 @@ async function relay() {
   r.push = (e) => {
     r.events.push(e);
     for (const l of r.live) if (l.ws.readyState === 1 && l.f.until === undefined) l.send(e);
+  };
+  r.drop = () => {
+    for (const c of server.clients) c.terminate();
   };
   r.close = () => {
     for (const c of server.clients) c.terminate();
@@ -471,6 +475,27 @@ await test('after the account is closed, the connection is not closed or made an
   const [asked, connections] = [r.asked.length, r.connections];
   await new Promise((ok) => setTimeout(ok, 3000));
   assert.deepEqual([a.closed, r.asked.length, r.connections], [0, asked, connections]);
+});
+
+await test('open() while the library is stuck connecting again: asking goes on once the line is back', async (r) => {
+  r.events = [note(NOW - 100, 'old')];
+  const pool = new SimplePool({ enableReconnect: true });
+  const a = await app(r, pool);
+  try {
+    assert.ok(await until(() => a.got.has('old'), 3000), 'nothing read at first');
+    r.hang = true;
+    r.drop();
+    // The library's own reconnect is under way by now; then the app comes back to the screen.
+    await until(() => false, 700);
+    a.open();
+    await until(() => false, 1000);
+    r.hang = false;
+    r.push(note(Math.floor(Date.now() / 1000), 'new'));
+    assert.ok(await until(() => a.got.has('new'), 8000), 'the new envelope did not arrive');
+  } finally {
+    a.dispose();
+    pool.destroy();
+  }
 });
 
 /** Pages over a subscription that did not close: what it still sends must not move the place reached. */

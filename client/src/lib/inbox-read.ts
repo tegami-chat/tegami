@@ -328,8 +328,12 @@ export function inboxWire(o: {
         });
       },
       // Not one envelope: the connection itself may be dead. Closed, and the `onclose` below asks again.
+      // While the connection is still being made, the subscription is not on it yet and its `onclose` is
+      // not called: ask again from here too.
       silent: () => {
-        if (!stopped()) pool.close(relays);
+        if (stopped()) return;
+        pool.close(relays);
+        openAfter(2000);
       },
     });
     const s = pool.subscribe(relays, ask.since === undefined ? base : { ...base, since: ask.since }, {
