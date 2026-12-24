@@ -1574,7 +1574,9 @@ export class Relay extends DurableObject<Env> {
       ws.send(JSON.stringify(['OK', id, false, 'auth-required: invalid auth event']));
       return;
     }
-    // Logged in as another key before: it is not one of that key's any more.
+    // Logged in as another key before: it is not one of that key's any more. The list is built first (after
+    // sleeping there is none yet), while the attachment still names that key.
+    this.connections();
     if (att.pubkey && att.pubkey !== ev.pubkey) this.leave(ws);
     att.pubkey = ev.pubkey;
     att.authAt = Date.now();
