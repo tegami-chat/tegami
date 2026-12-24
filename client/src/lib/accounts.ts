@@ -32,8 +32,6 @@ type Index = { v: 1; current: string; list: AccountEntry[]; back?: string };
 
 const INDEX = 'tegami.accounts';
 
-/** Names an account keeps (without the prefix). Used to tell an account with data from an empty one. */
-
 type Shell = {
   desktop?: boolean;
   showAccount?: (id: string) => Promise<void>;
