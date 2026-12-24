@@ -1378,6 +1378,45 @@ async function cancelledAiAsk(browser) {
   assert(!(await text(a)).includes('AIのぶん'), `取り消した文が戻った（画面：${await screen(a)}）`);
 }
 
+/** 終わらない写真の送信は、「再送する」で打ち切って始め直す。 */
+async function hungUpload(browser) {
+  const u = await newUser(browser);
+  let puts = 0;
+  await u.context.route('**/upload', (route) => {
+    if (route.request().method() !== 'PUT') return route.continue();
+    puts += 1;
+    if (puts === 1) return route.abort();
+    if (puts === 2) return; // 返事が来ない
+    return route.continue();
+  });
+  const a = u.page;
+  await createPlain(a);
+  await befriend(a, 'ともだち');
+  await openChatFromList(a, 'ともだち');
+  const png = Buffer.from(
+    await a.evaluate(() => {
+      const c = document.createElement('canvas');
+      c.width = 300;
+      c.height = 200;
+      c.getContext('2d').fillRect(0, 0, 100, 100);
+      return c.toDataURL('image/png').split(',')[1];
+    }),
+    'base64',
+  );
+  const chooser = a.waitForEvent('filechooser');
+  await button(a, '写真').click();
+  await (await chooser).setFiles({ name: 'test.png', mimeType: 'image/png', buffer: png });
+  await waitText(a, '未送信');
+  for (let i = 0; i < 60 && puts < 2; i++) await a.waitForTimeout(1000);
+  assert(puts === 2, `準備：2回目の送信が始まらない（${puts}回）`);
+  await a.waitForTimeout(65_000);
+  await a.getByText('未送信', { exact: true }).last().click();
+  await button(a, '再送する').click();
+  for (let i = 0; i < 30 && ((await text(a)).includes('未送信') || puts < 3); i++) await a.waitForTimeout(1000);
+  assert(puts >= 3, `「再送する」を押しても送り直さない（送信は${puts}回）`);
+  assert(!(await text(a)).includes('未送信'), `送り直しても「未送信」のまま（画面：${await screen(a)}）`);
+}
+
 // ---------- 実行 ----------
 
 async function main() {
@@ -1427,6 +1466,7 @@ async function main() {
     await test('15', 'ロック画面の「復旧する」を2回押しても、パスキーは1回だけ作る', () => restorePressedTwice(browser));
     await test('22', '知らせより先に保存しても、取り消した文は送らない', () => savedBeforeWord(browser));
     await test('23', '片方で取り消した友だちAIの依頼は、もう片方で許可しても送り直さない', () => cancelledAiAsk(browser));
+    await test('24', '終わらない写真の送信は、「再送する」で打ち切って始め直す', () => hungUpload(browser));
     await test('17', '別のタブが知らせずに取り消した文は、自動では送らない', () => cancelledWithoutWord(browser));
     await test('21', '保存し損ねた文を待っている間に閉じても「未送信」で残り、選べば1通だけ届く', () => closedWhileWaiting(browser));
   } finally {

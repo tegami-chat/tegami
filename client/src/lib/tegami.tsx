@@ -2430,6 +2430,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const flushAgain = useRef(false);
   // Entries whose try has not ended in a long time (lib/outbox.ts, sendRound).
   const slow = useRef(new Set<string>());
+  const uploadStops = useRef(new Map<string, AbortController>());
   // Those of them that ended as 'later' and wait out the backoff.
   const rests = useRef<ReturnType<typeof lateRests> | undefined>(undefined);
   rests.current ??= lateRests((id) => outbox.current.some((o) => o.id === id), (id) => setPending([id], 'unsent'));
@@ -2597,13 +2598,15 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       const bytes = await readCopy(() => findKept(item.id));
       if (typeof bytes === 'string') return bytes;
       let file: FileRef;
+      const stop = new AbortController();
+      uploadStops.current.set(item.id, stop);
       try {
-        file = await encryptAndUpload(bytes, cur.photo.type, secret, cur.photo.dim, {
-          name: cur.photo.name,
-          duration: cur.photo.duration,
-        });
+        const about = { name: cur.photo.name, duration: cur.photo.duration };
+        file = await encryptAndUpload(bytes, cur.photo.type, secret, cur.photo.dim, about, stop.signal);
       } catch {
         return 'later';
+      } finally {
+        uploadStops.current.delete(item.id);
       }
       if (!outbox.current.some((o) => o.id === item.id)) return 'later'; // given up meanwhile
       let built: ReturnType<typeof build>;
@@ -3415,6 +3418,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     // One held because nothing said what became of it goes only when it is the one asked for.
     if (id) {
       sureIds.current.add(id);
+      // An upload that has not ended for too long is given up, so that the next round starts it again.
+      if (slow.current.has(id)) uploadStops.current.get(id)?.abort();
       // Asked for: it goes, also when another tab cancelled it meanwhile.
       const entry = outbox.current.find((o) => o.id === id);
       if (entry) unmarkCancelled(entry.was ? [id, entry.was] : [id]);

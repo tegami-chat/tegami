@@ -54,6 +54,7 @@ export async function encryptAndUpload(
   secret: Uint8Array,
   dim?: string,
   extra?: { name?: string; duration?: number },
+  signal?: AbortSignal,
 ): Promise<FileRef> {
   const raw = crypto.getRandomValues(new Uint8Array(32));
   const nonce = crypto.getRandomValues(new Uint8Array(12));
@@ -76,6 +77,7 @@ export async function encryptAndUpload(
   const res = await fetch(`${FILE_SERVER}/upload`, {
     method: 'PUT',
     body: cipher,
+    signal,
     headers: { Authorization: `Nostr ${btoa(JSON.stringify(auth))}`, 'Content-Type': 'application/octet-stream' },
   });
   if (!res.ok) throw new Error(`upload failed: ${res.status} ${res.headers.get('X-Reason') ?? ''}`);
