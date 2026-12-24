@@ -82,5 +82,33 @@ check('keeping it during the delete succeeds', (await put(grace, raced)).status 
 check('the delete answers 204', (await deleting).status === 204);
 check('the newly kept file is there', (await there(sha(raced))) === 200);
 
+// Only a key that did keep a file puts it on the list.
+await clean();
+const heidi = await member();
+const never = sha(file('never kept'));
+check('deleting a stamp the key never kept answers 204', (await del(heidi, never, FAIL)).status === 204);
+check('…and lists nothing to delete', (await clean(FAIL)).trash === 0);
+
+// A file that keeps failing goes to the back of the list.
+const ivan = await member();
+const stuck = file('stuck');
+await put(ivan, stuck);
+await del(ivan, sha(stuck), FAIL);
+const listed = (await clean(FAIL)).since;
+await wait(2100);
+const tried = await clean(FAIL);
+check('a failed clean-up moves the row back', tried.trash === 1 && tried.since > listed);
+
+// The next alarm is set before the clean-up.
+const crashed = await clean({ 'X-Test-Crash-Clean': '1' });
+check('an alarm whose clean-up fails has already set the next one', crashed.alarm > Date.now() && crashed.trash === 1);
+check('…and the next one deletes the file', (await clean()).trash === 0 && (await there(sha(stuck))) === 404);
+
+// Deletions are limited per key.
+const judy = await member();
+const statuses = [];
+for (let i = 0; i < 150; i++) statuses.push((await del(judy, sha(Buffer.from(`${i}`)))).status);
+check('a key cannot ask to delete without end (429)', statuses[0] === 204 && statuses.includes(429));
+
 console.log(failures ? `${failures} failed` : 'all passed');
 process.exitCode = failures ? 1 : 0;

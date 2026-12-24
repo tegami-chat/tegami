@@ -463,7 +463,7 @@ export class Relay extends DurableObject<Env> {
       this.senderBytesDay, this.treeBytesDay, this.backupTreeDay, this.joinTreeDay,
       this.friendPair, this.friendHour, this.pairDay, this.strangerDay, this.backupNewDay, this.uploadDay,
       this.aiMinute, this.openJoinRate, this.registerRate, this.adminRate, this.reportRate,
-      this.turnKeyRate, this.turnIpRate, this.deleteRate, this.ipBytes, this.keyBytes, this.crashRate,
+      this.turnKeyRate, this.turnIpRate, this.deleteRate, this.ipBytes, this.keyBytes, this.stampDeleteIp, this.stampDeleteKey, this.crashRate,
       this.backupWriteRate, this.backupReadRate, this.wrapWriteRate, this.wrapReadRate, this.pushRate,
     ];
   }
@@ -567,12 +567,13 @@ export class Relay extends DurableObject<Env> {
     if (path === '/upload') return this.upload(req, ip);
     if (path === '/stamp') return this.stampPut(req, ip);
     const stamp = path.match(STAMP_PATH);
-    if (stamp) return this.stampDelete(req, stamp[1]);
+    if (stamp) return this.stampDelete(req, ip, stamp[1]);
     if (path === '/test/clean' && this.devLocal) {
-      await this.emptyStampTrash(req);
-      await this.ctx.storage.setAlarm(Date.now() + 24 * 60 * 60 * 1000);
-      const trash = Number(this.sql.exec('SELECT COUNT(*) AS n FROM stamp_trash').one().n);
-      return Response.json({ trash, alarm: await this.ctx.storage.getAlarm() });
+      // As the runtime does: the alarm is gone by the time alarm() runs, and a failure does not set another.
+      await this.ctx.storage.deleteAlarm();
+      await this.alarm(undefined, req).catch(() => {});
+      const left = this.sql.exec('SELECT COUNT(*) AS n, MIN(since) AS since FROM stamp_trash').one();
+      return Response.json({ trash: Number(left.n), since: left.since, alarm: await this.ctx.storage.getAlarm() });
     }
     if (path === '/push') return this.pushRoute(req, ip);
     if (path === '/register') return this.registerRoute(req, ip);
@@ -953,9 +954,16 @@ export class Relay extends DurableObject<Env> {
 
   /** Tries again the files that could not be deleted, oldest first. */
   async emptyStampTrash(req?: Request) {
+    // Tests only (DEV_LOCAL): a clean-up that stops halfway.
+    if (this.devLocal && req?.headers.has('X-Test-Crash-Clean')) throw new Error('test: the clean-up failed');
     const rows = this.sql.exec('SELECT sha FROM stamp_trash ORDER BY since LIMIT 500').toArray();
     let failed = 0;
-    for (const r of rows) if (!(await this.dropStamp(r.sha as string, req))) failed++;
+    for (const r of rows) {
+      if (await this.dropStamp(r.sha as string, req)) continue;
+      failed++;
+      // To the back of the list.
+      this.sql.exec('UPDATE stamp_trash SET since = ? WHERE sha = ?', now(), r.sha as string);
+    }
     if (failed) console.warn(`stamp files not deleted: ${failed}`);
   }
 
@@ -1104,15 +1112,22 @@ export class Relay extends DurableObject<Env> {
     return Response.json({ url: `${base}/stamp/${hash}`, sha256: hash, size, type: 'application/octet-stream', uploaded: now() }, { headers: CORS });
   }
 
+  // DELETE /stamp, per address and per key: the same numbers as for envelopes, counted apart from them.
+  stampDeleteIp = new IpBuckets(RATE.ip.burst, RATE.ip.perSecond);
+  stampDeleteKey = new Buckets(RATE.key.burst, RATE.key.perSecond);
+
   /** DELETE /stamp/<sha256>: the key stops keeping it; the file goes when no key keeps it. */
-  async stampDelete(req: Request, sha: string): Promise<Response> {
+  async stampDelete(req: Request, ip: string, sha: string): Promise<Response> {
     const fail = (status: number, reason: string) =>
       new Response(reason, { status, headers: { ...CORS, 'X-Reason': reason } });
     if (req.method !== 'DELETE') return fail(405, 'method not allowed');
+    if (!this.stampDeleteIp.take(ip)) return fail(429, 'rate-limited: slow down');
     const auth = this.fileAuth(req, 'delete');
     if (!auth || !auth.tags.some((x) => x[0] === 'x' && x[1] === sha)) return fail(401, 'auth-required: invalid delete authorization');
-    this.sql.exec('DELETE FROM stamps WHERE sha = ? AND pubkey = ?', sha, auth.pubkey);
-    if (!this.stampKept(sha)) {
+    if (!this.stampDeleteKey.take(auth.pubkey)) return fail(429, 'rate-limited: slow down');
+    // Listed only for a key that did keep it.
+    const removed = this.sql.exec('DELETE FROM stamps WHERE sha = ? AND pubkey = ?', sha, auth.pubkey).rowsWritten;
+    if (removed && !this.stampKept(sha)) {
       this.trashStamp(sha);
       await this.dropStamp(sha, req);
     }
@@ -1437,7 +1452,9 @@ export class Relay extends DurableObject<Env> {
     this.sql.exec('DELETE FROM events WHERE expires_at IS NOT NULL AND expires_at <= ?', now());
   }
 
-  async alarm() {
+  async alarm(_info?: unknown, req?: Request) {
+    // The next alarm is set first.
+    await this.ctx.storage.setAlarm(Date.now() + 24 * 60 * 60 * 1000);
     this.tidy();
     // received_at, not created_at: NIP-59 wraps carry a randomized past created_at.
     this.sql.exec('DELETE FROM events WHERE received_at < ?', now() - RETENTION_SECONDS);
@@ -1446,8 +1463,7 @@ export class Relay extends DurableObject<Env> {
     this.reports.forgetOld();
     this.ai.forgetOld();
     this.lastPush.clear();
-    await this.emptyStampTrash();
-    await this.ctx.storage.setAlarm(Date.now() + 24 * 60 * 60 * 1000);
+    await this.emptyStampTrash(req);
   }
 
   async webSocketMessage(ws: WebSocket, data: string | ArrayBuffer) {
