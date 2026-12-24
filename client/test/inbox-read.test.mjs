@@ -543,6 +543,38 @@ await test('each time the connection is closed for silence the next wait is long
   }
 });
 
+await test('open() while the library is stuck connecting again: asking goes on once the line is back', async (r) => {
+  r.events = [note(NOW - 100, 'old')];
+  // The `ws` client: it reports a drop as a close only, so the library connects again by itself.
+  // A socket given up while connecting reports an error after its listeners are taken off.
+  class Socket extends WebSocket {
+    constructor(url) {
+      super(url);
+      this.on('error', () => {});
+    }
+  }
+  const pool = new SimplePool({ enableReconnect: true, websocketImplementation: Socket });
+  // The library connects again soon after a drop.
+  const ensure = pool.ensureRelay.bind(pool);
+  pool.ensureRelay = async (u, o) => Object.assign(await ensure(u, o), { resubscribeBackoff: [300] });
+  const a = await app(r, pool);
+  try {
+    assert.ok(await until(() => a.got.has('old'), 3000), 'nothing read at first');
+    r.hang = true;
+    r.drop();
+    // The library's own reconnect is under way by now; then the app comes back to the screen.
+    await until(() => false, 700);
+    a.open();
+    await until(() => false, 1000);
+    r.hang = false;
+    r.push(note(Math.floor(Date.now() / 1000), 'new'));
+    assert.ok(await until(() => a.got.has('new'), 8000), 'the new envelope did not arrive');
+  } finally {
+    a.dispose();
+    pool.destroy();
+  }
+});
+
 // After `dispose`, a clock that is still running must leave the connection alone: it may be another account's
 // by then. One case for the clock of the first answer, one for the clock of a page.
 for (const [which, begin] of [
