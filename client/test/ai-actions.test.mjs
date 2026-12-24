@@ -156,6 +156,7 @@ test('a copy of my own message takes the waiting sends it answers, and no others
 // Where a copy is looked at is in lib/tegami.tsx, which does not load here: the order is read in its text.
 const app = (await import('node:fs')).readFileSync(new URL('../src/lib/tegami.tsx', import.meta.url), 'utf8');
 test('the window of a waiting send closes also when the copy is in a chat cleared since', () => {
+  assert.ok(app.includes('const copy = chatMessage(rumor, { ...reader, cleared: {}, deleted: new Set() });'), 'the copy is read as the cleared chat leaves it out');
   const looked = app.indexOf('takeSent(');
   assert.ok(looked > 0 && looked < app.indexOf('const read = chatMessage(rumor, reader);'), 'looked at only after the cleared chat is left out');
 });

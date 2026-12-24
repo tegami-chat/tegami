@@ -227,6 +227,13 @@ test('removed by a clock ahead of now, then the chat deleted: older states do no
   assert.ok(app.includes('clearedUpTo(messagesRef.current, room, clearedRef.current, until, leftTime(groupsRef.current.find((g) => g.id === room), leftAt))'), 'deleting a chat does not ask for the time of the leaving');
 });
 
+// Where I leave a group is in lib/tegami.tsx, which does not load here: the calls are read in its text.
+test('leaving hands the time of the leaving on, here and when another device left', () => {
+  const app = readFileSync(new URL('../src/lib/tegami.tsx', import.meta.url), 'utf8');
+  assert.ok(app.includes('deleteChatRef.current(room, undefined, at)'), 'my own leaving');
+  assert.ok(app.includes('dropGroup(left, undefined, rumor.created_at)'), 'left on another device');
+});
+
 // A message I send stays when the app is opened again: its time is after the time the chat was cleared up to.
 const kept = (m, cleared) => m.at > (cleared[m.peer] ?? 0);
 
