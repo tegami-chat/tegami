@@ -544,4 +544,22 @@ test('taking back a backup: a group joined again on another device after it was 
   }
 });
 
+test('taking back a backup: a friend\'s mark against AIs stays, whether the device or the backup has it', () => {
+  const plain = { pubkey: X, name: 'えっくす' };
+  const refusing = { ...plain, noai: true };
+  const changed = all(null, lists({ contacts: [plain] }), 1000);
+  for (const [onDevice, inBackup] of [[refusing, plain], [plain, refusing]]) {
+    const moved = { contacts: [inBackup], groups: [], blocked: [], ai: EMPTY_AI, sync: S.ledgerForBundle(changed) };
+    const device = { ...lists({ contacts: [onDevice] }), stamps: [], ledger: changed };
+    const paths = {
+      merged: S.joinDevice(moved, device),
+      'no record in the backup': S.joinDevice({ ...moved, sync: undefined }, device),
+      'no record on the device': S.joinDevice(moved, { ...device, ledger: null }),
+      'only marks of deleted groups': S.joinDevice(moved, { ...device, ledger: { 'g:g-abc': { at: 2000, local: true } } }),
+    };
+    for (const [path, got] of Object.entries(paths))
+      assert.equal(got.contacts[0].noai, true, `${path}, mark ${onDevice.noai ? 'on the device' : 'in the backup'}`);
+  }
+});
+
 console.log(`${n} passed`);

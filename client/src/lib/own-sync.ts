@@ -376,18 +376,19 @@ export function ledgerForBundle(ledger: Ledger | null): Record<string, [number] 
  * removed is not added. Without the backup's ledger that cannot be told, and the backup stands.
  */
 export function withDeviceOnly<T extends { contacts: Contact[]; groups: Group[]; sync?: unknown }>(moved: T, device: { contacts: Contact[]; groups: Group[]; ledger: Ledger | null }): T {
-  if (!moved.sync) return moved;
+  // A friend's mark against AIs that only the device has: it is not in the ledger, and came after the backup.
+  const refused = new Set(device.contacts.filter((c) => c.noai).map((c) => c.pubkey));
+  const marked = (list: Contact[]) => list.map((c) => (refused.has(c.pubkey) ? { ...c, noai: true as const } : c));
+  if (!moved.sync) return refused.size ? { ...moved, contacts: marked(moved.contacts) } : moved;
   const theirs = cleanEntries(moved.sync as Record<string, unknown>);
   const removed = (key: string) => [theirs, device.ledger ?? {}].some((l) => l[key] && l[key].v === undefined);
   const extra = <I>(mine: I[], listed: I[], id: (i: I) => string, key: (i: I) => string) => {
     const have = new Set(listed.map(id));
     return [...listed, ...mine.filter((i) => !have.has(id(i)) && !removed(key(i)))];
   };
-  // A friend's mark against AIs that only the device has: it is not in the ledger, and came after the backup.
-  const refused = new Set(device.contacts.filter((c) => c.noai).map((c) => c.pubkey));
   return {
     ...moved,
-    contacts: extra(device.contacts, moved.contacts, (c) => c.pubkey, (c) => `c:${c.pubkey}`).map((c) => (refused.has(c.pubkey) ? { ...c, noai: true as const } : c)),
+    contacts: marked(extra(device.contacts, moved.contacts, (c) => c.pubkey, (c) => `c:${c.pubkey}`)),
     groups: extra(device.groups, moved.groups, (g) => g.id, (g) => `g:${g.id}`),
   };
 }
