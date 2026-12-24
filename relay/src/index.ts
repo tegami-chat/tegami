@@ -1615,8 +1615,10 @@ export class Relay extends DurableObject<Env> {
     if (!writer) return reply(false, 'restricted: register first (POST /register)');
     if (writer.banned) return reply(false, 'blocked: this key is stopped');
     const open = writer.via === 'open';
+    // Sent again (the answer may have been lost): it is already here, so it adds nothing and no cap applies.
+    const stored = () => this.sql.exec('SELECT 1 FROM events WHERE id = ?', ev.id).toArray().length > 0;
     // Nearly out of room: only keys that have been here a while may add envelopes, until the 30-day clean-up frees some.
-    if (this.sql.databaseSize > (att.t?.dbSize ?? DB_NEARLY_FULL_BYTES) && writer.created_at > now() - (att.t?.newKeySeconds ?? NEW_KEY_SECONDS)) {
+    if (this.sql.databaseSize > (att.t?.dbSize ?? DB_NEARLY_FULL_BYTES) && writer.created_at > now() - (att.t?.newKeySeconds ?? NEW_KEY_SECONDS) && !stored()) {
       return reply(false, 'rate-limited: the relay is nearly full, new keys must wait');
     }
     if (!this.ipRate.take(att.ip) || !this.keyRate.take(att.pubkey)) {
@@ -1625,6 +1627,8 @@ export class Relay extends DurableObject<Env> {
     if (!verifyEvent(ev)) return reply(false, 'invalid: bad signature');
     if (expired(ev)) return reply(false, 'invalid: expired');
     if (ev.created_at < 0 || ev.created_at > MAX_CREATED_AT) return reply(false, 'invalid: created_at out of range');
+    // After the signature, and before anything that counts.
+    if (stored()) return reply(true, 'duplicate: already have this event');
     // This check comes before any daily count.
     const raw = JSON.stringify(ev);
     const to = this.listeners(ps[0][1], ev);
