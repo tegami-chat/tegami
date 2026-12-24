@@ -834,7 +834,10 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     const all = loadOutbox();
     const box = all.filter((o) => !cancelled(o));
     const unsent = new Set(all.filter(cancelled).map((o) => o.id));
-    const stored = load<Message[]>(k('messages'), []).filter((m) => !deletedSet.has(m.id) && !unsent.has(m.id) && !(m.pending && cancelled(m)));
+    clearedRef.current = load<Record<string, number>>(k('cleared'), {});
+    // A tab that missed the word of a cleared chat may have saved its old rows again.
+    const wasCleared = (m: Message) => !m.pending && !box.some((o) => o.id === m.id) && m.at <= (clearedRef.current[m.peer] ?? 0);
+    const stored = load<Message[]>(k('messages'), []).filter((m) => !deletedSet.has(m.id) && !wasCleared(m) && !unsent.has(m.id) && !(m.pending && cancelled(m)));
     const ids = new Set(stored.map((m) => m.id));
     // Leaving a group has no message left on this device (lib/groups.ts), but must still go.
     outbox.current = box.filter((o) => ids.has(o.id) || o.peer.endsWith('#leave'));
@@ -853,7 +856,6 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     setReadAt(load<Record<string, number>>(k('readAt'), {}));
     ledgerRef.current = load<Ledger | null>(k('sync'), null);
     setMoves(load<Record<string, { to: string; at: number }>>(k('moves'), {}));
-    clearedRef.current = load<Record<string, number>>(k('cleared'), {});
     // What my AI friends asked for and the AIs in groups (lib/ai-actions.ts) are encrypted too.
     setAiGroups(loadAiGroups());
     setAiProposals(loadProposals());
@@ -1004,6 +1006,42 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   // Individual messages deleted on this device, kept small so relay replays skip them.
   const deletedRef = useRef<Set<string>>(new Set());
   blockedRef.current = blocked;
+  /**
+   * Stores what was deleted and cleared together with what is on the device: another tab of this account may
+   * have stored more than this one has heard of.
+   */
+  const saveErased = useCallback(async () => {
+    const read = () =>
+      Promise.all([peekStored(k('deleted')), peekStored(k('cleared'))])
+        .then(([d, c]) => ({ deleted: JSON.parse(d ?? '[]') as string[], cleared: JSON.parse(c ?? '{}') as Record<string, number> }))
+        .catch(() => null);
+    const write = () => {
+      save(k('deleted'), [...deletedRef.current]);
+      save(k('cleared'), clearedRef.current);
+    };
+    // Asked for before this tab's own write below, which would cover theirs.
+    const before = read();
+    write();
+    const release = await holdLock(`tegami-follow:${scope.id}`, false, 5000);
+    try {
+      const theirs = [await before, await read()];
+      if (!scope.alive()) return;
+      let more = false;
+      const deleted = new Set(deletedRef.current);
+      const cleared = { ...clearedRef.current };
+      for (const t of theirs) {
+        for (const id of t?.deleted ?? []) if (!deleted.has(id)) (deleted.add(id), (more = true));
+        for (const [room, at] of Object.entries(t?.cleared ?? {})) if (at > (cleared[room] ?? 0)) ((cleared[room] = at), (more = true));
+      }
+      if (!more) return;
+      deletedRef.current = new Set([...deleted].slice(-MAX_DELETED_IDS));
+      clearedRef.current = cleared;
+      write();
+      await written(k('deleted'), k('cleared'));
+    } finally {
+      await release?.();
+    }
+  }, []);
   const rememberGroup = useCallback(
     (id: string, subject: string | undefined, author: string) => {
       saveGroups((prev) => {
@@ -2362,6 +2400,12 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     [onDisk],
   );
 
+  /** Tells the other tabs that what is stored changed. */
+  const tellChanged = useCallback(
+    (moved?: OutboxChange['moved']) => tellWhenStored(() => announceOutbox({ account: scope.id, added: [], gone: [], cancelled: [], changed: true, moved })),
+    [tellWhenStored],
+  );
+
   // Outbox entries seen written to this device (lib/outbox.ts, lookBeforeSend).
   const storedIds = useRef(new Set<string>());
   // What the other tabs say, from before this screen read the device (lib/outbox.ts, collectNotices).
@@ -2501,9 +2545,33 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   // Notices from the other tabs (lib/outbox.ts). Sending waits until they are all taken in.
   const notices = useRef<ReturnType<typeof noticeQueue> | null>(null);
   notices.current ??= noticeQueue(() => void flushRef.current());
+  const followMoved = useCallback(async ({ old, to }: { old: string; to: string }) => {
+    const stored = await peekStored(k('contacts')).catch(() => null);
+    if (!stored || !scope.alive()) return;
+    const next = JSON.parse(stored) as Contact[];
+    contactsRef.current = next;
+    save(k('contacts'), next);
+    setContacts(next);
+    setMessages((prev) => {
+      const out = prev.map((m) => (m.peer === old || m.from === old ? { ...m, peer: m.peer === old ? to : m.peer, from: m.from === old ? to : m.from } : m));
+      messagesRef.current = out;
+      return out;
+    });
+    if (blockedRef.current.includes(old)) {
+      blockedRef.current = blockedRef.current.map((x) => (x === old ? to : x));
+      save(k('blocked'), blockedRef.current);
+      setBlocked(blockedRef.current);
+    }
+    const { [old]: _gone, ...rest } = movesRef.current;
+    movesRef.current = rest;
+    save(k('moves'), rest);
+    setMoves(rest);
+  }, []);
   const followOutbox = useCallback(
-    (told: FollowNotice) =>
-      followNotice<Message>(told, {
+    async (told: FollowNotice) => {
+      // A friend's move accepted elsewhere: the same friend and rows under the new key, before the merge.
+      if (told.moved && told.account === scope.id && scope.alive()) await followMoved(told.moved);
+      await followNotice<Message>(told, {
         account: scope.id,
         alive: scope.alive,
         peek: (name) => peekStored(k(name)),
@@ -2531,8 +2599,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
             });
             setTimeout(done, 5000); // A screen that is gone never runs it.
           }),
-      }),
-    [saveBox],
+      });
+    },
+    [saveBox, followMoved],
   );
   // Closed with the screen, and with it what was collected.
   useEffect(
@@ -3383,7 +3452,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     (room: string, until?: number) => {
       const upTo = clearedUpTo(messagesRef.current, room, clearedRef.current, until);
       clearedRef.current = { ...clearedRef.current, [room]: upTo };
-      save(k('cleared'), clearedRef.current);
+      const erasedStored = saveErased();
       const waiting = outbox.current.filter((o) => o.peer === room);
       if (waiting.length) {
         saveBox(outbox.current.filter((o) => o.peer !== room));
@@ -3412,8 +3481,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         groupsRef.current = groupsRef.current.filter((g) => g.id !== room);
         saveGroups((prev) => (prev.some((g) => g.id === room) ? prev.filter((g) => g.id !== room) : prev));
       }
+      void erasedStored.then(() => tellChanged());
     },
-    [saveBox, saveGroups, tellCancelled],
+    [saveBox, saveGroups, tellCancelled, saveErased, tellChanged],
   );
   deleteChatRef.current = deleteChat;
 
@@ -3422,7 +3492,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       deletedRef.current.add(id);
       const kept = [...deletedRef.current].slice(-MAX_DELETED_IDS);
       deletedRef.current = new Set(kept);
-      save(k('deleted'), kept);
+      const erasedStored = saveErased();
       const entry = outbox.current.find((o) => o.id === id);
       if (entry) {
         saveBox(outbox.current.filter((o) => o.id !== id));
@@ -3439,8 +3509,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         }
         return next;
       });
+      void erasedStored.then(() => tellChanged());
     },
-    [saveBox, tellCancelled],
+    [saveBox, tellCancelled, saveErased, tellChanged],
   );
 
   const retrySend = useCallback((id?: string) => {
@@ -4162,10 +4233,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       const h = await downloadHistory(refs);      if (!alive) return;
       remove(k('historyPending'));
       for (const [room, at] of Object.entries(h.cleared)) clearedRef.current[room] = Math.max(clearedRef.current[room] ?? 0, at);
-      save(k('cleared'), clearedRef.current);
       const deleted = [...new Set([...deletedRef.current, ...h.deleted])].slice(-MAX_DELETED_IDS);
       deletedRef.current = new Set(deleted);
-      save(k('deleted'), deleted);
+      const erasedStored = saveErased();
       const gone = (m: Message) => deletedRef.current.has(m.id) || m.at <= (clearedRef.current[m.peer] ?? 0);
       setMessages((prev) => {
         const have = new Set(prev.map((m) => m.id));
@@ -4174,6 +4244,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         save(k('messages'), next);
         return next;
       });
+      void erasedStored.then(() => tellChanged());
     })();
     return () => {
       alive = false;
@@ -4832,9 +4903,10 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         setBlocked(b);
       }
       dismissMove(old);
+      tellChanged({ old, to });
       return to;
     },
-    [dismissMove],
+    [dismissMove, tellChanged],
   );
 
   // ---------- the devices logged in to this account (lib/devices.ts) ----------

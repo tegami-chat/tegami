@@ -178,6 +178,9 @@ export type OutboxChange = {
   gone: string[];
   cancelled?: string[];
   items?: { item: Outgoing; message?: { id: string; peer?: string; at: number } }[];
+  /** What is stored changed though the outbox did not: messages deleted or brought in, a friend moved. */
+  changed?: boolean;
+  moved?: { old: string; to: string };
 };
 
 /** How the message of an entry was stored when the entry was first missed. */
@@ -231,7 +234,7 @@ export function onPhotoTaken(take: (t: PhotoTaken) => void) {
 // next save drops it. Told only once it is written; what a tab takes in this way it does not tell again.
 
 export function announceOutbox(c: OutboxChange) {
-  if (!c.added.length && !c.gone.length) return;
+  if (!c.added.length && !c.gone.length && !c.changed) return;
   try {
     photos?.postMessage(c);
   } catch {
@@ -589,7 +592,9 @@ async function merge<M extends Bubble>(told: FollowNotice, tab: FollowTab<M>) {
   let writeRows = false;
   await tab.show(
     (prev) => {
-      const here = prev.filter((m) => !erased.has(m.id) && !marked.has(m.id) && !(m.at <= (upTo[m.peer] ?? 0)));
+      const here = prev.filter(
+        (m) => !erased.has(m.id) && !marked.has(m.id) && !tab.deleted.current.has(m.id) && !(m.at <= (upTo[m.peer] ?? 0)) && !(!m.pending && m.at <= (tab.cleared.current[m.peer] ?? 0)),
+      );
       // What is not sent by itself shows so, with the buttons under it.
       return followedMessages(here, theirs, gone, skip, cancelled).map((m) => (ask.has(m.id) || (asked.has(m.id) && m.pending) ? { ...m, pending: 'unsent' } : m));
     },

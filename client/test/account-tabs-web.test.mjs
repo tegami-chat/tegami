@@ -1524,6 +1524,120 @@ async function writtenOnceReadable(browser) {
   assert(words.includes('のこるぶん'), `閉じると送信待ちが消えた（画面：${await screen(a)}）`);
 }
 
+/** 同じアカウントの2つのタブで同じ友だちとのトークを開き、友だちから文を届かせる用意。 */
+async function twoTabs(browser) {
+  const u = await newUser(browser);
+  let relay;
+  await u.context.routeWebSocket(new RegExp(`localhost:${RELAY_PORT}`), (ws) => {
+    const server = ws.connectToServer();
+    relay = server;
+    ws.onMessage((m) => server.send(m));
+  });
+  const a = u.page;
+  await a.reload();
+  await createPlain(a);
+  const me = await nameSelf(a, '');
+  const friend = await befriend(a, 'ともだち');
+  await openChatFromList(a, 'ともだち');
+  await say(a, 'けすぶん');
+  await say(a, 'のこすぶん');
+  await a.waitForTimeout(2000);
+  const b = await u.context.newPage();
+  b.on('pageerror', (e) => console.log('    page error:', e.message));
+  b.setDefaultTimeout(20000);
+  await b.goto(ORIGIN + '/');
+  await waitOpen(b);
+  await openChatFromList(b, 'ともだち');
+  Object.assign(u, { me, relay: () => relay });
+  return { u, a, b, friend };
+}
+
+async function remove(page, words) {
+  await page.getByText(words, { exact: true }).locator('visible=true').last().click({ button: 'right' });
+  await button(page, '削除').last().click();
+  await page.getByText('この端末から削除', { exact: true }).click();
+  await page.waitForTimeout(500);
+}
+
+/** 開いているトークの吹き出しに、この文があるか（友だちの一覧の抜粋は数えない）。 */
+const shows = async (page, words) =>
+  (await page.getByText(words, { exact: true }).evaluateAll((els) => els.filter((el) => el.closest('[data-testid="chat-list"]') && el.getClientRects().length).length)) > 0;
+
+async function goneIn(page, words, ms = 8000) {
+  for (let i = 0; i < ms / 500 && (await shows(page, words)); i++) await page.waitForTimeout(500);
+  assert(!(await shows(page, words)), `ほかのタブに残る：${words}（画面：${await screen(page)}）`);
+}
+
+/** 片方のタブで1件を消すと、ほかのタブの画面からも消える。 */
+async function deletedReachesOtherTab(browser) {
+  const { a, b } = await twoTabs(browser);
+  assert((await shows(b, 'けすぶん')) && (await shows(b, 'のこすぶん')), '準備：ほかのタブに文が出ていない');
+  await remove(a, 'けすぶん');
+  assert(!(await shows(a, 'けすぶん')), '準備：消せていない');
+  await goneIn(b, 'けすぶん');
+  assert(await shows(b, 'のこすぶん'), '消していない文が消えた');
+}
+
+/** 知らせを聞いていないタブで別の1件を消しても、先に消した分の記録は残る。 */
+async function deletionsAdded(browser) {
+  const { a, b } = await twoTabs(browser);
+  await a.evaluate(() => (BroadcastChannel.prototype.postMessage = () => {}));
+  await remove(a, 'けすぶん');
+  await a.waitForTimeout(1000);
+  await remove(b, 'のこすぶん');
+  await b.waitForTimeout(1500);
+  await a.close();
+  await b.reload();
+  await waitOpen(b).catch(() => {});
+  if (!(await b.getByPlaceholder('メッセージ').isVisible().catch(() => false))) await openChatFromList(b, 'ともだち');
+  await b.waitForTimeout(2000);
+  assert(!(await shows(b, 'けすぶん')) && !(await shows(b, 'のこすぶん')), `消した文が戻った（画面：${await screen(b)}）`);
+}
+
+/** 引っ越しの知らせ（src/lib/move.ts の signMove と同じ形）。 */
+function moveNotice(oldSecret, newSecret, at) {
+  const tags = [['old', getPublicKey(oldSecret)], ['new', getPublicKey(newSecret)]];
+  const half = (sk) => finalizeEvent({ kind: 10107, created_at: at, tags, content: 'tegami-move' }, sk);
+  return JSON.stringify({ v: 1, o: half(oldSecret), n: half(newSecret) });
+}
+
+/** 友だちの引っ越しを片方のタブで受け入れると、ほかのタブの友だちと文も新しい鍵になる。 */
+async function moveReachesOtherTab(browser) {
+  const { u, a, b, friend } = await twoTabs(browser);
+  const next = generateSecretKey();
+  const nextHex = getPublicKey(next);
+  const at = Math.floor(Date.now() / 1000);
+  const rumor = nip59.createRumor({ kind: 10107, content: moveNotice(friend.secret, next, at), tags: [['p', u.me]], created_at: at }, friend.secret);
+  u.relay().send(JSON.stringify(['EVENT', nip59.createWrap(nip59.createSeal(rumor, friend.secret, u.me), u.me)]));
+  await button(a, '切り替える').click();
+  await b.waitForFunction(() => !document.body.innerText.includes('引っ越したと知らせています'), null, { timeout: 8000 }).catch(async () => assert(false, `ほかのタブに引っ越しの確認が残る（画面：${await screen(b)}）`));
+  // ほかのタブで何か保存しても、友だちは新しい鍵のまま。
+  await b.goto(`${ORIGIN}/chat/${nextHex}`);
+  await waitOpen(b).catch(() => {});
+  await waitText(b, 'のこすぶん');
+  await say(b, 'あとのぶん');
+  await b.reload();
+  await waitText(b, 'のこすぶん');
+}
+
+/** 知らせを聞いていないタブが古い行を保存しても、削除したトークの文は戻らない。 */
+async function clearedStaysCleared(browser) {
+  const { a, b } = await twoTabs(browser);
+  await a.evaluate(() => (BroadcastChannel.prototype.postMessage = () => {}));
+  await a.goto(`${ORIGIN}${new URL(a.url()).pathname}/info`);
+  await button(a, 'トークを削除').click();
+  await button(a, '削除').last().click();
+  await a.waitForTimeout(2000);
+  await a.close();
+  await say(b, 'あとのぶん');
+  await b.waitForTimeout(1500);
+  await b.reload();
+  await waitOpen(b).catch(() => {});
+  await waitText(b, 'あとのぶん');
+  await b.waitForTimeout(2000);
+  assert(!(await shows(b, 'けすぶん')) && !(await shows(b, 'のこすぶん')), `削除したトークの文が戻った（画面：${await screen(b)}）`);
+}
+
 // ---------- 実行 ----------
 
 async function main() {
@@ -1576,6 +1690,10 @@ async function main() {
     await test('24', '終わらない写真の送信は、「再送する」で打ち切って始め直す', () => hungUpload(browser));
     await test('25', '端末に書けない間に送った文は、書けるようになったら、ほかのタブに知らせる', () => toldOnceStored(browser));
     await test('26', '待っている送信は、読み出しが一度失敗しても書き戻し、閉じても消えない', () => writtenOnceReadable(browser));
+    await test('27', '片方のタブで1件を消すと、ほかのタブからも消える', () => deletedReachesOtherTab(browser));
+    await test('28', '知らせを聞いていないタブで消しても、先に消した分は戻らない', () => deletionsAdded(browser));
+    await test('29', '友だちの引っ越しの受け入れは、ほかのタブにも届く', () => moveReachesOtherTab(browser));
+    await test('30', '削除したトークの文は、知らせを聞いていないタブが保存しても戻らない', () => clearedStaysCleared(browser));
     await test('17', '別のタブが知らせずに取り消した文は、自動では送らない', () => cancelledWithoutWord(browser));
     await test('21', '保存し損ねた文を待っている間に閉じても「未送信」で残り、選べば1通だけ届く', () => closedWhileWaiting(browser));
   } finally {
