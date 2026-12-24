@@ -301,6 +301,8 @@ function announce(key: string, raw: string | null) {
 
 function touch(s: Session, key: string) {
   s.dirty.add(key);
+  // The friends and their marks against AIs are written at once: a hidden page runs timers late.
+  if (KEY_NAME.exec(key)?.[1] === 'contacts') return void flush(s);
   if (s.timer === undefined) s.timer = setTimeout(() => void flush(s), 0);
 }
 

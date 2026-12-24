@@ -88,6 +88,19 @@ test('names that are not sealed stay in localStorage', () => {
   assert.equal(load(k('myName'), ''), 'あず');
 });
 
+test('the friends are written without waiting for a timer (a hidden page runs timers late)', async () => {
+  const real = globalThis.setTimeout;
+  globalThis.setTimeout = () => 0;
+  try {
+    save(k('contacts'), [{ pubkey: 'ab', noai: true }]);
+    for (let i = 0; i < 500 && !raw('tegami.contacts'); i++) await new Promise((r) => setImmediate(r));
+  } finally {
+    globalThis.setTimeout = real;
+  }
+  assert.ok(raw('tegami.contacts'), 'written');
+  await A.flushAtRest();
+});
+
 test('saving again and again writes the last value', async () => {
   for (let i = 0; i < 20; i++) save(k('contacts'), [{ pubkey: 'p', name: `n${i}` }]);
   await A.flushAtRest();
