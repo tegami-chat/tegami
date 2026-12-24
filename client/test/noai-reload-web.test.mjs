@@ -12,6 +12,7 @@
 //  10. 印を持たないタブで友だちの引っ越しを受け入れても、印を持つタブでは残り、開き直しても残る
 //  11. 削除して加え直しても「AIに読ませない」は残り、残すのは印だけ
 //  12. ほかのタブの削除が同期で届いた端末でも、印は残る
+//  13. 転送で待つ間は「転送しています。」が出て、送ると消え、1通だけ届く
 //
 // 使い方：node test/noai-reload-web.test.mjs [--skip-build] [--only=1,3]
 //   番地は RELAY_PORT（既定 7485）と WEB_PORT（既定 7486）で変える。書き出しに番地が焼き込まれるので、
@@ -589,6 +590,20 @@ async function removedElsewhere(browser) {
   assert(row?.noai === true, 'ほかのタブで削除した後、加え直すと印が消えた');
 }
 
+async function forwardSaysWaiting(browser) {
+  const u = await start(browser);
+  await reopen(u, HELD_MS);
+  await u.page.getByText(WORDS, { exact: true }).last().click({ button: 'right' });
+  await button(u.page, '転送').click();
+  await waitText(u.page, '転送先を選ぶ');
+  await button(u.page, 'クロード').click();
+  await waitText(u.page, '転送しています。', HELD_MS - 500);
+  await u.page.waitForFunction(() => !document.body.innerText.includes('転送しています。'), null, { timeout: HELD_MS + 8000 });
+  await u.page.waitForTimeout(1500);
+  const got = (await inboxOf(u.ai)).filter((r) => r.kind === 14 && r.content === WORDS);
+  assert(got.length === 1, `転送が ${got.length} 通`);
+}
+
 const results = [];
 async function test(id, name, fn) {
   if (ONLY.length && !ONLY.includes(id)) return;
@@ -625,6 +640,7 @@ try {
   await test('10', '友だちの引っ越しの後も「AIに読ませない」は残る', () => markAfterMove(browser));
   await test('11', '削除して加え直しても「AIに読ませない」は残る', () => removedAndAdded(browser));
   await test('12', 'ほかのタブで削除した後も「AIに読ませない」は残る', () => removedElsewhere(browser));
+  await test('13', '転送で待つ間は、そのことが画面に出る', () => forwardSaysWaiting(browser));
 } finally {
   await browser?.close();
   server?.close();

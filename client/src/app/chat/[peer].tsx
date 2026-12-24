@@ -2,7 +2,7 @@ import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import * as ImagePicker from 'expo-image-picker';
 import { Stack, router, useFocusEffect, useIsFocused, useLocalSearchParams, type Href } from 'expo-router';
 import { HeaderHeightContext } from 'expo-router/react-navigation';
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactElement } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactElement } from 'react';
 import { FlatList, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 
 import { AiBadge, NoAiBadge } from '@/components/ai-badge';
@@ -70,6 +70,19 @@ function pickWebFile(accept?: string, capture?: string): Promise<File | null> {
 
 /** How long a message stays marked after jumping to it. */
 const HIGHLIGHT_MS = 2000;
+
+// What a forward that has to wait says in the chat it goes to. Kept outside the screen: opening that chat makes a new one.
+const forwardNotes = new Map<string, string>();
+const forwardNoteListeners = new Set<() => void>();
+function setForwardNote(chat: string, note: string | null) {
+  if (note) forwardNotes.set(chat, note);
+  else forwardNotes.delete(chat);
+  for (const listener of forwardNoteListeners) listener();
+}
+function onForwardNotes(listener: () => void) {
+  forwardNoteListeners.add(listener);
+  return () => void forwardNoteListeners.delete(listener);
+}
 
 export default function Chat() {
   const c = usePalette();
@@ -155,6 +168,11 @@ export default function Chat() {
     clearTimeout(copiedTimer.current);
     copiedTimer.current = setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), ms);
   }, []);
+  const forwardNote = useSyncExternalStore(
+    onForwardNotes,
+    () => forwardNotes.get(peer) ?? null,
+    () => null,
+  );
   // The message whose actions are shown: by long press/right click or by hovering (mouse).
   const [pressed, setPressed] = useState<string | null>(null);
   const [hovered, setHovered] = useState<string | null>(null);
@@ -612,11 +630,25 @@ ${text}` : text));
     // To my own AIs only: the friends' marks against AIs are taken after the relay is read.
     const toMyAis = m.from !== me && target.split(',').every((ai) => contacts.some((x) => x.pubkey === ai && x.mine));
     // Nothing is sent when the account was closed during the wait (chatForAi throws then).
-    const friends = toMyAis ? await chatForAi().then((now) => now.contacts, () => null) : contacts;
-    if (!friends) return;
-    const keep = !me || forwardKeepsFromAi(m, { me, contacts: friends, target, blocked, permissions: getAiPermissions() });
-    if (m.file) await forwardFile(target, m.file, m.stamp, keep);
-    else await send(target, m.text, undefined, keep);
+    // A wait that takes a while says so; a quick one does not flash.
+    const slow = toMyAis ? setTimeout(() => setForwardNote(target, '転送しています。'), 300) : undefined;
+    let failed = false;
+    try {
+      const friends = toMyAis ? await chatForAi().then((now) => now.contacts, () => null) : contacts;
+      if (!friends) {
+        failed = true;
+        return;
+      }
+      const keep = !me || forwardKeepsFromAi(m, { me, contacts: friends, target, blocked, permissions: getAiPermissions() });
+      if (m.file) await forwardFile(target, m.file, m.stamp, keep);
+      else await send(target, m.text, undefined, keep);
+    } finally {
+      clearTimeout(slow);
+      if (failed) {
+        setForwardNote(target, '転送できませんでした。もう一度試してください。');
+        setTimeout(() => setForwardNote(target, null), 3000);
+      } else if (toMyAis) setForwardNote(target, null);
+    }
   }
 
   // What is on the screen is read. Only on this device; nobody is told (no read receipts).
@@ -1143,9 +1175,9 @@ ${text}` : text));
           </View>
         )}
 
-        {toast && (
+        {(toast ?? forwardNote) && (
           <View style={s.copiedToast}>
-            <Text style={s.copiedText}>{toast}</Text>
+            <Text style={s.copiedText}>{toast ?? forwardNote}</Text>
           </View>
         )}
 
