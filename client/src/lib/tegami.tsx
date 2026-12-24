@@ -122,7 +122,8 @@ import { arrival, bundleSecret, cleanStamps, sendTransfer, type Bundle } from '.
 import { disablePush, enablePush, refreshPush, replaceSubscription, watchPushToken, type PushState } from './push';
 import { DEVICE_KIND, DEVICE_LOGOUT_KIND, DEVICE_REFRESH_MS, DEVICE_SHOW_SECONDS, deviceId, mergeDevice, parseDevice, parseLogout, thisDevice, type DeviceInfo } from './devices';
 import { SIGNAL_KIND, freshSignal, wrapQuiet, wrapSignal } from './signal';
-import { type Page, catchUp } from './catch-up';
+import type { Page } from './catch-up';
+import { ANSWER_MS, hearAnswer, inboxReading, type Range } from './inbox-read';
 import {
   BackupGoneError,
   type BackupRef,
@@ -306,6 +307,8 @@ const REPORT_TEXT = 2000;
 const MAX_DELETED_IDS = 500;
 /** How long a move waits for the inbox to be read before it gives up starting. */
 const INBOX_MS = 20_000;
+/** When to go on reading the mailbox after a page was refused or did not come. */
+const UNREAD_RETRY_MS = 60_000;
 
 /** The messages from `pubkey` that a report will attach (around `messageId` when given, else the latest 20). */
 export function reportMessagesFor(all: Message[], pubkey: string, messageId?: string): Message[] {
@@ -1230,10 +1233,13 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         then();
       });
     p.automaticallyAuth = () => onauth;
+    // The pool ends a subscription's stored events by itself after a few seconds. A large answer on a slow
+    // network takes longer, and what had not come yet would count as not there (lib/inbox-read.ts).
+    const ensureRelay = p.ensureRelay.bind(p);
+    p.ensureRelay = async (url, params) => Object.assign(await ensureRelay(url, params), { baseEoseTimeout: ANSWER_MS });
     pool.current = p;
-    let answeredOnce = () => {};
-    const firstAnswer = new Promise<void>((resolve) => (answeredOnce = resolve));
-    inboxRead.current = () => firstAnswer.then(() => new Promise<void>(afterThese));
+    const reading = inboxReading();
+    inboxRead.current = () => reading.whenRead().then(() => new Promise<void>(afterThese));
     const onevent = (wrap: Parameters<typeof nip17.unwrapEvent>[0]) => {
       {
         try {
@@ -1417,74 +1423,85 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     // to the screen or the network returns, subscribe again (the pool logs in first).
     let sub: { close: () => void } | null = null;
     let disposed = false;
-    let first = true;
     let retry: ReturnType<typeof setTimeout> | undefined;
+    const openAfter = (ms: number) => {
+      clearTimeout(retry);
+      retry = setTimeout(open, ms);
+    };
     const open = () => {
       if (disposed) return;
       clearTimeout(retry);
       const old = sub;
       sub = null;
       old?.close();
-      // After the first time, only what is new: envelopes carry a random time up to 2 days back.
-      const filter = first ? { kinds: [1059], '#p': [me] } : { kinds: [1059], '#p': [me], since: Math.floor(Date.now() / 1000) - 3 * 86400 };
-      first = false;
-      // The relay answers at most 1,000 envelopes at a time, newest first. Note the ones that came, then ask
-      // again for older ones (lib/catch-up.ts) until nothing new arrives, so a full mailbox is read whole.
-      const seen = new Set<string>();
-      let oldest = Infinity;
+      // The whole mailbox until it has been read to the end once, then only what is new (lib/inbox-read.ts).
+      const ask = reading.ask();
+      const base = { kinds: [1059], '#p': [me] };
+      const head: Page['events'] = [];
+      let answered = false;
       // Until what waited on the relay is read, my AI's asks to send wait: another of my devices may
       // have handled them already, or changed the settings they are sent with.
       holdAsksRef.current = true;
-      const s = p.subscribe(RELAYS, filter, {
+      const stopped = () => disposed || sub !== s;
+      // The older pages, one subscription each. The relay answers at most 1,000 envelopes, newest first.
+      const page = (range: Range) =>
+        new Promise<Page>((resolve) => {
+          const events: Page['events'] = [];
+          const heard = hearAnswer({
+            answered: () => {
+              // The next page is asked for once this one is opened.
+              afterThese(() => resolve({ events, closed: null }));
+              q.close();
+            },
+            failed: (why) => resolve({ events, closed: why }),
+          });
+          const q = p.subscribe(RELAYS, { ...base, ...range }, {
+            onauth,
+            onevent: (ev) => {
+              events.push({ id: ev.id, created_at: ev.created_at });
+              take(ev);
+            },
+            ...heard,
+          });
+        });
+      const heard = hearAnswer({
+        answered: () => {
+          answered = true;
+          if (stopped()) return;
+          const at = Date.now();
+          const first = head.slice();
+          // Read on once the first answer is opened.
+          afterThese(() => {
+            void ask.read(first, page, { stopped }).then((all) => {
+              if (stopped()) return;
+              // A page was refused or did not come: go on later, and the asks stay held.
+              if (!all) return openAfter(UNREAD_RETRY_MS);
+              afterThese(() => {
+                setSyncedAt(at);
+                if (stopped()) return;
+                holdAsksRef.current = false;
+                for (const rumor of heldAsksRef.current.splice(0)) aiRumorRef.current(rumor);
+              });
+            });
+          });
+        },
+        // Refused, or not reached: nothing was read. `onclose` below asks again.
+        failed: () => {},
+      });
+      const s = p.subscribe(RELAYS, ask.since === undefined ? base : { ...base, since: ask.since }, {
         onauth,
         onevent: (ev) => {
-          seen.add(ev.id);
-          if (ev.created_at < oldest) oldest = ev.created_at;
+          if (!answered) head.push({ id: ev.id, created_at: ev.created_at });
           take(ev);
         },
         // Connected (again): send what is waiting, and read the older envelopes.
         oneose: () => {
           void flushRef.current();
-          // The pool also calls this when the connection fails: that is no answer.
-          if ([...p.listConnectionStatus().values()].some(Boolean)) answeredOnce();
-          // Answered now, but `messages` has the envelopes only once they are opened.
-          const answered = Date.now();
-          afterThese(() => setSyncedAt(answered));
-          const release = () =>
-            afterThese(() => {
-              if (disposed || sub !== s) return;
-              holdAsksRef.current = false;
-              for (const rumor of heldAsksRef.current.splice(0)) aiRumorRef.current(rumor);
-            });
-          if (!seen.size) return release();
-          void catchUp({
-            seen,
-            oldest,
-            stopped: () => disposed || sub !== s,
-            page: (until) =>
-              new Promise<Page>((resolve) => {
-                const events: Page['events'] = [];
-                let answered = false;
-                const q = p.subscribe(RELAYS, { ...filter, until }, {
-                  onauth,
-                  onevent: (ev) => {
-                    events.push({ id: ev.id, created_at: ev.created_at });
-                    take(ev);
-                  },
-                  oneose: () => {
-                    // The next page is asked for once this one is opened (closing below calls onclose before that).
-                    answered = true;
-                    afterThese(() => resolve({ events, closed: null }));
-                    q.close();
-                  },
-                  onclose: (reasons) => !answered && resolve({ events, closed: reasons.map((r) => r.reason).join(' ') || 'closed' }),
-                });
-              }),
-          }).finally(release);
+          heard.oneose();
         },
-        onclose: () => {
-          if (disposed || sub !== s) return;
-          retry = setTimeout(open, 2000);
+        onclose: (reasons) => {
+          heard.onclose(reasons);
+          if (!stopped()) openAfter(2000);
         },
       });
       sub = s;
