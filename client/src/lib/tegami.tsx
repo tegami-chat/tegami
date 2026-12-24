@@ -11,7 +11,7 @@ import { AppState, Platform } from 'react-native';
 
 import { accounts, addAccount, describeAccount, newAccountId, readyAccounts, removeAccountHere } from './accounts';
 import { passkeyStoreName } from './passkey-stores';
-import { deleteMailbox, MOVE_KIND, MOVE_MAX_AGE_SECONDS, UnsentError, clearPendingMove, discardMoveFrom, getPendingMove, mergeMoved, missingMoved, movedHistory, readFromOldMailbox, readMailbox, readMove, runMove, setPendingMove, signMove, type MoveSteps } from './move';
+import { deleteMailbox, MOVE_KIND, MOVE_MAX_AGE_SECONDS, UnsentError, clearPendingMove, discardMoveFrom, getPendingMove, mergeMoved, missingMoved, movedContacts, movedHistory, readFromOldMailbox, readMailbox, readMove, runMove, setPendingMove, signMove, type MoveSteps } from './move';
 import { FEEDBACK_NAME, FEEDBACK_PUBKEY } from './feedback';
 import { AI_DRAFT_ASK_KIND, AI_DRAFT_KIND, draftAsk, parseDraft, wrapExpiring } from './ai-draft';
 import { pairWrap } from './ai-pair';
@@ -2524,7 +2524,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const followMoved = useCallback(async ({ old, to }: { old: string; to: string }) => {
     const stored = await peekStored(k('contacts')).catch(() => null);
     if (!stored || !scope.alive()) return;
-    const next = JSON.parse(stored) as Contact[];
+    const next = movedContacts(contactsRef.current, JSON.parse(stored) as Contact[], old, to);
     contactsRef.current = next;
     save(k('contacts'), next);
     setContacts(next);

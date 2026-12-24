@@ -358,3 +358,14 @@ export function readMove(content: string): { old: string; new: string; at: numbe
     return null;
   }
 }
+
+/**
+ * My contacts after a friend's move was accepted in another tab: the row under the old key becomes the stored
+ * one under the new key. The other rows stay as they are here, with what is not written yet.
+ */
+export function movedContacts<T extends { pubkey: string }>(mine: T[], stored: T[], old: string, to: string) {
+  const row = stored.find((c) => c.pubkey === to);
+  if (!row || !mine.some((c) => c.pubkey === old)) return mine;
+  const here = mine.some((c) => c.pubkey === to);
+  return mine.flatMap((c) => (c.pubkey === old ? (here ? [] : [row]) : c.pubkey === to ? [row] : [c]));
+}
