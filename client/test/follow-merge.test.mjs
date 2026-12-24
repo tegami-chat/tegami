@@ -29,6 +29,16 @@ assert.deepEqual(movedContacts(mine, [], 'old', 'new'), mine);
 assert.deepEqual(movedContacts([mine[1]], stored, 'old', 'new'), [mine[1]]);
 console.log('ok   only the row of the friend who moved is taken from what is stored');
 
+// A mark against AIs stays on the new key, whichever row has it.
+const no = (rows) => rows.map((c) => ({ ...c, noai: true }));
+const marked = (rows) => rows.find((c) => c.pubkey === 'new').noai === true;
+assert.ok(marked(movedContacts(no([mine[0]]), stored, 'old', 'new')), 'only the old row here');
+assert.ok(marked(movedContacts([mine[0], ...no([stored[0]])], stored, 'old', 'new')), 'only the new row here');
+assert.ok(marked(movedContacts(mine, no([stored[0]]), 'old', 'new')), 'only the stored row');
+assert.ok(marked(movedContacts(mine, stored, 'old', 'new', true)), 'only the card of the new key');
+assert.ok(!marked(movedContacts(mine, stored, 'old', 'new')), 'nowhere');
+console.log('ok   a mark against AIs is not lost with the move');
+
 // Over the limit, what was deleted here last stays: what only the other tab has goes before it.
 assert.deepEqual(joinDeleted(['a', 'b', 'c'], [['x', 'a'], ['y']], 4), ['y', 'a', 'b', 'c']);
 assert.deepEqual(joinDeleted(['b', 'c'], [['a', 'b'], ['a']], 10), ['a', 'b', 'c']);

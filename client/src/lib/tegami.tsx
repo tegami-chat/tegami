@@ -2542,7 +2542,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const followMoved = useCallback(async ({ old, to }: { old: string; to: string }) => {
     const stored = await peekStored(k('contacts')).catch(() => null);
     if (!stored || !scope.alive()) return;
-    const next = movedContacts(contactsRef.current, JSON.parse(stored) as Contact[], old, to);
+    const next = movedContacts(contactsRef.current, JSON.parse(stored) as Contact[], old, to, strangerCardsRef.current[to]?.noai);
     contactsRef.current = next;
     save(k('contacts'), next);
     setContacts(next);

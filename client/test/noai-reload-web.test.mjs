@@ -9,6 +9,7 @@
 //   7. 「AIに読ませない」の印が変わった知らせはすぐ端末に書き、変わらない知らせでは急いで書かない
 //   8. 友だちに加える前に届いた「AIに読ませない」は、加えた後も効く
 //   9. すでに友だちの人を加え直しても（AIをつなぐ画面）、「AIに読ませない」は残る
+//  10. 印を持たないタブで友だちの引っ越しを受け入れても、印を持つタブでは残り、開き直しても残る
 //
 // 使い方：node test/noai-reload-web.test.mjs [--skip-build] [--only=1,3]
 //   番地は RELAY_PORT（既定 7485）と WEB_PORT（既定 7486）で変える。書き出しに番地が焼き込まれるので、
@@ -470,6 +471,41 @@ async function addedAgainMark(browser) {
   assert((await contactOnDisk(u, u.friend))?.noai === true, '加え直すと印が消えた');
 }
 
+/** 引っ越しの知らせ（src/lib/move.ts の signMove と同じ形）。 */
+function moveNotice(oldSecret, newSecret, at) {
+  const tags = [['old', getPublicKey(oldSecret)], ['new', getPublicKey(newSecret)]];
+  const half = (sk) => finalizeEvent({ kind: 10107, created_at: at, tags, content: 'tegami-move' }, sk);
+  return JSON.stringify({ v: 1, o: half(oldSecret), n: half(newSecret) });
+}
+
+async function markAfterMove(browser) {
+  const u = await start(browser);
+  const other = await u.page.context().newPage();
+  other.on('pageerror', (e) => console.log('    page error:', e.message));
+  other.setDefaultTimeout(20000);
+  await other.goto(`${ORIGIN}/chat/${u.friend.hex}`);
+  await other.getByText(WORDS).last().waitFor();
+  await other.waitForTimeout(2000);
+  // The first tab never gets the card: what the relay answers meanwhile is dropped.
+  u.gate.until = Infinity;
+  await sendFrom(u.friend, u.me, 10100, JSON.stringify({ name: 'テストB', avatar: null, noai: true }));
+  await other.waitForFunction((h) => JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').some((c) => c.pubkey === h && c.noai), u.friend.hex);
+  u.gate.until = 0;
+  assert((await onDisk(u))?.noai !== true, '最初のタブにも印が届いた');
+  const next = generateSecretKey();
+  const nextHex = getPublicKey(next);
+  await sendFrom(u.friend, u.me, 10107, moveNotice(u.friend.secret, next, Math.floor(Date.now() / 1000)));
+  await button(u.page, '切り替える').click();
+  const row = (h) => JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').find((c) => c.pubkey === h);
+  await other.waitForFunction(row, nextHex);
+  await other.waitForTimeout(1500);
+  assert((await other.evaluate(row, nextHex)).noai === true, 'ほかのタブで印が消えた');
+  await other.goto(`${ORIGIN}/chat/${nextHex}`);
+  await other.getByText(WORDS).last().waitFor();
+  await other.waitForTimeout(1000);
+  assert((await other.evaluate(row, nextHex))?.noai === true, '開き直すと印が消えた');
+}
+
 const results = [];
 async function test(id, name, fn) {
   if (ONLY.length && !ONLY.includes(id)) return;
@@ -503,6 +539,7 @@ try {
   await test('7', '印が変わった時だけ、すぐ端末に書く', () => markWritten(browser));
   await test('8', '友だちに加える前の「AIに読ませない」は、加えた後も効く', () => strangerMark(browser));
   await test('9', '加え直しても「AIに読ませない」は残る', () => addedAgainMark(browser));
+  await test('10', '友だちの引っ越しの後も「AIに読ませない」は残る', () => markAfterMove(browser));
 } finally {
   await browser?.close();
   server?.close();

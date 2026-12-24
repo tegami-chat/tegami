@@ -361,11 +361,13 @@ export function readMove(content: string): { old: string; new: string; at: numbe
 
 /**
  * My contacts after a friend's move was accepted in another tab: the row under the old key becomes the stored
- * one under the new key. The other rows stay as they are here, with what is not written yet.
+ * one under the new key. The other rows stay as they are here, with what is not written yet. A mark against
+ * AIs that only this tab has (on either row, or `refused` from the card of the new key) goes to the new row.
  */
-export function movedContacts<T extends { pubkey: string }>(mine: T[], stored: T[], old: string, to: string) {
-  const row = stored.find((c) => c.pubkey === to);
+export function movedContacts<T extends { pubkey: string; noai?: true }>(mine: T[], stored: T[], old: string, to: string, refused?: boolean) {
+  let row = stored.find((c) => c.pubkey === to);
   if (!row || !mine.some((c) => c.pubkey === old)) return mine;
+  if (refused || mine.some((c) => (c.pubkey === old || c.pubkey === to) && c.noai)) row = { ...row, noai: true };
   const here = mine.some((c) => c.pubkey === to);
   return mine.flatMap((c) => (c.pubkey === old ? (here ? [] : [row]) : c.pubkey === to ? [row] : [c]));
 }
