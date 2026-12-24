@@ -1470,6 +1470,32 @@ async function historyOnSameDevice(browser) {
   assert(!after.texts.includes('後で消す手紙'), '消した手紙が戻った');
 }
 
+async function unlockOrShown(page, s) {
+  await page.waitForFunction((s) => document.body.innerText.includes('ロックを解除') || document.body.innerText.includes(s), s, { timeout: 15000 });
+  const lock = page.getByRole('button', { name: 'ロックを解除', exact: true });
+  if (await lock.isVisible()) await lock.click();
+  await waitText(page, s);
+}
+
+// 引っ越しを始めて、新しいアカウントを作る前にやめても、元の復旧コードは使える。
+async function moveCancelled(browser) {
+  const x = await newUser(browser, { prf: true });
+  const p = x.page;
+  await button(p, 'アカウントを作成').click();
+  const code = await codeShown(p);
+  await waitOpen(p);
+  await backupOf(code);
+  await p.goto(ORIGIN + '/settings/account');
+  await unlockOrShown(p, '新しいアカウントに引っ越す');
+  await button(p, '新しいアカウントに引っ越す').click();
+  await p.getByTestId('dialog').getByRole('button', { name: '引っ越す', exact: true }).click();
+  await waitText(p, '新しいアカウントに引っ越します', 60000);
+  await p.getByRole('button', { name: 'キャンセル', exact: true }).click();
+  await sleep(3000);
+  await backupOf(code);
+  await x.context.close();
+}
+
 async function main() {
   assert(CHROME, 'Google Chrome が見つからない。CHROME_PATH を指定する');
   for (const port of [RELAY_PORT, WEB_PORT]) assert(await portFree(port), `番地 ${port} は使われている。RELAY_PORT と WEB_PORT で変える`);
@@ -1507,6 +1533,7 @@ async function main() {
     await test('2b', 'パスキーを使わない新規作成をキャンセルしても、元のアカウントの鍵は変わらない', () => cancelPlainCreate(browser));
     await test('4', '端末の鍵へ移す時に保存できなくても、前の鍵は消えない', () => fullWhileMigrating(browser));
     await test('4b', '新しいアカウントの鍵が保存できなければ、開かない', () => fullWhileCreating(browser));
+    await test('9b', '引っ越しを始めてやめても、元の復旧コードの控えが残る', () => moveCancelled(browser));
     await test('3a', '引っ越し（通常）：手紙と写真が写り、古いアカウントが消える', () => moveNormal(browser));
     await test('3b', '引っ越し中のスタンプの PUT /stamp が中断されても、履歴は失われず、やり直せる', () => moveAborted(browser, 'upload'));
     await test('3c', '引っ越し中のスタンプの GET が中断されても、履歴は失われず、やり直せる', () => moveAborted(browser, 'download'));
