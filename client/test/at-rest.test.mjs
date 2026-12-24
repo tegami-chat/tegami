@@ -317,5 +317,26 @@ test('a read that keeps failing fails the opening and writes nothing', async () 
   A.closeAtRest();
 });
 
+test('an opening that was overtaken moves nothing more', async () => {
+  const name = 'tegami@late0001.messages';
+  store.set(name, JSON.stringify([{ id: 'p', text: WORDS }]));
+  const early = A.openAtRest('late0001', SECRET);
+  A.closeAtRest();
+  await assert.rejects(early, /switched/);
+  assert.equal(raw(name), undefined, 'nothing written');
+  assert.ok(store.has(name), 'the plain copy stays, for the next opening');
+});
+
+test('an account removed while it was being opened stays removed', async () => {
+  const name = 'tegami@late0002.messages';
+  store.set(name, JSON.stringify([{ id: 'p', text: WORDS }]));
+  const early = A.openAtRest('late0002', SECRET);
+  const settled = early.catch(() => {});
+  await A.forgetAccountRecords('late0002', () => store.delete(name));
+  await settled;
+  assert.equal(raw(name), undefined, 'no record came back');
+  assert.ok(!A.atRestOpen('late0002'), 'not open');
+});
+
 await chain;
 console.log(`${n} passed`);

@@ -541,6 +541,11 @@ async function readAll(account: string, fingerprint: string, secret: Uint8Array,
     throw mine === latest ? e : new ScopeClosed();
   });
   const key = await deriveKey(secret);
+  // Another account asked for, or this one removed, while this goes on: nothing more is written or removed.
+  const current = () => mine === latest;
+  const still = () => {
+    if (!current()) throw new ScopeClosed();
+  };
   const cache = new Map<string, string | null>();
   const unwritten: string[] = [];
   let own = false;
@@ -563,11 +568,14 @@ async function readAll(account: string, fingerprint: string, secret: Uint8Array,
       // The encrypted record is the one that counts. A plain copy beside it is left over.
       cache.set(k, stored);
       if (!movedIn.has(k)) own = true;
+      still();
       if (plain !== null) removePlain(k);
     } else if (plain !== null) {
       movedIn.add(k);
       cache.set(k, plain);
-      if (await moveIn(key, k, plain)) removePlain(k);
+      const kept = await moveIn(key, k, plain, current);
+      still();
+      if (kept) removePlain(k);
       else unwritten.push(k);
     } else {
       cache.set(k, null);
@@ -592,9 +600,11 @@ function removePlain(k: string) {
 }
 
 /** Encrypts a plain value, writes it, reads it back and compares. True only when it is safely kept. */
-async function moveIn(key: CryptoKey, k: string, plain: string): Promise<boolean> {
+async function moveIn(key: CryptoKey, k: string, plain: string, current: () => boolean): Promise<boolean> {
   try {
-    await writeRecords([[k, await encryptWith(key, k, enc.encode(plain))]]);
+    const sealed = await encryptWith(key, k, enc.encode(plain));
+    if (!current()) return false;
+    await writeRecords([[k, sealed]]);
     const back = await getRecord(k);
     if (!back) return false;
     return dec.decode(await decryptWith(key, k, back)) === plain;
@@ -607,7 +617,7 @@ async function moveIn(key: CryptoKey, k: string, plain: string): Promise<boolean
 export async function forgetAccountRecords(account: string, removeNames?: () => void) {
   // From here on nothing held from before is written for it; a write already under way ends first.
   forgets.set(account, (forgets.get(account) ?? 0) + 1);
-  if (cur && cur.account === account) closeAtRest(true);
+  if (cur?.account === account || opening?.account === account) closeAtRest(true);
   await closing.get(account);
   // With the names, where given: no write of another tab can come between the two.
   await underRecords(account, 'exclusive', async () => {
