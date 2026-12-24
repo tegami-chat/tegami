@@ -29,7 +29,7 @@ import { useSyncExternalStore } from 'react';
 
 import { findContact, findMoney, findSecret } from './ai-screen';
 import { onSealedChange, written } from './at-rest';
-import { k, load, openScope, rawOf, save } from './storage';
+import { onAccountSwitch, k, load, openScope, rawOf, save } from './storage';
 
 /** Actions, from the least to the most power. */
 export const AI_ACTIONS = ['contacts', 'read', 'draft', 'send', 'autosend', 'otherAi'] as const;
@@ -639,6 +639,8 @@ export function untilFor(choice: 'hour' | 'today'): { until: number } {
 }
 
 let queue: Promise<unknown> = Promise.resolve();
+// A window left by the account before is closed as "no"; its answer() writes nothing by then.
+onAccountSwitch(() => asking?.answer('no'));
 
 /**
  * The gate with asking: decides the request and, when the user must answer, shows the

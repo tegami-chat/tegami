@@ -23,6 +23,12 @@ let generation = 0;
 export function setStorageAccount(id: string) {
   account = id;
   generation++;
+  for (const l of switched) l();
+}
+const switched = new Set<() => void>();
+/** Calls `l` at every switch of account: for what one account left on the screen. */
+export function onAccountSwitch(l: () => void) {
+  switched.add(l);
 }
 export function storageAccount() {
   return account;
