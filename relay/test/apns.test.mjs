@@ -34,7 +34,13 @@ const apple = createServer((req, res) => {
   req.on('end', () => {
     const token = req.url.replace('/3/device/', '');
     received.push({ url: req.url, token, headers: req.headers, body: Buffer.concat(chunks).toString() });
-    if (token.startsWith('ff')) res.writeHead(410, { 'content-type': 'application/json' }).end('{"reason":"Unregistered"}');
+    const gone = (timestamp) => res.writeHead(410, { 'content-type': 'application/json' }).end(JSON.stringify({ reason: 'Unregistered', timestamp }));
+    // cc: invalid since just now; dd: invalid since an hour ago, before the device was registered again;
+    // bb: invalid since an hour from now (so only the time of sending can spare it), answered slowly.
+    if (token.startsWith('cc')) gone(Date.now());
+    else if (token.startsWith('dd')) gone(Date.now() - 3_600_000);
+    else if (token.startsWith('bb')) setTimeout(() => gone(Date.now() + 3_600_000), 2500);
+    else if (token.startsWith('ff')) res.writeHead(410, { 'content-type': 'application/json' }).end('{"reason":"Unregistered"}');
     else if (token.startsWith('ee')) res.writeHead(400, { 'content-type': 'application/json' }).end('{"reason":"BadDeviceToken"}');
     else res.writeHead(200).end();
   });
@@ -206,6 +212,7 @@ await g.send(wrapTo(gina, alicePub, 'hello alice'));
 const BAD = newToken('ee');
 const GONE = newToken('ff');
 check('gina registers a bad token and a gone token', (await reg(gina, BAD, hex(16))) === 204 && (await reg(gina, GONE, hex(16))) === 204);
+await wait(1100); // a device registered in the second a send starts is kept
 await a.send(wrapTo(alice, getPublicKey(gina), 'one'));
 await wait(1500);
 check('both are tried', to(BAD).length === 1 && to(GONE).length === 1);
@@ -214,6 +221,32 @@ await a.send(wrapTo(alice, getPublicKey(gina), 'two'));
 await wait(1500);
 check('a 400 does not remove the device', to(BAD).length === 2);
 check('a 410 removes the device', to(GONE).length === 1);
+
+// A 410 removes a device only when Apple's time of invalidity is after its registration, and never a device
+// registered again while the notification was on its way.
+await wait(500);
+const jane = generateSecretKey();
+await trust(jane);
+const j = await connect(jane);
+await j.send(wrapTo(jane, alicePub, 'hello alice'));
+const DEAD = newToken('cc');
+const BACK = newToken('dd');
+const AGAIN = newToken('bb');
+const AGAINTAG = hex(16);
+await reg(jane, DEAD, hex(16));
+await reg(jane, BACK, hex(16));
+await reg(jane, AGAIN, AGAINTAG);
+await wait(1100);
+await a.send(wrapTo(alice, getPublicKey(jane), 'one'));
+await wait(1200);
+check('the slow token is registered again while its notification is on the way', (await reg(jane, AGAIN, AGAINTAG)) === 204);
+await wait(2500);
+await a.send(wrapTo(alice, getPublicKey(jane), 'two'));
+await wait(4000);
+check('a 410 with a time after the registration removes the device', to(DEAD).length === 1);
+check('a 410 with a time before the registration keeps the device', to(BACK).length === 2);
+check('a device registered again during the send is kept', to(AGAIN).length === 2);
+j.ws.close();
 
 // Many devices of one account: the oldest beyond the limit are dropped (the same limit as Web Push).
 await wait(500);
@@ -254,4 +287,4 @@ hk.ws.close();
 apple.close();
 console.log(failures ? `${failures} failed` : 'all passed');
 await wait(200);
-process.exit(failures ? 1 : 0);
+process.exitCode = failures ? 1 : 0;

@@ -61,6 +61,8 @@
 // Kept as before: reports (90 days) and who it invited (on the invitees' rows, 90 days).
 // Not reachable from the key: recovery backups (signed with a key from the recovery code; the
 // app deletes its own first) and photos (no key is stored with them; gone after 30 days).
+// The body may carry "seen", the SHA-256 (hex) of the ids of every envelope waiting for the key, sorted
+// and joined with "\n": if the relay holds others it deletes nothing and answers 409 "new-messages".
 
 import { DurableObject } from 'cloudflare:workers';
 import { verifyEvent, type NostrEvent } from 'nostr-tools/pure';
@@ -76,7 +78,10 @@ import { Reports, parseReport } from './reports';
 import { STATS_DESCRIPTION, Stats } from './stats';
 import { TURN_RATE, TURN_TTL_SECONDS as TURN_TTL, makeTurnCredentials, turnConfigured, type TurnEnv } from './turn';
 
-type Filter = { kinds?: number[]; '#p'?: string[]; since?: number; until?: number; limit?: number; ids?: string[] };
+type Filter = { kinds?: number[]; '#p'?: string[]; since?: number; until?: number; limit?: number; ids?: string[]; until_id?: unknown };
+// The oldest and newest created_at an envelope may carry: what a REQ reads when the filter gives no since or until.
+// `seen` covers what a REQ can read.
+const MAX_CREATED_AT = 2 ** 40;
 type TestOpts = {
   rows?: number; // rows in one answer to a REQ
   bytes?: number; // bytes in one answer to a REQ
@@ -123,6 +128,9 @@ const APNS_TOKEN = /^[0-9a-f]{64,200}$/;
 const APNS_TAG = /^[0-9a-f]{32}$/;
 const apnsPair = (b: { apns?: unknown; tag?: unknown }) => typeof b.apns === 'string' && APNS_TOKEN.test(b.apns) && typeof b.tag === 'string' && APNS_TAG.test(b.tag);
 const MAX_EVENT_BYTES = 128 * 1024;
+// A logged-in connection sending more than this in one message is closed. Between the two it only gets a
+// notice.
+const MAX_MESSAGE_BYTES = 1024 * 1024;
 const MAX_SUBS = 20;
 const RETENTION_SECONDS = 30 * 24 * 60 * 60;
 const AUTH_WINDOW_SECONDS = 10 * 60;
@@ -317,6 +325,10 @@ export default {
       headers.set('X-Tegami-IP', clientIp(req, env));
       return env.RELAY.get(env.RELAY.idFromName('main')).fetch(new Request(req, { headers }));
     }
+    // Tests only (DEV_LOCAL): runs the clean-up of stamp files now.
+    if (url.pathname === '/test/clean' && req.method === 'POST' && (env.DEV_LOCAL === '1' || env.DEV_PUSH === '1')) {
+      return env.RELAY.get(env.RELAY.idFromName('main')).fetch(req);
+    }
     const stampPath = url.pathname.match(STAMP_PATH);
     if (stampPath && (req.method === 'GET' || req.method === 'HEAD')) {
       const obj = await env.STAMPS.get(stampPath[1]);
@@ -451,7 +463,7 @@ export class Relay extends DurableObject<Env> {
       this.senderBytesDay, this.treeBytesDay, this.backupTreeDay, this.joinTreeDay,
       this.friendPair, this.friendHour, this.pairDay, this.strangerDay, this.backupNewDay, this.uploadDay,
       this.aiMinute, this.openJoinRate, this.registerRate, this.adminRate, this.reportRate,
-      this.turnKeyRate, this.turnIpRate, this.deleteRate, this.ipBytes, this.keyBytes, this.crashRate,
+      this.turnKeyRate, this.turnIpRate, this.deleteRate, this.ipBytes, this.keyBytes, this.stampDeleteIp, this.stampDeleteKey, this.crashRate,
       this.backupWriteRate, this.backupReadRate, this.wrapWriteRate, this.wrapReadRate, this.pushRate,
     ];
   }
@@ -478,7 +490,9 @@ export class Relay extends DurableObject<Env> {
     this.sql = ctx.storage.sql;
     this.sql.exec(`CREATE TABLE IF NOT EXISTS events (
       id TEXT PRIMARY KEY, kind INTEGER, created_at INTEGER, received_at INTEGER, p TEXT, raw TEXT)`);
-    this.sql.exec('CREATE INDEX IF NOT EXISTS events_p ON events (p, created_at)');
+    // In the order a REQ answers (newest first, then by id). It replaces events_p (an older version of the relay creates that one again).
+    this.sql.exec('CREATE INDEX IF NOT EXISTS events_p_time_id ON events (p, created_at DESC, id)');
+    this.sql.exec('DROP INDEX IF EXISTS events_p');
     // Web Push: which devices to tell when an envelope for this key arrives. One device (one
     // push address) can hold several Tegami accounts, so a row is an address and a key together.
     // keys: the device's push keys (to encrypt what kind of thing arrived); older rows have none.
@@ -509,6 +523,8 @@ export class Relay extends DurableObject<Env> {
     // counted and the file deleted when nobody keeps it. Not touched by the 30-day clean-up.
     this.sql.exec('CREATE TABLE IF NOT EXISTS stamps (sha TEXT, pubkey TEXT, size INTEGER, created_at INTEGER, PRIMARY KEY (sha, pubkey))');
     this.sql.exec('CREATE INDEX IF NOT EXISTS stamps_pubkey ON stamps (pubkey)');
+    // Stamp files to delete: a row stays until the file store has deleted the file. No key is kept here.
+    this.sql.exec('CREATE TABLE IF NOT EXISTS stamp_trash (sha TEXT PRIMARY KEY, since INTEGER)');
     // Envelopes written by a key registered without an invite (1).
     try {
       this.sql.exec('ALTER TABLE events ADD COLUMN open INTEGER DEFAULT 0');
@@ -553,7 +569,14 @@ export class Relay extends DurableObject<Env> {
     if (path === '/upload') return this.upload(req, ip);
     if (path === '/stamp') return this.stampPut(req, ip);
     const stamp = path.match(STAMP_PATH);
-    if (stamp) return this.stampDelete(req, stamp[1]);
+    if (stamp) return this.stampDelete(req, ip, stamp[1]);
+    if (path === '/test/clean' && this.devLocal) {
+      // As the runtime does: the alarm is gone by the time alarm() runs, and a failure does not set another.
+      await this.ctx.storage.deleteAlarm();
+      await this.alarm(undefined, req).catch(() => {});
+      const left = this.sql.exec('SELECT COUNT(*) AS n, MIN(since) AS since FROM stamp_trash').one();
+      return Response.json({ trash: Number(left.n), since: left.since, alarm: await this.ctx.storage.getAlarm() });
+    }
     if (path === '/push') return this.pushRoute(req, ip);
     if (path === '/register') return this.registerRoute(req, ip);
     if (path === '/admin') return this.adminRoute(req, ip);
@@ -817,7 +840,7 @@ export class Relay extends DurableObject<Env> {
     if (body === null || body.length > 1024) return fail(413, 'too large');
     const pubkey = await nip98(req, body, this.signedFor('/account'));
     if (!pubkey) return fail(401, 'auth-required');
-    let ask: { delete?: unknown };
+    let ask: { delete?: unknown; seen?: unknown };
     try {
       ask = JSON.parse(body) ?? {};
     } catch {
@@ -825,12 +848,22 @@ export class Relay extends DurableObject<Env> {
     }
     // The body says what is asked, so a signature made for something else cannot delete.
     if (ask?.delete !== 'account') return fail(400, 'invalid: body must be {"delete":"account"}');
+    const { seen } = ask;
+    if (seen !== undefined && !(typeof seen === 'string' && /^[0-9a-f]{64}$/.test(seen))) return fail(400, 'invalid: seen must be 64 hex characters');
+    // An account already deleted answers success whatever it has seen, so asking again works.
+    // Tests only (DEV_LOCAL): a slow hash, so that an envelope can arrive while the ids are being compared.
+    const slow = this.devLocal ? Number(req.headers.get('X-Test-Seen-Delay')) : 0;
+    if (seen !== undefined && !this.members.deleted(pubkey) && !(await this.seenAll(pubkey, seen, slow)) && !this.members.deleted(pubkey)) {
+      return fail(409, 'new-messages');
+    }
     const already = this.members.deleted(pubkey);
     // Everything in the database and in memory goes first, with no await in between: whatever arrives while
     // the files are being deleted then meets an account that is already gone.
     const envelopes = this.sql.exec('DELETE FROM events WHERE p = ?', pubkey).rowsWritten;
     const shas = this.sql.exec('SELECT sha FROM stamps WHERE pubkey = ?', pubkey).toArray().map((r) => r.sha as string);
     this.sql.exec('DELETE FROM stamps WHERE pubkey = ?', pubkey);
+    // Written down with the deletion.
+    for (const sha of shas) if (!this.stampKept(sha)) this.trashStamp(sha);
     const push = this.sql.exec('DELETE FROM push_devices WHERE pubkey = ?', pubkey).rowsWritten;
     this.pendingMessages.delete(pubkey);
     this.members.markDeleted(pubkey);
@@ -846,20 +879,94 @@ export class Relay extends DurableObject<Env> {
       }
     }
     let failed = 0;
-    for (const sha of shas) {
-      try {
-        if (!this.stampKept(sha)) await this.env.STAMPS.delete(sha);
-      } catch {
-        failed++;
-      }
-    }
+    for (const sha of shas) if (!(await this.dropStamp(sha, req))) failed++;
     if (failed) console.warn(`stamp files not deleted: ${failed}`);
     return Response.json({ deleted: true, already, envelopes, stamps: shas.length, push, ais }, { headers: CORS });
+  }
+
+  /**
+   * Whether `seen` covers every envelope waiting for this key: the ones a REQ can hand out. The ids are read
+   * again after hashing (an await). A caller deletes right after, with no other await.
+   */
+  async seenAll(pubkey: string, seen: string, slow = 0): Promise<boolean> {
+    this.deleteExpired();
+    // The same conditions as a REQ (onReq): what it never hands out cannot have been seen.
+    const ids = () =>
+      this.sql
+        .exec('SELECT id FROM events WHERE p = ? AND created_at >= 0 AND created_at <= ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY id', pubkey, MAX_CREATED_AT, now())
+        .toArray()
+        .map((r) => r.id as string)
+        .join('\n');
+    const first = ids();
+    const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(first)))].map((b) => b.toString(16).padStart(2, '0')).join('');
+    if (slow > 0) await new Promise((r) => setTimeout(r, slow));
+    return digest === seen && ids() === first;
   }
 
   /** Whether any key keeps this stamp. */
   stampKept(sha: string): boolean {
     return this.sql.exec('SELECT 1 FROM stamps WHERE sha = ?', sha).toArray().length > 0;
+  }
+
+  // One turn at a time for each stamp file: keeping it (store the file, then the row) and dropping it (check the
+  // rows, then delete the file).
+  private stampTurns = new Map<string, Promise<unknown>>();
+
+  private stampTurn<T>(sha: string, work: () => Promise<T>): Promise<T> {
+    const run = (this.stampTurns.get(sha) ?? Promise.resolve()).then(work);
+    const done: Promise<void> = run.then(() => {}, () => {}).then(() => {
+      if (this.stampTurns.get(sha) === done) this.stampTurns.delete(sha);
+    });
+    this.stampTurns.set(sha, done);
+    return run;
+  }
+
+  trashStamp(sha: string) {
+    this.sql.exec('INSERT OR IGNORE INTO stamp_trash (sha, since) VALUES (?, ?)', sha, now());
+  }
+
+  /**
+   * Deletes a file listed in stamp_trash unless a key keeps it, and takes it off the list.
+   * False when the file store failed: the row stays for the next alarm.
+   */
+  dropStamp(sha: string, req?: Request): Promise<boolean> {
+    return this.stampTurn(sha, () => this.dropStampInTurn(sha, req));
+  }
+
+  /** dropStamp() for a caller that already has this file's turn. */
+  async dropStampInTurn(sha: string, req?: Request): Promise<boolean> {
+    try {
+      if (!this.stampKept(sha)) await this.deleteStampFile(sha, req);
+      this.sql.exec('DELETE FROM stamp_trash WHERE sha = ?', sha);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async deleteStampFile(sha: string, req?: Request) {
+    // Tests only (DEV_LOCAL): a slow or failing file store.
+    if (this.devLocal && req) {
+      const delay = Number(req.headers.get('X-Test-Delete-Delay'));
+      if (delay > 0) await new Promise((ok) => setTimeout(ok, delay));
+      if (req.headers.has('X-Test-Fail-Delete')) throw new Error('test: the file store failed');
+    }
+    await this.env.STAMPS.delete(sha);
+  }
+
+  /** Tries again the files that could not be deleted, oldest first. */
+  async emptyStampTrash(req?: Request) {
+    // Tests only (DEV_LOCAL): a clean-up that stops halfway.
+    if (this.devLocal && req?.headers.has('X-Test-Crash-Clean')) throw new Error('test: the clean-up failed');
+    const rows = this.sql.exec('SELECT sha FROM stamp_trash ORDER BY since LIMIT 500').toArray();
+    let failed = 0;
+    for (const r of rows) {
+      if (await this.dropStamp(r.sha as string, req)) continue;
+      failed++;
+      // To the back of the list.
+      this.sql.exec('UPDATE stamp_trash SET since = ? WHERE sha = ?', now(), r.sha as string);
+    }
+    if (failed) console.warn(`stamp files not deleted: ${failed}`);
   }
 
   ipBytes = new IpBuckets(FILE_RATE.ip.burst, FILE_RATE.ip.perSecond);
@@ -979,37 +1086,53 @@ export class Relay extends DurableObject<Env> {
     };
     const tooMany = `rate-limited: up to ${MAX_STAMPS_PER_KEY} stamps per key`;
     if (full()) return fail(429, tooMany);
-    await this.env.STAMPS.put(hash, body);
-    // Checked again: the account may have been deleted or stopped, or other uploads kept, during the await.
-    const still = this.members.get(auth.pubkey);
-    const refused: [number, string] | null = this.members.deleted(auth.pubkey)
-      ? [403, 'deleted: this account was deleted']
-      : !still
-        ? [403, 'restricted: register first (POST /register)']
-        : still.banned
-          ? [403, 'blocked: this key is stopped']
-          : full()
-            ? [429, tooMany]
-            : null;
-    if (refused) {
-      if (!this.stampKept(hash)) await this.env.STAMPS.delete(hash);
-      return fail(...refused);
-    }
-    this.sql.exec('INSERT OR REPLACE INTO stamps (sha, pubkey, size, created_at) VALUES (?, ?, ?, ?)', hash, auth.pubkey, size, now());
+    const refusal = await this.stampTurn(hash, async () => {
+      await this.env.STAMPS.put(hash, body);
+      // Checked again: the account may have been deleted or stopped, or other uploads kept, during the await.
+      const still = this.members.get(auth.pubkey);
+      const refused: [number, string] | null = this.members.deleted(auth.pubkey)
+        ? [403, 'deleted: this account was deleted']
+        : !still
+          ? [403, 'restricted: register first (POST /register)']
+          : still.banned
+            ? [403, 'blocked: this key is stopped']
+            : full()
+              ? [429, tooMany]
+              : null;
+      if (refused) {
+        if (!this.stampKept(hash)) {
+          this.trashStamp(hash);
+          await this.dropStampInTurn(hash, req);
+        }
+        return refused;
+      }
+      this.sql.exec('INSERT OR REPLACE INTO stamps (sha, pubkey, size, created_at) VALUES (?, ?, ?, ?)', hash, auth.pubkey, size, now());
+      return null;
+    });
+    if (refusal) return fail(...refusal);
     const base = new URL(req.url).origin;
     return Response.json({ url: `${base}/stamp/${hash}`, sha256: hash, size, type: 'application/octet-stream', uploaded: now() }, { headers: CORS });
   }
 
+  // DELETE /stamp, per address and per key: the same numbers as for envelopes, counted apart from them.
+  stampDeleteIp = new IpBuckets(RATE.ip.burst, RATE.ip.perSecond);
+  stampDeleteKey = new Buckets(RATE.key.burst, RATE.key.perSecond);
+
   /** DELETE /stamp/<sha256>: the key stops keeping it; the file goes when no key keeps it. */
-  async stampDelete(req: Request, sha: string): Promise<Response> {
+  async stampDelete(req: Request, ip: string, sha: string): Promise<Response> {
     const fail = (status: number, reason: string) =>
       new Response(reason, { status, headers: { ...CORS, 'X-Reason': reason } });
     if (req.method !== 'DELETE') return fail(405, 'method not allowed');
+    if (!this.stampDeleteIp.take(ip)) return fail(429, 'rate-limited: slow down');
     const auth = this.fileAuth(req, 'delete');
     if (!auth || !auth.tags.some((x) => x[0] === 'x' && x[1] === sha)) return fail(401, 'auth-required: invalid delete authorization');
-    this.sql.exec('DELETE FROM stamps WHERE sha = ? AND pubkey = ?', sha, auth.pubkey);
-    const left = this.sql.exec('SELECT 1 FROM stamps WHERE sha = ?', sha).toArray().length;
-    if (!left) await this.env.STAMPS.delete(sha);
+    if (!this.stampDeleteKey.take(auth.pubkey)) return fail(429, 'rate-limited: slow down');
+    // Listed only for a key that did keep it.
+    const removed = this.sql.exec('DELETE FROM stamps WHERE sha = ? AND pubkey = ?', sha, auth.pubkey).rowsWritten;
+    if (removed && !this.stampKept(sha)) {
+      this.trashStamp(sha);
+      await this.dropStamp(sha, req);
+    }
     return new Response(null, { status: 204, headers: CORS });
   }
 
@@ -1294,7 +1417,11 @@ export class Relay extends DurableObject<Env> {
     if (this.pendingMessages.size > 50_000) this.pendingMessages.clear();
     const n = kind === 'message' ? (this.pendingMessages.get(pubkey) ?? 1) : 0;
     if (kind === 'message') this.pendingMessages.delete(pubkey);
+    const started = now();
     const rows = this.sql.exec('SELECT endpoint, keys FROM push_devices WHERE pubkey = ?', pubkey).toArray();
+    // Removes an address the push service says is gone, but not a registration made since `before` (seconds),
+    // the start of this send or earlier. created_at is in seconds, so the same second is kept.
+    const forget = (endpoint: string, before: number) => this.sql.exec('DELETE FROM push_devices WHERE endpoint = ? AND (created_at IS NULL OR created_at < ?)', endpoint, before);
     // p: which account it is for, so a device with several accounts can say whose it is.
     // n: how many messages this push tells of.
     const payload = JSON.stringify(n ? { t: kind, p: pubkey, n } : { t: kind, p: pubkey });
@@ -1305,15 +1432,15 @@ export class Relay extends DurableObject<Env> {
           if (endpoint.startsWith('apns:')) {
             if (!this.apns) return;
             const tag = (JSON.parse(r.keys as string) as { tag: string }).tag;
-            const { status, reason } = await this.apns.send(endpoint.slice(5), tag, kind);
-            if (status === 410) this.sql.exec('DELETE FROM push_devices WHERE endpoint = ?', endpoint);
+            const { status, reason, timestamp } = await this.apns.send(endpoint.slice(5), tag, kind);
+            if (status === 410) forget(endpoint, timestamp === undefined ? started : Math.min(started, Math.floor(timestamp / 1000)));
             else if (status !== 200) console.warn(`apns ${status} ${reason ?? ''}`); // never the token, tag or key
             return;
           }
           if (!this.vapid) return;
           const keys = r.keys ? (JSON.parse(r.keys as string) as PushKeys) : null;
           const status = await this.vapid.send(endpoint, payload, keys);
-          if (status === 404 || status === 410) this.sql.exec('DELETE FROM push_devices WHERE endpoint = ?', endpoint);
+          if (status === 404 || status === 410) forget(endpoint, started);
         } catch (e) {
           // The push service is unreachable; try again with the next message. Only the kind of error is
           // logged: the message could name the address.
@@ -1327,7 +1454,9 @@ export class Relay extends DurableObject<Env> {
     this.sql.exec('DELETE FROM events WHERE expires_at IS NOT NULL AND expires_at <= ?', now());
   }
 
-  async alarm() {
+  async alarm(_info?: unknown, req?: Request) {
+    // The next alarm is set first.
+    await this.ctx.storage.setAlarm(Date.now() + 24 * 60 * 60 * 1000);
     this.tidy();
     // received_at, not created_at: NIP-59 wraps carry a randomized past created_at.
     this.sql.exec('DELETE FROM events WHERE received_at < ?', now() - RETENTION_SECONDS);
@@ -1336,13 +1465,27 @@ export class Relay extends DurableObject<Env> {
     this.reports.forgetOld();
     this.ai.forgetOld();
     this.lastPush.clear();
-    await this.ctx.storage.setAlarm(Date.now() + 24 * 60 * 60 * 1000);
+    await this.emptyStampTrash(req);
   }
 
   async webSocketMessage(ws: WebSocket, data: string | ArrayBuffer) {
     this.tidy();
+    // Measured before decoding.
+    const size = typeof data === 'string' ? data.length : data.byteLength;
+    if (size > MAX_EVENT_BYTES) {
+      const loggedIn = !!(ws.deserializeAttachment() as Attachment)?.pubkey;
+      if (loggedIn && size <= MAX_MESSAGE_BYTES) {
+        // An envelope is answered by its id, so that the app can tell this one failed and stop waiting. The
+        // id is looked for in the text: a message this large is not read as JSON. (Quotes inside the content
+        // are escaped, so only a real "id" field matches.)
+        const text = typeof data === 'string' ? data : new TextDecoder().decode(data);
+        const id = /^\s*\[\s*"EVENT"\s*,/.test(text.slice(0, 100)) ? /"id"\s*:\s*"([0-9a-f]{64})"/.exec(text)?.[1] : undefined;
+        if (id) return ws.send(JSON.stringify(['OK', id, false, 'invalid: message too large']));
+        return this.notice(ws, 'error: message too large');
+      }
+      return ws.close(1009, 'message too large');
+    }
     const text = typeof data === 'string' ? data : new TextDecoder().decode(data);
-    if (text.length > MAX_EVENT_BYTES) return this.notice(ws, 'error: message too large');
     let msg: unknown[];
     try {
       msg = JSON.parse(text);
@@ -1366,11 +1509,45 @@ export class Relay extends DurableObject<Env> {
   }
 
   async webSocketClose(ws: WebSocket, code: number) {
+    this.leave(ws);
     try {
       ws.close(code, 'closing');
     } catch {
       // already closed
     }
+  }
+
+  async webSocketError(ws: WebSocket) {
+    this.leave(ws);
+  }
+
+  // The connections logged in as each key. Memory only: read from the attachments when first needed after the
+  // relay wakes, then kept up to date at log in and at close.
+  private byKey?: Map<string, Set<WebSocket>>;
+
+  private connections(): Map<string, Set<WebSocket>> {
+    if (!this.byKey) {
+      this.byKey = new Map();
+      for (const ws of this.ctx.getWebSockets()) {
+        const key = (ws.deserializeAttachment() as Attachment)?.pubkey;
+        if (key) this.enter(key, ws);
+      }
+    }
+    return this.byKey;
+  }
+
+  private enter(key: string, ws: WebSocket) {
+    const set = this.byKey!.get(key);
+    if (set) set.add(ws);
+    else this.byKey!.set(key, new Set([ws]));
+  }
+
+  /** `ws` is no longer a connection of the key in its attachment. */
+  private leave(ws: WebSocket) {
+    const key = (ws.deserializeAttachment() as Attachment)?.pubkey;
+    if (!key) return;
+    const set = this.byKey?.get(key);
+    if (set?.delete(ws) && !set.size) this.byKey!.delete(key);
   }
 
   notice(ws: WebSocket, text: string) {
@@ -1397,6 +1574,8 @@ export class Relay extends DurableObject<Env> {
       ws.send(JSON.stringify(['OK', id, false, 'auth-required: invalid auth event']));
       return;
     }
+    // Logged in as another key before: it is not one of that key's any more.
+    if (att.pubkey && att.pubkey !== ev.pubkey) this.leave(ws);
     att.pubkey = ev.pubkey;
     att.authAt = Date.now();
     if (!this.makeRoom(att)) {
@@ -1414,6 +1593,7 @@ export class Relay extends DurableObject<Env> {
       att.subs = {};
       ws.serializeAttachment(att);
     }
+    this.enter(ev.pubkey, ws);
     ws.send(JSON.stringify(['OK', id, true, '']));
     this.stats.add('logins');
     void this.stats.addKey(ev.pubkey);
@@ -1423,7 +1603,8 @@ export class Relay extends DurableObject<Env> {
   private makeRoom(att: Attachment): boolean {
     const cap = att.t?.conns ?? MAX_CONNECTIONS_PER_KEY;
     const others: { ws: WebSocket; o: Attachment }[] = [];
-    for (const ws of this.ctx.getWebSockets()) {
+    // Only this key's connections are looked at, however many others are open.
+    for (const ws of this.connections().get(att.pubkey!) ?? []) {
       const o = ws.deserializeAttachment() as Attachment;
       if (ws.readyState === WebSocket.READY_STATE_OPEN && o?.pubkey === att.pubkey && o.challenge !== att.challenge) others.push({ ws, o });
     }
@@ -1432,6 +1613,7 @@ export class Relay extends DurableObject<Env> {
     others.sort((a, b) => (a.o.authAt ?? 0) - (b.o.authAt ?? 0));
     for (const { ws, o } of others.slice(0, others.length - cap + 1)) {
       try {
+        this.leave(ws);
         delete o.pubkey;
         o.subs = {};
         ws.serializeAttachment(o);
@@ -1474,8 +1656,10 @@ export class Relay extends DurableObject<Env> {
     if (!writer) return reply(false, 'restricted: register first (POST /register)');
     if (writer.banned) return reply(false, 'blocked: this key is stopped');
     const open = writer.via === 'open';
+    // Sent again (the answer may have been lost): it is already here, so it adds nothing and no cap applies.
+    const stored = () => this.sql.exec('SELECT 1 FROM events WHERE id = ?', ev.id).toArray().length > 0;
     // Nearly out of room: only keys that have been here a while may add envelopes, until the 30-day clean-up frees some.
-    if (this.sql.databaseSize > (att.t?.dbSize ?? DB_NEARLY_FULL_BYTES) && writer.created_at > now() - (att.t?.newKeySeconds ?? NEW_KEY_SECONDS)) {
+    if (this.sql.databaseSize > (att.t?.dbSize ?? DB_NEARLY_FULL_BYTES) && writer.created_at > now() - (att.t?.newKeySeconds ?? NEW_KEY_SECONDS) && !stored()) {
       return reply(false, 'rate-limited: the relay is nearly full, new keys must wait');
     }
     if (!this.ipRate.take(att.ip) || !this.keyRate.take(att.pubkey)) {
@@ -1483,6 +1667,9 @@ export class Relay extends DurableObject<Env> {
     }
     if (!verifyEvent(ev)) return reply(false, 'invalid: bad signature');
     if (expired(ev)) return reply(false, 'invalid: expired');
+    if (ev.created_at < 0 || ev.created_at > MAX_CREATED_AT) return reply(false, 'invalid: created_at out of range');
+    // After the signature, and before anything that counts.
+    if (stored()) return reply(true, 'duplicate: already have this event');
     // This check comes before any daily count.
     const raw = JSON.stringify(ev);
     const to = this.listeners(ps[0][1], ev);
@@ -1618,7 +1805,8 @@ export class Relay extends DurableObject<Env> {
     // The subscription stays so that new envelopes reach it. A connection keeps its subscriptions in an
     // attachment of at most 16 KB, so one that does not fit is refused (it used to throw).
     const before = att.subs[subId];
-    att.subs[subId] = filters;
+    // until_id only pages through what is stored, so it takes no room in the attachment.
+    att.subs[subId] = filters.map(({ until_id: _, ...f }) => f);
     try {
       ws.serializeAttachment(att);
     } catch {
@@ -1648,18 +1836,34 @@ export class Relay extends DurableObject<Env> {
       const limit = Math.max(0, Math.min(asked, 500, rowsCap - rows));
       if (!limit || (f.kinds && !f.kinds.includes(1059))) continue;
       const wanted = f.ids ? new Set(f.ids) : null;
+      const until = f.until !== undefined && Number.isFinite(Number(f.until)) ? Number(f.until) : null;
+      // until_id, with until: the answer goes on after that envelope, so that more than one answer's worth of
+      // envelopes of the same second can all be read. The order is newest first, then by id (as NIP-01 says).
+      const after = until !== null && typeof f.until_id === 'string' && /^[0-9a-f]{64}$/.test(f.until_id) ? f.until_id : null;
       // First only the size of each row (length reads no more than the row's header), then the envelopes that
       // fit one by one: a mailbox of large envelopes is never read into memory whole.
-      const cursor = this.sql.exec(
-        'SELECT rowid AS r, id, length(raw) AS n, open FROM events WHERE p = ? AND created_at >= ? AND created_at <= ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY created_at DESC LIMIT ?',
-        att.pubkey,
-        Number(f.since) || 0,
-        Number.isFinite(Number(f.until)) && f.until !== undefined ? Number(f.until) : 2 ** 40,
-        t,
-        limit,
-      );
-      const found = cursor.toArray();
-      read += cursor.rowsRead;
+      const sizes = (where: string, order: string, n: number, ...values: (number | string)[]) => {
+        const cursor = this.sql.exec(
+          `SELECT rowid AS r, id, length(raw) AS n, open FROM events WHERE p = ? AND created_at >= ? AND ${where} AND (expires_at IS NULL OR expires_at > ?) ORDER BY ${order} LIMIT ?`,
+          att.pubkey!,
+          Number(f.since) || 0,
+          ...values,
+          t,
+          n,
+        );
+        const out = cursor.toArray();
+        read += cursor.rowsRead;
+        return out;
+      };
+      const newestFirst = 'created_at DESC, id';
+      let found;
+      if (after === null) found = sizes('created_at <= ?', newestFirst, limit, until ?? MAX_CREATED_AT);
+      else {
+        // Keep these as two queries, each a plain range of the index: the rest of the second `until` names, then
+        // what is older.
+        found = sizes('created_at = ? AND id > ?', 'id', limit, until!, after);
+        if (found.length < limit) found = found.concat(sizes('created_at < ?', newestFirst, limit - found.length, until!));
+      }
       for (const row of found) {
         const id = row.id as string;
         if (seen.has(id) || (wanted && !wanted.has(id))) {

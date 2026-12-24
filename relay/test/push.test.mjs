@@ -26,8 +26,12 @@ const push = createServer((req, res) => {
   req.on('data', (c) => chunks.push(c));
   req.on('end', () => {
     received.push({ path: req.url, auth: req.headers.authorization ?? '', ttl: req.headers.ttl, coding: req.headers['content-encoding'], body: Buffer.concat(chunks) });
-    res.writeHead(req.url === '/gone' ? 410 : 201);
-    res.end();
+    const answer = () => {
+      res.writeHead(req.url === '/gone' || req.url === '/slow-gone' ? 410 : 201);
+      res.end();
+    };
+    if (req.url === '/slow-gone') setTimeout(answer, 2500);
+    else answer();
   });
 }).listen(PUSH_PORT);
 
@@ -166,6 +170,7 @@ check('…no push for it', received.filter((r) => r.path === '/bob').length === 
 
 // A device that is gone (410) is removed.
 check('bob registers a second device that will be gone', (await register(bob, endpoint('/gone'))) === 204);
+await wait(1100); // a device registered in the second a send starts is kept
 await a.send(wrapTo(alice, bobPub, 'two'));
 await wait(1500);
 check('both devices are told', received.filter((r) => r.path === '/bob').length === 2 && received.filter((r) => r.path === '/gone').length === 1);
@@ -173,6 +178,24 @@ await wait(3500);
 await a.send(wrapTo(alice, bobPub, 'three'));
 await wait(1500);
 check('the gone device is not told again', received.filter((r) => r.path === '/gone').length === 1 && received.filter((r) => r.path === '/bob').length === 3);
+
+// A device registered again while its notification is on the way is kept, whatever the answer says.
+{
+  const lee = generateSecretKey();
+  await trust(lee);
+  const x = await connect(lee);
+  await x.send(wrapTo(lee, getPublicKey(alice), 'hello alice'));
+  await register(lee, endpoint('/slow-gone'));
+  await wait(1100);
+  await a.send(wrapTo(alice, getPublicKey(lee), 'one'));
+  await wait(1200);
+  check('the slow device is registered again while its notification is on the way', (await register(lee, endpoint('/slow-gone'))) === 204);
+  await wait(2500);
+  await a.send(wrapTo(alice, getPublicKey(lee), 'two'));
+  await wait(4000);
+  check('…and is still told', received.filter((r) => r.path === '/slow-gone').length === 2);
+  x.ws.close();
+}
 
 // Unregistering stops the pushes.
 check('bob turns notifications off', (await register(bob, endpoint('/bob'), 'DELETE')) === 204);
@@ -368,4 +391,4 @@ b.ws.close();
 c.ws.close();
 push.close();
 console.log(failures ? `${failures} failed` : 'all passed');
-process.exit(failures ? 1 : 0);
+process.exitCode = failures ? 1 : 0;

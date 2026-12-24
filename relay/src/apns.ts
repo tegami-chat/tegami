@@ -26,7 +26,8 @@ const b64u = (bytes: ArrayBuffer | Uint8Array) => {
 };
 const enc = (o: object) => b64u(new TextEncoder().encode(JSON.stringify(o)));
 
-export type ApnsResult = { status: number; reason?: string };
+// timestamp: with a 410, the time (ms) since which Apple holds the token invalid.
+export type ApnsResult = { status: number; reason?: string; timestamp?: number };
 
 export class Apns {
   private key: Promise<CryptoKey>;
@@ -109,15 +110,18 @@ export class Apns {
         body,
       });
       let reason: string | undefined;
+      let timestamp: number | undefined;
       if (res.status !== 200) {
         try {
-          const r = ((await res.json()) as { reason?: unknown })?.reason;
+          const b = (await res.json()) as { reason?: unknown; timestamp?: unknown };
+          const r = b?.reason;
           reason = typeof r === 'string' && /^[A-Za-z0-9]{1,40}$/.test(r) ? r : 'other';
+          if (typeof b?.timestamp === 'number' && b.timestamp > 0) timestamp = b.timestamp;
         } catch {
           reason = undefined;
         }
       }
-      return { status: res.status, reason };
+      return { status: res.status, reason, timestamp };
     };
     const t = await this.token(false);
     const first = await once(t);

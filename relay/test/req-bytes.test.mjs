@@ -73,7 +73,7 @@ async function send(c, batch) {
 
 const me = await member();
 const now = Math.floor(Date.now() / 1000);
-const writer = await connect((await member()).sk, { strangerBox: 1e9, strangerTotal: 1e9 });
+const writer = await connect((await member()).sk, { strangerBox: 1e9 });
 const saved = await send(writer, Array.from({ length: 30 }, (_, i) => envelope(me.pub, now - i)));
 // A second mailbox, for reading page by page.
 const other = await member();

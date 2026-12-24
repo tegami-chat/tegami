@@ -74,7 +74,7 @@ async function send(c, batch) {
 
 const me = await member();
 const now = Math.floor(Date.now() / 1000);
-const roomy = { strangerBox: 1e9, strangerTotal: 1e9 };
+const roomy = { strangerBox: 1e9 };
 const writer = await connect((await member()).sk, roomy);
 const reader = await connect(me.sk, { rowsRead: 1 });
 const filter = { kinds: [1059], '#p': [me.pub] };
@@ -87,7 +87,8 @@ check(`the envelopes are there (${quiet.read})`, quiet.events.length === 2 && qu
 // Several senders.
 const writers = [];
 for (let i = 0; i < 3; i++) writers.push(await connect((await member()).sk, roomy));
-const until = Math.floor(Date.now() / 1000) + 10;
+// Far enough ahead that signing and saving end first, also on a busy machine.
+const until = Math.floor(Date.now() / 1000) + 30;
 const batches = writers.map(() => Array.from({ length: 100 }, () => envelope(me.pub, now, [['expiration', String(until)]])));
 const saved = (await Promise.all(writers.map((w, i) => send(w, batches[i])))).reduce((a, b) => a + b, 0);
 check(`the short-lived envelopes are saved (${saved})`, saved === 300);
