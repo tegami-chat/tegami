@@ -74,7 +74,7 @@ async function send(c, batch) {
 
 const me = await member();
 const now = Math.floor(Date.now() / 1000);
-const roomy = { strangerBox: 1e9, strangerTotal: 1e9 };
+const roomy = { strangerBox: 1e9 };
 const writer = await connect((await member()).sk, roomy);
 const saved = await send(writer, Array.from({ length: 100 }, (_, i) => envelope(me.pub, now - i)));
 check(`the envelopes are saved (${saved})`, saved === 100);

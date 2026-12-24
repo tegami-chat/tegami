@@ -317,6 +317,10 @@ export default {
       headers.set('X-Tegami-IP', clientIp(req, env));
       return env.RELAY.get(env.RELAY.idFromName('main')).fetch(new Request(req, { headers }));
     }
+    // Tests only (DEV_LOCAL): runs the clean-up of stamp files now.
+    if (url.pathname === '/test/clean' && req.method === 'POST' && (env.DEV_LOCAL === '1' || env.DEV_PUSH === '1')) {
+      return env.RELAY.get(env.RELAY.idFromName('main')).fetch(req);
+    }
     const stampPath = url.pathname.match(STAMP_PATH);
     if (stampPath && (req.method === 'GET' || req.method === 'HEAD')) {
       const obj = await env.STAMPS.get(stampPath[1]);
@@ -509,6 +513,8 @@ export class Relay extends DurableObject<Env> {
     // counted and the file deleted when nobody keeps it. Not touched by the 30-day clean-up.
     this.sql.exec('CREATE TABLE IF NOT EXISTS stamps (sha TEXT, pubkey TEXT, size INTEGER, created_at INTEGER, PRIMARY KEY (sha, pubkey))');
     this.sql.exec('CREATE INDEX IF NOT EXISTS stamps_pubkey ON stamps (pubkey)');
+    // Stamp files to delete: a row stays until the file store has deleted the file. No key is kept here.
+    this.sql.exec('CREATE TABLE IF NOT EXISTS stamp_trash (sha TEXT PRIMARY KEY, since INTEGER)');
     // Envelopes written by a key registered without an invite (1).
     try {
       this.sql.exec('ALTER TABLE events ADD COLUMN open INTEGER DEFAULT 0');
@@ -554,6 +560,12 @@ export class Relay extends DurableObject<Env> {
     if (path === '/stamp') return this.stampPut(req, ip);
     const stamp = path.match(STAMP_PATH);
     if (stamp) return this.stampDelete(req, stamp[1]);
+    if (path === '/test/clean' && this.devLocal) {
+      await this.emptyStampTrash(req);
+      await this.ctx.storage.setAlarm(Date.now() + 24 * 60 * 60 * 1000);
+      const trash = Number(this.sql.exec('SELECT COUNT(*) AS n FROM stamp_trash').one().n);
+      return Response.json({ trash, alarm: await this.ctx.storage.getAlarm() });
+    }
     if (path === '/push') return this.pushRoute(req, ip);
     if (path === '/register') return this.registerRoute(req, ip);
     if (path === '/admin') return this.adminRoute(req, ip);
@@ -831,6 +843,8 @@ export class Relay extends DurableObject<Env> {
     const envelopes = this.sql.exec('DELETE FROM events WHERE p = ?', pubkey).rowsWritten;
     const shas = this.sql.exec('SELECT sha FROM stamps WHERE pubkey = ?', pubkey).toArray().map((r) => r.sha as string);
     this.sql.exec('DELETE FROM stamps WHERE pubkey = ?', pubkey);
+    // Written down with the deletion.
+    for (const sha of shas) if (!this.stampKept(sha)) this.trashStamp(sha);
     const push = this.sql.exec('DELETE FROM push_devices WHERE pubkey = ?', pubkey).rowsWritten;
     this.pendingMessages.delete(pubkey);
     this.members.markDeleted(pubkey);
@@ -846,13 +860,7 @@ export class Relay extends DurableObject<Env> {
       }
     }
     let failed = 0;
-    for (const sha of shas) {
-      try {
-        if (!this.stampKept(sha)) await this.env.STAMPS.delete(sha);
-      } catch {
-        failed++;
-      }
-    }
+    for (const sha of shas) if (!(await this.dropStamp(sha, req))) failed++;
     if (failed) console.warn(`stamp files not deleted: ${failed}`);
     return Response.json({ deleted: true, already, envelopes, stamps: shas.length, push, ais }, { headers: CORS });
   }
@@ -860,6 +868,60 @@ export class Relay extends DurableObject<Env> {
   /** Whether any key keeps this stamp. */
   stampKept(sha: string): boolean {
     return this.sql.exec('SELECT 1 FROM stamps WHERE sha = ?', sha).toArray().length > 0;
+  }
+
+  // One turn at a time for each stamp file: keeping it (store the file, then the row) and dropping it (check the
+  // rows, then delete the file).
+  private stampTurns = new Map<string, Promise<unknown>>();
+
+  private stampTurn<T>(sha: string, work: () => Promise<T>): Promise<T> {
+    const run = (this.stampTurns.get(sha) ?? Promise.resolve()).then(work);
+    const done: Promise<void> = run.then(() => {}, () => {}).then(() => {
+      if (this.stampTurns.get(sha) === done) this.stampTurns.delete(sha);
+    });
+    this.stampTurns.set(sha, done);
+    return run;
+  }
+
+  trashStamp(sha: string) {
+    this.sql.exec('INSERT OR IGNORE INTO stamp_trash (sha, since) VALUES (?, ?)', sha, now());
+  }
+
+  /**
+   * Deletes a file listed in stamp_trash unless a key keeps it, and takes it off the list.
+   * False when the file store failed: the row stays for the next alarm.
+   */
+  dropStamp(sha: string, req?: Request): Promise<boolean> {
+    return this.stampTurn(sha, () => this.dropStampInTurn(sha, req));
+  }
+
+  /** dropStamp() for a caller that already has this file's turn. */
+  async dropStampInTurn(sha: string, req?: Request): Promise<boolean> {
+    try {
+      if (!this.stampKept(sha)) await this.deleteStampFile(sha, req);
+      this.sql.exec('DELETE FROM stamp_trash WHERE sha = ?', sha);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async deleteStampFile(sha: string, req?: Request) {
+    // Tests only (DEV_LOCAL): a slow or failing file store.
+    if (this.devLocal && req) {
+      const delay = Number(req.headers.get('X-Test-Delete-Delay'));
+      if (delay > 0) await new Promise((ok) => setTimeout(ok, delay));
+      if (req.headers.has('X-Test-Fail-Delete')) throw new Error('test: the file store failed');
+    }
+    await this.env.STAMPS.delete(sha);
+  }
+
+  /** Tries again the files that could not be deleted, oldest first. */
+  async emptyStampTrash(req?: Request) {
+    const rows = this.sql.exec('SELECT sha FROM stamp_trash ORDER BY since LIMIT 500').toArray();
+    let failed = 0;
+    for (const r of rows) if (!(await this.dropStamp(r.sha as string, req))) failed++;
+    if (failed) console.warn(`stamp files not deleted: ${failed}`);
   }
 
   ipBytes = new IpBuckets(FILE_RATE.ip.burst, FILE_RATE.ip.perSecond);
@@ -979,23 +1041,30 @@ export class Relay extends DurableObject<Env> {
     };
     const tooMany = `rate-limited: up to ${MAX_STAMPS_PER_KEY} stamps per key`;
     if (full()) return fail(429, tooMany);
-    await this.env.STAMPS.put(hash, body);
-    // Checked again: the account may have been deleted or stopped, or other uploads kept, during the await.
-    const still = this.members.get(auth.pubkey);
-    const refused: [number, string] | null = this.members.deleted(auth.pubkey)
-      ? [403, 'deleted: this account was deleted']
-      : !still
-        ? [403, 'restricted: register first (POST /register)']
-        : still.banned
-          ? [403, 'blocked: this key is stopped']
-          : full()
-            ? [429, tooMany]
-            : null;
-    if (refused) {
-      if (!this.stampKept(hash)) await this.env.STAMPS.delete(hash);
-      return fail(...refused);
-    }
-    this.sql.exec('INSERT OR REPLACE INTO stamps (sha, pubkey, size, created_at) VALUES (?, ?, ?, ?)', hash, auth.pubkey, size, now());
+    const refusal = await this.stampTurn(hash, async () => {
+      await this.env.STAMPS.put(hash, body);
+      // Checked again: the account may have been deleted or stopped, or other uploads kept, during the await.
+      const still = this.members.get(auth.pubkey);
+      const refused: [number, string] | null = this.members.deleted(auth.pubkey)
+        ? [403, 'deleted: this account was deleted']
+        : !still
+          ? [403, 'restricted: register first (POST /register)']
+          : still.banned
+            ? [403, 'blocked: this key is stopped']
+            : full()
+              ? [429, tooMany]
+              : null;
+      if (refused) {
+        if (!this.stampKept(hash)) {
+          this.trashStamp(hash);
+          await this.dropStampInTurn(hash, req);
+        }
+        return refused;
+      }
+      this.sql.exec('INSERT OR REPLACE INTO stamps (sha, pubkey, size, created_at) VALUES (?, ?, ?, ?)', hash, auth.pubkey, size, now());
+      return null;
+    });
+    if (refusal) return fail(...refusal);
     const base = new URL(req.url).origin;
     return Response.json({ url: `${base}/stamp/${hash}`, sha256: hash, size, type: 'application/octet-stream', uploaded: now() }, { headers: CORS });
   }
@@ -1008,8 +1077,10 @@ export class Relay extends DurableObject<Env> {
     const auth = this.fileAuth(req, 'delete');
     if (!auth || !auth.tags.some((x) => x[0] === 'x' && x[1] === sha)) return fail(401, 'auth-required: invalid delete authorization');
     this.sql.exec('DELETE FROM stamps WHERE sha = ? AND pubkey = ?', sha, auth.pubkey);
-    const left = this.sql.exec('SELECT 1 FROM stamps WHERE sha = ?', sha).toArray().length;
-    if (!left) await this.env.STAMPS.delete(sha);
+    if (!this.stampKept(sha)) {
+      this.trashStamp(sha);
+      await this.dropStamp(sha, req);
+    }
     return new Response(null, { status: 204, headers: CORS });
   }
 
@@ -1336,6 +1407,7 @@ export class Relay extends DurableObject<Env> {
     this.reports.forgetOld();
     this.ai.forgetOld();
     this.lastPush.clear();
+    await this.emptyStampTrash();
     await this.ctx.storage.setAlarm(Date.now() + 24 * 60 * 60 * 1000);
   }
 
