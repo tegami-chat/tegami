@@ -61,6 +61,8 @@
 // Kept as before: reports (90 days) and who it invited (on the invitees' rows, 90 days).
 // Not reachable from the key: recovery backups (signed with a key from the recovery code; the
 // app deletes its own first) and photos (no key is stored with them; gone after 30 days).
+// The body may carry "seen", the SHA-256 (hex) of the ids of every envelope waiting for the key, sorted
+// and joined with "\n": if the relay holds others it deletes nothing and answers 409 "new-messages".
 
 import { DurableObject } from 'cloudflare:workers';
 import { verifyEvent, type NostrEvent } from 'nostr-tools/pure';
@@ -829,7 +831,7 @@ export class Relay extends DurableObject<Env> {
     if (body === null || body.length > 1024) return fail(413, 'too large');
     const pubkey = await nip98(req, body, this.signedFor('/account'));
     if (!pubkey) return fail(401, 'auth-required');
-    let ask: { delete?: unknown };
+    let ask: { delete?: unknown; seen?: unknown };
     try {
       ask = JSON.parse(body) ?? {};
     } catch {
@@ -837,6 +839,12 @@ export class Relay extends DurableObject<Env> {
     }
     // The body says what is asked, so a signature made for something else cannot delete.
     if (ask?.delete !== 'account') return fail(400, 'invalid: body must be {"delete":"account"}');
+    const { seen } = ask;
+    if (seen !== undefined && !(typeof seen === 'string' && /^[0-9a-f]{64}$/.test(seen))) return fail(400, 'invalid: seen must be 64 hex characters');
+    // An account already deleted answers success whatever it has seen, so asking again works.
+    if (seen !== undefined && !this.members.deleted(pubkey) && !(await this.seenAll(pubkey, seen)) && !this.members.deleted(pubkey)) {
+      return fail(409, 'new-messages');
+    }
     const already = this.members.deleted(pubkey);
     // Everything in the database and in memory goes first, with no await in between: whatever arrives while
     // the files are being deleted then meets an account that is already gone.
@@ -863,6 +871,18 @@ export class Relay extends DurableObject<Env> {
     for (const sha of shas) if (!(await this.dropStamp(sha, req))) failed++;
     if (failed) console.warn(`stamp files not deleted: ${failed}`);
     return Response.json({ deleted: true, already, envelopes, stamps: shas.length, push, ais }, { headers: CORS });
+  }
+
+  /**
+   * Whether `seen` covers every envelope waiting for this key. The ids are read again after hashing (an
+   * await), so a caller that deletes right away, with no other await, deletes only what was seen.
+   */
+  async seenAll(pubkey: string, seen: string): Promise<boolean> {
+    this.deleteExpired();
+    const ids = () => this.sql.exec('SELECT id FROM events WHERE p = ? ORDER BY id', pubkey).toArray().map((r) => r.id as string).join('\n');
+    const first = ids();
+    const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(first)))].map((b) => b.toString(16).padStart(2, '0')).join('');
+    return digest === seen && ids() === first;
   }
 
   /** Whether any key keeps this stamp. */
