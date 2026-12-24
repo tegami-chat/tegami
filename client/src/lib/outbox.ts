@@ -927,6 +927,11 @@ export async function publishOne(pool: SimplePool, relays: string[], wrap: Nostr
   }
 }
 
+/** publishOne, and `note` that it went: only when a relay took it, so one that did not go is sent again. */
+export async function publishNoted(pool: SimplePool, relays: string[], wrap: NostrEvent, onauth: Auth | undefined, note: () => void, ms?: number) {
+  if (await publishOne(pool, relays, wrap, onauth, ms)) note();
+}
+
 /** What the relay takes in one message (max_message_length). Over it there is no OK, only a NOTICE. */
 const MAX_MESSAGE = 128 * 1024;
 

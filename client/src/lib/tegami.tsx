@@ -91,7 +91,7 @@ import { clearNewMark } from './sw-store';
 import { createDeviceVault, deviceVaultAvailable, openDeviceVault, type DeviceVault } from './device-vault';
 import { setCrashReports } from './crash';
 import { MAX_FILE_BYTES, deleteStampFile, encryptAndUpload, fileFromRumor, fileTags, forgetFile, isKeptStamp, isStampRumor, keepSent, keepSentHeld, keptFile, findKept, openFile, sealLegacyFiles, shrinkAvatar, shrinkImage, shrinkStamp, uploadStamp, validFileName, validFileRef, type FileRef, copyKept } from './files';
-import { announceOutbox, followNotice, lookBeforeSend, noticeQueue, otherTabsPossible, collectNotices, readCopy, type FollowNotice, type OutboxChange, announcePhoto, backoff, holdLock, leaveSend, judgedNotice, loadOutbox, onPhotoTaken, photoLock, publishKept, publishOne, tooLarge, readyToSend, receiveLateSends, saveOutbox, sendRound, storedBox, takenPhoto, unseenWait, type Outgoing, type PhotoTaken, type Tried, type Unseen, writtenOrLate, storedElsewhere, lateRests, cancelledOf } from './outbox';
+import { announceOutbox, followNotice, lookBeforeSend, noticeQueue, otherTabsPossible, collectNotices, readCopy, type FollowNotice, type OutboxChange, announcePhoto, backoff, holdLock, leaveSend, judgedNotice, loadOutbox, onPhotoTaken, photoLock, publishKept, publishNoted, publishOne, tooLarge, readyToSend, receiveLateSends, saveOutbox, sendRound, storedBox, takenPhoto, unseenWait, type Outgoing, type PhotoTaken, type Tried, type Unseen, writtenOrLate, storedElsewhere, lateRests, cancelledOf } from './outbox';
 import { isScopeClosed, keyFor, load, openScope, rawOf, save as saveDeviceWide, setAside, watchKeySlot, type Scope } from './storage';
 import { DeviceKeyUnreadable } from './store-names';
 import { moveToDeviceVault, rewriteVaultIfUnchanged, saveKeyRecord } from './key-record';
@@ -3340,8 +3340,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       if (!secret || !me || !pool.current) return;
       const content = JSON.stringify({ stamps: list.map(({ uploadedAt: _, ...ref }) => ref) });
       const rumor = nip59.createRumor({ kind: STAMPS_KIND, content, tags: [['p', me]], created_at: at }, secret);
-      await publishOne(pool.current, RELAYS, wrapQuiet(rumor, secret, me), authRef.current ?? undefined);
-      save(k('stampsSent'), { at, time: Math.floor(Date.now() / 1000) });
+      await publishNoted(pool.current, RELAYS, wrapQuiet(rumor, secret, me), authRef.current ?? undefined, () =>
+        save(k('stampsSent'), { at, time: Math.floor(Date.now() / 1000) }),
+      );
     },
     [secret, me],
   );
