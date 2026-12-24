@@ -132,8 +132,8 @@ function moved(groups, rumors) {
     accept: () => true,
     validAvatar: () => null,
     nameOf: (k) => k.slice(0, 1),
-    drop: (g, at) => {
-      rec.cleared = { ...rec.cleared, [g.id]: G.clearedUpTo([], g.id, rec.cleared, at) };
+    drop: (g, at, leftAt) => {
+      rec.cleared = { ...rec.cleared, [g.id]: G.clearedUpTo([], g.id, rec.cleared, at, leftAt) };
       rec.groups = rec.groups.filter((x) => x.id !== g.id);
     },
     keep: (g) => (rec.groups = [...rec.groups.filter((x) => x.id !== g.id), g]),
@@ -180,6 +180,30 @@ test('a deleted chat is cleared up to now, and a later clear is never moved back
   assert.ok(G.clearedUpTo([], 'r', {}) <= now + 1);
   assert.equal(G.clearedUpTo([], 'r', { r: now + 900 }), now + 900);
   assert.equal(G.clearedUpTo([], 'r', { r: 500 }, 200), 500);
+});
+
+// The one who changed the group last may have a clock that is ahead: the group's version then is later than
+// now, and my leaving is stamped after it.
+for (const ahead of [600, -600]) {
+  test(`a group left here stays left when an older state comes (version ${ahead} s from now)`, () => {
+    const now = Math.floor(Date.now() / 1000);
+    const room = groupRoom(GID);
+    const v = now + ahead;
+    const leftAt = Math.max(now, v + 1);
+    const cleared = { [room]: G.clearedUpTo([], room, {}, undefined, leftAt) };
+    const records = { me: A, groups: [], contacts: [{ pubkey: B }, { pubkey: C }], cleared };
+    const rumor = (at, o) => ({ id: 'y', pubkey: B, created_at: at, content: JSON.stringify(state(o)) });
+    assert.equal(G.judgeGroupState(rumor(v, {}), records, () => null), null, 'the group is back');
+    // Invited again: that state is later than my leaving.
+    assert.ok(G.judgeGroupState(rumor(leftAt + 1, { op: 'add', added: [A] }), records, () => null)?.done, 'cannot be added again');
+  });
+}
+
+test('left on another device while the version is ahead of now: cleared up to the leaving', () => {
+  const now = Math.floor(Date.now() / 1000);
+  const rec = moved([mine({ admins: [B], v: now + 600 })], [{ id: 'x2', pubkey: A, created_at: now + 601, state: state({ mode: 'admin', admins: [B], members: [B, C], op: 'leave' }) }]);
+  assert.equal(rec.groups.length, 0);
+  assert.equal(rec.cleared[groupRoom(GID)], now + 601);
 });
 
 // A message I send stays when the app is opened again: its time is after the time the chat was cleared up to.

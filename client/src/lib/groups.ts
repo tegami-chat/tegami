@@ -293,14 +293,17 @@ export function readMovedStates<R extends StateRumor & { kind: number }, T exten
     accept(rumor: R, open: boolean, to: T): boolean;
     validAvatar: ValidAvatar;
     nameOf(pubkey: string): string;
-    /** I left this group on another device, at `at`. Without `at`: it stays left, so cleared up to now. */
-    drop(g: Group, at?: number): void;
+    /**
+     * I left this group on another device, at `at`. Without `at`: it stays left, so cleared up to now, or to
+     * `leftAt`, the time of the leaving, when that is later.
+     */
+    drop(g: Group, at?: number, leftAt?: number): void;
     keep(g: Group): void;
     /** The line a chat shows for a change. */
     line(message: Message, group: Group): void;
   },
 ) {
-  const gone = new Map<string, Group>();
+  const gone = new Map<string, { g: Group; at: number }>();
   const states = [...held].filter(([, h]) => h.rumor.kind === GROUP_KIND).sort(([, a], [, b]) => a.rumor.created_at - b.rumor.created_at || (a.rumor.id < b.rumor.id ? -1 : 1));
   for (const [wrapId, { rumor, open }] of states) {
     const to = env.reader();
@@ -309,7 +312,7 @@ export function readMovedStates<R extends StateRumor & { kind: number }, T exten
     if (left !== undefined) {
       if (left) {
         env.drop(left, rumor.created_at);
-        gone.set(left.id, left);
+        gone.set(left.id, { g: left, at: rumor.created_at });
         held.delete(wrapId);
       }
       continue;
@@ -331,17 +334,19 @@ export function readMovedStates<R extends StateRumor & { kind: number }, T exten
     env.line({ id: rumor.id, from: rumor.pubkey, peer: room, text, at: rumor.created_at, notice: true }, group);
   }
   // Cleared only up to the leaving while I might have been added again: what is not back stays cleared.
-  for (const [room, g] of gone) if (!env.reader().groups.some((x) => x.id === room)) env.drop(g);
+  for (const [room, { g, at }] of gone) if (!env.reader().groups.some((x) => x.id === room)) env.drop(g, undefined, at);
 }
 
 /**
  * How far a chat is cleared when it is deleted here: up to now, and never back from an earlier clear. A time
  * ahead of now is not taken, or what is sent afterwards would be cleared too: what carries one goes by its id
  * (`aheadOf`). With `until` (a group left at that time, read later) it goes no further than that.
+ * `leftAt`: the chat goes because I left the group, at that time. It is taken even when ahead of now, or a
+ * state of the group older than my leaving would bring the group back.
  */
-export function clearedUpTo(messages: { peer: string; at: number }[], room: string, cleared: Record<string, number>, until?: number) {
+export function clearedUpTo(messages: { peer: string; at: number }[], room: string, cleared: Record<string, number>, until?: number, leftAt = 0) {
   if (until !== undefined) return Math.max(cleared[room] ?? 0, until);
-  return Math.max(cleared[room] ?? 0, Math.floor(Date.now() / 1000));
+  return Math.max(cleared[room] ?? 0, Math.floor(Date.now() / 1000), leftAt);
 }
 
 /** The messages of a chat that are later than the time it is cleared up to. */

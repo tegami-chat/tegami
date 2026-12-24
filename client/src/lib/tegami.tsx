@@ -1071,7 +1071,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const inboxMovedAt = useRef(0);
   // Messages of a group I do not know yet wait here for its state (envelopes come in any order).
   const waitingForGroup = useRef(new Map<string, Parameters<typeof nip17.unwrapEvent>[0][]>());
-  const deleteChatRef = useRef<(room: string, until?: number) => void>(() => {});
+  const deleteChatRef = useRef<(room: string, until?: number, leftAt?: number) => void>(() => {});
 
   // Call signals go to whoever listens (lib/calls.tsx). Each is handled once.
   const signalListeners = useRef(new Set<(s: Signal) => void>());
@@ -2948,8 +2948,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   }, []);
   /** Takes out a group left on another device, with its chat. */
   const dropGroup = useCallback(
-    (g: Group, until?: number) => {
-      deleteChatRef.current(g.id, until);
+    (g: Group, until?: number, leftAt?: number) => {
+      deleteChatRef.current(g.id, until, leftAt);
       noteGroupRemoved(g.id);
       groupsRef.current = groupsRef.current.filter((x) => x.id !== g.id);
       saveGroups((prev) => prev.filter((x) => x.id !== g.id));
@@ -2960,7 +2960,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     // My other device left this group: leave here too.
     const left = me ? leftElsewhere(rumor, me, groupsRef.current, validFileRef) : undefined;
     if (left !== undefined) {
-      if (left) dropGroup(left);
+      if (left) dropGroup(left, undefined, rumor.created_at);
       return null;
     }
     return takeGroupState(rumor);
@@ -2986,7 +2986,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       if (op === 'leave') {
         // My copy goes too, so my other devices leave as well. The chat is gone here at once.
         saveBox([...outbox.current, { id: rumor.id, peer: `${room}#leave`, at, wraps, done: [] }]);
-        deleteChatRef.current(room);
+        deleteChatRef.current(room, undefined, at);
         noteGroupRemoved(room);
         groupsRef.current = groupsRef.current.filter((x) => x.id !== room);
         saveGroups((prev) => prev.filter((x) => x.id !== room));
@@ -3437,8 +3437,8 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   );
 
   const deleteChat = useCallback(
-    (room: string, until?: number) => {
-      const upTo = clearedUpTo(messagesRef.current, room, clearedRef.current, until);
+    (room: string, until?: number, leftAt?: number) => {
+      const upTo = clearedUpTo(messagesRef.current, room, clearedRef.current, until, leftAt);
       clearedRef.current = { ...clearedRef.current, [room]: upTo };
       if (until === undefined) {
         const ahead = aheadOf(messagesRef.current, room, upTo);
@@ -4743,9 +4743,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
           accept: acceptEnvelope,
           validAvatar: validFileRef,
           nameOf,
-          drop: (g, at) => {
+          drop: (g, at, leftAt) => {
             // Cleared only up to when I left: I may have been added again since.
-            dropGroup(g, at);
+            dropGroup(g, at, leftAt);
             regrouped = true;
             changes++;
           },
