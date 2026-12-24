@@ -78,7 +78,10 @@ import { Reports, parseReport } from './reports';
 import { STATS_DESCRIPTION, Stats } from './stats';
 import { TURN_RATE, TURN_TTL_SECONDS as TURN_TTL, makeTurnCredentials, turnConfigured, type TurnEnv } from './turn';
 
-type Filter = { kinds?: number[]; '#p'?: string[]; since?: number; until?: number; limit?: number; ids?: string[] };
+type Filter = { kinds?: number[]; '#p'?: string[]; since?: number; until?: number; limit?: number; ids?: string[]; until_id?: unknown };
+// The oldest and newest created_at an envelope may carry: what a REQ reads when the filter gives no since or until.
+// `seen` covers what a REQ can read.
+const MAX_CREATED_AT = 2 ** 40;
 type TestOpts = {
   rows?: number; // rows in one answer to a REQ
   bytes?: number; // bytes in one answer to a REQ
@@ -845,7 +848,9 @@ export class Relay extends DurableObject<Env> {
     const { seen } = ask;
     if (seen !== undefined && !(typeof seen === 'string' && /^[0-9a-f]{64}$/.test(seen))) return fail(400, 'invalid: seen must be 64 hex characters');
     // An account already deleted answers success whatever it has seen, so asking again works.
-    if (seen !== undefined && !this.members.deleted(pubkey) && !(await this.seenAll(pubkey, seen)) && !this.members.deleted(pubkey)) {
+    // Tests only (DEV_LOCAL): a slow hash, so that an envelope can arrive while the ids are being compared.
+    const slow = this.devLocal ? Number(req.headers.get('X-Test-Seen-Delay')) : 0;
+    if (seen !== undefined && !this.members.deleted(pubkey) && !(await this.seenAll(pubkey, seen, slow)) && !this.members.deleted(pubkey)) {
       return fail(409, 'new-messages');
     }
     const already = this.members.deleted(pubkey);
@@ -877,14 +882,21 @@ export class Relay extends DurableObject<Env> {
   }
 
   /**
-   * Whether `seen` covers every envelope waiting for this key. The ids are read again after hashing (an
-   * await), so a caller that deletes right away, with no other await, deletes only what was seen.
+   * Whether `seen` covers every envelope waiting for this key: the ones a REQ can hand out. The ids are read
+   * again after hashing (an await). A caller deletes right after, with no other await.
    */
-  async seenAll(pubkey: string, seen: string): Promise<boolean> {
+  async seenAll(pubkey: string, seen: string, slow = 0): Promise<boolean> {
     this.deleteExpired();
-    const ids = () => this.sql.exec('SELECT id FROM events WHERE p = ? ORDER BY id', pubkey).toArray().map((r) => r.id as string).join('\n');
+    // The same conditions as a REQ (onReq): what it never hands out cannot have been seen.
+    const ids = () =>
+      this.sql
+        .exec('SELECT id FROM events WHERE p = ? AND created_at >= 0 AND created_at <= ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY id', pubkey, MAX_CREATED_AT, now())
+        .toArray()
+        .map((r) => r.id as string)
+        .join('\n');
     const first = ids();
     const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(first)))].map((b) => b.toString(16).padStart(2, '0')).join('');
+    if (slow > 0) await new Promise((r) => setTimeout(r, slow));
     return digest === seen && ids() === first;
   }
 
@@ -1588,6 +1600,7 @@ export class Relay extends DurableObject<Env> {
     }
     if (!verifyEvent(ev)) return reply(false, 'invalid: bad signature');
     if (expired(ev)) return reply(false, 'invalid: expired');
+    if (ev.created_at < 0 || ev.created_at > MAX_CREATED_AT) return reply(false, 'invalid: created_at out of range');
     // This check comes before any daily count.
     const raw = JSON.stringify(ev);
     const to = this.listeners(ps[0][1], ev);
@@ -1723,7 +1736,8 @@ export class Relay extends DurableObject<Env> {
     // The subscription stays so that new envelopes reach it. A connection keeps its subscriptions in an
     // attachment of at most 16 KB, so one that does not fit is refused (it used to throw).
     const before = att.subs[subId];
-    att.subs[subId] = filters;
+    // until_id only pages through what is stored, so it takes no room in the attachment.
+    att.subs[subId] = filters.map(({ until_id: _, ...f }) => f);
     try {
       ws.serializeAttachment(att);
     } catch {
@@ -1753,13 +1767,20 @@ export class Relay extends DurableObject<Env> {
       const limit = Math.max(0, Math.min(asked, 500, rowsCap - rows));
       if (!limit || (f.kinds && !f.kinds.includes(1059))) continue;
       const wanted = f.ids ? new Set(f.ids) : null;
+      const until = f.until !== undefined && Number.isFinite(Number(f.until)) ? Number(f.until) : null;
+      // until_id, with until: the answer goes on after that envelope, so that more than one answer's worth of
+      // envelopes of the same second can all be read. The order is newest first, then by id (as NIP-01 says).
+      const after = until !== null && typeof f.until_id === 'string' && /^[0-9a-f]{64}$/.test(f.until_id) ? f.until_id : null;
       // First only the size of each row (length reads no more than the row's header), then the envelopes that
       // fit one by one: a mailbox of large envelopes is never read into memory whole.
       const cursor = this.sql.exec(
-        'SELECT rowid AS r, id, length(raw) AS n, open FROM events WHERE p = ? AND created_at >= ? AND created_at <= ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY created_at DESC LIMIT ?',
+        'SELECT rowid AS r, id, length(raw) AS n, open FROM events WHERE p = ? AND created_at >= ? AND created_at <= ? AND (? IS NULL OR created_at < ? OR id > ?) AND (expires_at IS NULL OR expires_at > ?) ORDER BY created_at DESC, id LIMIT ?',
         att.pubkey,
         Number(f.since) || 0,
-        Number.isFinite(Number(f.until)) && f.until !== undefined ? Number(f.until) : 2 ** 40,
+        until ?? MAX_CREATED_AT,
+        after,
+        until,
+        after,
         t,
         limit,
       );
