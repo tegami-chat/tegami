@@ -39,7 +39,7 @@ async function relay() {
       if (type !== 'EVENT') return;
       const why = r.refuse?.(ev);
       if (!why) r.got.push(ev.content.slice(0, 8));
-      ws.send(JSON.stringify(['OK', ev.id, !why, why ?? '']));
+      if (!r.hold?.()) ws.send(JSON.stringify(['OK', ev.id, !why, why ?? '']));
     }),
   );
   await new Promise((res) => server.on('listening', res));
@@ -101,6 +101,27 @@ const tests = {
     r.close();
     const out = await round(r, [entry('one', envelope('one'))]);
     assert.deepEqual(out, { ok: false, sent: [], never: [] });
+  },
+  async 'the connection closed while a send waits for its answer: the same envelope goes again, once on the relay'() {
+    const r = await relay();
+    // The first answer to the send is lost with the connection, although the relay took the envelope.
+    const stored = new Set();
+    let quiet = true;
+    r.refuse = (ev) => (stored.add(ev.id), null);
+    r.hold = () => quiet;
+    const pool = new SimplePool();
+    const wrap = envelope('mid');
+    const first = outbox.publishKept(pool, [r.url], wrap, undefined, 5000);
+    while (!stored.size) await new Promise((res) => setTimeout(res, 10));
+    const from = Date.now();
+    pool.close([r.url]);
+    assert.equal(await first, 'later');
+    assert.ok(Date.now() - from < 1000, 'waited for the time limit');
+    quiet = false;
+    assert.equal(await outbox.publishKept(pool, [r.url], wrap, undefined, 5000), 'sent');
+    pool.destroy();
+    r.close();
+    assert.deepEqual([...stored], [wrap.id]);
   },
 };
 
