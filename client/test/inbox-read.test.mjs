@@ -341,6 +341,18 @@ await test('of two times to ask again, the earlier one stands', async () => {
   retry.clear();
   await new Promise((ok) => setTimeout(ok, 200));
   assert.equal(ran, 1);
+  // The clock of the device is set back an hour between the two.
+  const real = Date.now;
+  retry.after(50);
+  Date.now = () => real() - 3600_000;
+  try {
+    retry.after(5000);
+    await new Promise((ok) => setTimeout(ok, 200));
+  } finally {
+    Date.now = real;
+    retry.clear();
+  }
+  assert.equal(ran, 2, 'the later time took the place of the earlier one after the clock was set back');
 });
 
 await test('waiting for the inbox: as long as it moves, given up when it stands still', async () => {

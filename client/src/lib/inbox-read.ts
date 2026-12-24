@@ -86,7 +86,10 @@ export function hearFirst(h: { answered: (head: Page['events']) => void; silent:
   };
 }
 
-/** One timer for asking again. Of two times asked for, the earlier one stands. */
+/**
+ * One timer for asking again. Of two times asked for, the earlier one stands. Measured on a clock that does
+ * not move when the device's clock is set.
+ */
 export function earliestTimer(run: () => void) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let due = Infinity;
@@ -97,9 +100,9 @@ export function earliestTimer(run: () => void) {
   return {
     clear,
     after(ms: number) {
-      if (Date.now() + ms >= due) return;
+      if (performance.now() + ms >= due) return;
       clear();
-      due = Date.now() + ms;
+      due = performance.now() + ms;
       timer = setTimeout(() => {
         due = Infinity;
         run();
