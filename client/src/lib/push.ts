@@ -116,8 +116,13 @@ export async function disablePush(secret: Uint8Array): Promise<PushState> {
     // Another account on this browser still uses the same subscription: keep it. Unless the relay could not
     // be told (offline): then only stopping the address ends the notifications, and the relay forgets it when
     // the push service says it is gone. The other accounts register a new one when they are next opened.
-    // After a switch of account "other" means something else: the subscription is then kept too.
-    if (!told || (here.alive() && !otherAccountsHave('push'))) await sub?.unsubscribe();
+    // After a switch of account the one now open may have registered this subscription already, and stopping
+    // it would silence that account while it still shows "on". So it is stopped only when the relay could not
+    // be told and no account here, the open one included, has notifications on; when the relay was told, it
+    // is kept.
+    const unused = () => !otherAccountsHave('push');
+    const stop = here.alive() ? !told || unused() : !told && load<string | null>(k('push'), null) === null && unused();
+    if (stop) await sub?.unsubscribe();
   } catch {
     // Already gone.
   }

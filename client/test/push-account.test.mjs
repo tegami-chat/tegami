@@ -35,17 +35,23 @@ globalThis.localStorage = {
 let sent = [];
 let meanwhile = () => {};
 let meanwhileAfter = () => {};
+let offline = null; // set: a DELETE runs it and then fails
+let unsubscribed = 0;
 globalThis.fetch = async (url, init) => {
   if (String(url).endsWith('/push/key')) {
     meanwhile();
     return { ok: true, json: async () => ({ key: 'AAAA' }) };
   }
   sent.push(init.method);
+  if (init.method === 'DELETE' && offline) {
+    offline();
+    throw new Error('offline');
+  }
   if (init.method === 'POST') meanwhileAfter();
   return { ok: true, status: 200, json: async () => ({}) };
 };
-const sub = { endpoint: 'https://push.example/one', toJSON: () => ({ keys: { p256dh: 'p', auth: 'a' } }) };
-const serviceWorker = { register: async () => ({ pushManager: { getSubscription: async () => sub } }), ready: Promise.resolve() };
+const sub = { unsubscribe: async () => void unsubscribed++, endpoint: 'https://push.example/one', toJSON: () => ({ keys: { p256dh: 'p', auth: 'a' } }) };
+const serviceWorker = { getRegistration: async () => ({ pushManager: { getSubscription: async () => sub } }), register: async () => ({ pushManager: { getSubscription: async () => sub } }), ready: Promise.resolve() };
 Object.defineProperty(globalThis, 'navigator', { value: { serviceWorker, userAgent: 'test' }, configurable: true });
 globalThis.Notification = { permission: 'granted', requestPermission: async () => 'granted' };
 globalThis.window = { PushManager: true, Notification: globalThis.Notification };
@@ -59,6 +65,7 @@ globalThis.notifications = {
 };
 
 const S = await import('../src/lib/storage.ts');
+const accounts = await import('../src/lib/accounts.ts');
 const web = await import('../src/lib/push.ts');
 const native = await import('../src/lib/push.native.ts');
 
@@ -69,6 +76,8 @@ function fresh() {
   sent = [];
   meanwhile = () => {};
   meanwhileAfter = () => {};
+  offline = null;
+  unsubscribed = 0;
   S.setStorageAccount(ID);
   store.set(S.keyFor(ID, 'device'), '{}');
 }
@@ -111,6 +120,31 @@ test('web: a switch of account keeps the registration with the account it was fo
   meanwhile = () => S.setStorageAccount('bb000002');
   await web.enablePush(SECRET);
   assert.deepEqual(pushNames(), [S.keyFor(ID, 'push')]);
+});
+
+// Turning notifications off while offline (the relay cannot be told), with a switch of account meanwhile.
+async function turnOffOfflineAndSwitch(otherHasPush) {
+  const OTHER = 'bb000002';
+  for (const id of [ID, OTHER]) store.set(S.keyFor(id, 'device'), '{}');
+  accounts.addAccount(ID);
+  accounts.addAccount(OTHER);
+  accounts.switchAccount(ID);
+  store.set(S.keyFor(ID, 'push'), JSON.stringify(sub.endpoint));
+  if (otherHasPush) store.set(S.keyFor(OTHER, 'push'), JSON.stringify(sub.endpoint));
+  offline = () => accounts.switchAccount(OTHER);
+  await web.disablePush(SECRET);
+  assert.deepEqual(sent, ['DELETE']);
+  assert.equal(S.storageAccount(), OTHER);
+}
+
+test('web: turned off offline, then a switch to an account with notifications on: its subscription stays', async () => {
+  await turnOffOfflineAndSwitch(true);
+  assert.equal(unsubscribed, 0);
+});
+
+test('web: turned off offline, then a switch, and nobody else has notifications on: the subscription stops', async () => {
+  await turnOffOfflineAndSwitch(false);
+  assert.equal(unsubscribed, 1);
 });
 
 await chain;
