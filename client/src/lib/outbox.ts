@@ -910,7 +910,7 @@ export function backoff(failures: number) {
 type Auth = (t: EventTemplate) => Promise<ReturnType<typeof finalizeEvent>>;
 
 /** Sends one envelope. True when at least one relay accepted it. Never throws. */
-export async function publishOne(pool: SimplePool, relays: string[], wrap: NostrEvent, onauth: Auth | undefined, ms = 15_000) {
+export async function publishOne(pool: SimplePool, relays: string[], wrap: NostrEvent, onauth: Auth | undefined, ms = 15_000, heard?: (why: unknown) => void) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const sent = Promise.any(pool.publish(relays, wrap, { onauth }));
@@ -919,9 +919,32 @@ export async function publishOne(pool: SimplePool, relays: string[], wrap: Nostr
     });
     await Promise.race([sent, late]);
     return true;
-  } catch {
+  } catch (e) {
+    heard?.(e);
     return false;
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** What the relay takes in one message (max_message_length). Over it there is no OK, only a NOTICE. */
+const MAX_MESSAGE = 128 * 1024;
+
+/** True when one of these envelopes can never reach the relay. Its JSON is ASCII but for tags. */
+export function tooLarge(wraps: NostrEvent[]) {
+  return wraps.some((w) => JSON.stringify(['EVENT', w]).length > MAX_MESSAGE);
+}
+
+/**
+ * publishOne, for an envelope kept in the outbox. 'never': the same envelope would be refused again
+ * (too large, or the relay calls it invalid). Anything else that fails is tried again later.
+ */
+export async function publishKept(pool: SimplePool, relays: string[], wrap: NostrEvent, onauth: Auth | undefined, ms?: number): Promise<'sent' | 'later' | 'never'> {
+  if (tooLarge([wrap])) return 'never';
+  let reasons: unknown[] = [];
+  const heard = (e: unknown) => {
+    reasons = e instanceof AggregateError ? e.errors : [e];
+  };
+  if (await publishOne(pool, relays, wrap, onauth, ms, heard)) return 'sent';
+  return reasons.length && reasons.every((e) => e instanceof Error && e.message.startsWith('invalid:')) ? 'never' : 'later';
 }

@@ -91,7 +91,7 @@ import { clearNewMark } from './sw-store';
 import { createDeviceVault, deviceVaultAvailable, openDeviceVault, type DeviceVault } from './device-vault';
 import { setCrashReports } from './crash';
 import { MAX_FILE_BYTES, deleteStampFile, encryptAndUpload, fileFromRumor, fileTags, forgetFile, isKeptStamp, isStampRumor, keepSent, keepSentHeld, keptFile, findKept, openFile, sealLegacyFiles, shrinkAvatar, shrinkImage, shrinkStamp, uploadStamp, validFileName, validFileRef, type FileRef, copyKept } from './files';
-import { announceOutbox, followNotice, lookBeforeSend, noticeQueue, otherTabsPossible, collectNotices, readCopy, type FollowNotice, type OutboxChange, announcePhoto, backoff, holdLock, leaveSend, judgedNotice, loadOutbox, onPhotoTaken, photoLock, publishOne, readyToSend, receiveLateSends, saveOutbox, sendRound, storedBox, takenPhoto, unseenWait, type Outgoing, type PhotoTaken, type Tried, type Unseen, writtenOrLate, storedElsewhere, lateRests, cancelledOf } from './outbox';
+import { announceOutbox, followNotice, lookBeforeSend, noticeQueue, otherTabsPossible, collectNotices, readCopy, type FollowNotice, type OutboxChange, announcePhoto, backoff, holdLock, leaveSend, judgedNotice, loadOutbox, onPhotoTaken, photoLock, publishKept, publishOne, tooLarge, readyToSend, receiveLateSends, saveOutbox, sendRound, storedBox, takenPhoto, unseenWait, type Outgoing, type PhotoTaken, type Tried, type Unseen, writtenOrLate, storedElsewhere, lateRests, cancelledOf } from './outbox';
 import { isScopeClosed, keyFor, load, openScope, rawOf, save as saveDeviceWide, watchKeySlot, type Scope } from './storage';
 import { DeviceKeyUnreadable } from './store-names';
 import { moveToDeviceVault, rewriteVault, saveKeyRecord } from './key-record';
@@ -2782,11 +2782,14 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
           await release();
         }
       }
+      // Over the relay's limit: none of it goes. It stays here, not sent.
+      if (tooLarge(cur.wraps.filter((w) => !cur.done.includes(w.id)))) return 'never';
       for (const wrap of cur.wraps) {
         if (cur.done.includes(wrap.id)) continue;
         if ((await dropCancelled([cur])).size) return 'sent';
         if (!scope.alive() || !pool.current) return 'later';
-        if (!(await publishOne(pool.current, RELAYS, wrap, authRef.current ?? undefined))) return 'later';
+        const how = await publishKept(pool.current, RELAYS, wrap, authRef.current ?? undefined);
+        if (how !== 'sent') return how;
         if (!scope.alive()) return 'later';
         cur = { ...cur, done: [...cur.done, wrap.id] };
         const next = cur;
