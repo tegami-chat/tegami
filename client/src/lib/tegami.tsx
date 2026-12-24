@@ -155,7 +155,7 @@ import { TURNSTILE_SITEKEY, askRelay, forgetInviteCode, keptInviteCode, type Reg
 import { signedFetch } from './relay-http';
 import { STUN, iceServers } from './turn';
 import { RELAYS } from './relays';
-import { GROUP_KIND, GROUP_TAG, acceptsMessage, aheadOf, applyGroupState, canManage, changeText, clearedUpTo, everyone, gidOf, groupRoom, groupTagOf, judgeGroupState, leftElsewhere, newGid, parseGroupState, readMovedStates, rekeyed, sendTime, stateOf, type GroupMode, type GroupOp } from './groups';
+import { GROUP_KIND, GROUP_TAG, acceptsMessage, aheadOf, applyGroupState, canManage, changeText, clearedUpTo, everyone, gidOf, groupRoom, groupTagOf, judgeGroupState, leftElsewhere, leftTime, newGid, parseGroupState, readMovedStates, rekeyed, sendTime, stateOf, type GroupMode, type GroupOp } from './groups';
 
 export type Message = {
   id: string;
@@ -3440,7 +3440,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
 
   const deleteChat = useCallback(
     (room: string, until?: number, leftAt?: number) => {
-      const upTo = clearedUpTo(messagesRef.current, room, clearedRef.current, until, leftAt);
+      const upTo = clearedUpTo(messagesRef.current, room, clearedRef.current, until, leftTime(groupsRef.current.find((g) => g.id === room), leftAt));
       clearedRef.current = { ...clearedRef.current, [room]: upTo };
       if (until === undefined) {
         const ahead = aheadOf(messagesRef.current, room, upTo);

@@ -2,6 +2,7 @@
 // Run:  node test/groups.test.mjs   (Node 24 strips the TypeScript types)
 
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 const G = await import('../src/lib/groups.ts');
 const { applyGroupState, acceptsMessage, parseGroupState, changeText, canManage, groupRoom, gidOf, groupTagOf } = G;
@@ -204,6 +205,26 @@ test('left on another device while the version is ahead of now: cleared up to th
   const rec = moved([mine({ admins: [B], v: now + 600 })], [{ id: 'x2', pubkey: A, created_at: now + 601, state: state({ mode: 'admin', admins: [B], members: [B, C], op: 'leave' }) }]);
   assert.equal(rec.groups.length, 0);
   assert.equal(rec.cleared[groupRoom(GID)], now + 601);
+});
+
+test('removed by a clock ahead of now, then the chat deleted: older states do not bring the group back', () => {
+  const now = Math.floor(Date.now() / 1000);
+  const v = now + 600;
+  const room = groupRoom(GID);
+  const removed = mine({ mode: 'open', admins: [], v, vid: 'x9', left: true });
+  const cleared = { [room]: G.clearedUpTo([], room, {}, undefined, G.leftTime(removed, undefined)) };
+  assert.equal(cleared[room], v);
+  const records = { me: A, groups: [], contacts: [{ pubkey: B }, { pubkey: C }], cleared };
+  const rumor = (at, o) => ({ id: 'y', pubkey: B, created_at: at, content: JSON.stringify(state(o)) });
+  for (const o of [{}, { op: 'rename' }]) assert.equal(G.judgeGroupState(rumor(v - 1, o), records, () => null), null, 'the group is back');
+  assert.ok(G.judgeGroupState(rumor(v + 1, { op: 'add', added: [A] }), records, () => null)?.done, 'cannot be added again');
+  // A group I am still in, and a chat that is no group, stay as they were.
+  assert.equal(G.leftTime(mine({ v }), undefined), undefined);
+  assert.equal(G.leftTime(undefined, undefined), undefined);
+  assert.equal(G.leftTime(mine({ v }), 5), 5);
+  // Deleting a chat is in lib/tegami.tsx, which does not load here: the call is read in its text.
+  const app = readFileSync(new URL('../src/lib/tegami.tsx', import.meta.url), 'utf8');
+  assert.ok(app.includes('clearedUpTo(messagesRef.current, room, clearedRef.current, until, leftTime(groupsRef.current.find((g) => g.id === room), leftAt))'), 'deleting a chat does not ask for the time of the leaving');
 });
 
 // A message I send stays when the app is opened again: its time is after the time the chat was cleared up to.
