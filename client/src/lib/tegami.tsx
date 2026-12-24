@@ -94,7 +94,7 @@ import { MAX_FILE_BYTES, deleteStampFile, encryptAndUpload, fileFromRumor, fileT
 import { announceOutbox, followNotice, lookBeforeSend, noticeQueue, otherTabsPossible, collectNotices, readCopy, type FollowNotice, type OutboxChange, announcePhoto, backoff, holdLock, leaveSend, judgedNotice, loadOutbox, onPhotoTaken, photoLock, publishKept, publishOne, tooLarge, readyToSend, receiveLateSends, saveOutbox, sendRound, storedBox, takenPhoto, unseenWait, type Outgoing, type PhotoTaken, type Tried, type Unseen, writtenOrLate, storedElsewhere, lateRests, cancelledOf } from './outbox';
 import { isScopeClosed, keyFor, load, openScope, rawOf, save as saveDeviceWide, watchKeySlot, type Scope } from './storage';
 import { DeviceKeyUnreadable } from './store-names';
-import { moveToDeviceVault, rewriteVault, saveKeyRecord } from './key-record';
+import { moveToDeviceVault, rewriteVaultIfUnchanged, saveKeyRecord } from './key-record';
 import { checkAtRest, closeAtRest, flushAtRest, heldText, holdAtRest, openAtRest, openedOwnRecords, type Held, peekStored, peekStoredLater, readStored, written , cancelledHere, cancelledStored, markCancelled, unmarkCancelled } from './at-rest';
 import { replaceAiPermissions, useAiPermissionsNow } from './ai-permissions';
 import { adoptChatDefaults, chatDefaultsDone, freezeBeforeAccountChange, migrateChatDefaults } from './ai-chat-defaults';
@@ -1951,7 +1951,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     const current = { ...vault, ...(userId && !vault.userId ? { userId } : {}), ...(attachment && vault.attachment !== attachment ? { attachment } : {}) };
     const changed = current.userId !== vault.userId || current.attachment !== vault.attachment;
     // A rewrite that does not take is not a reason to stay locked: the vault stays as it was.
-    if (changed && rewriteVault(scope, current, vault)) {
+    if (changed && rewriteVaultIfUnchanged(scope, keySlot, current, vault)) {
       keySlot.refresh();
       setVault(current);
     }
@@ -2010,7 +2010,12 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     const cur = vaultRef.current;
     if (!c.userId || !cur || cur.userId || cur.credentialId !== c.credentialId || !scope.alive()) return;
     const v = { ...cur, userId: c.userId };
-    if (!rewriteVault(scope, v, cur)) return;
+    try {
+      if (!rewriteVaultIfUnchanged(scope, keySlot, v, cur)) return;
+    } catch {
+      // Another key is kept there now: nothing is written.
+      return;
+    }
     keySlot.refresh();
     setVault(v);
   }, []);

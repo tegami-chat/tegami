@@ -32,6 +32,20 @@ export function rewriteVault(scope: Scope, next: unknown, prev: unknown): boolea
 }
 
 /**
+ * rewriteVault, only while what is kept is still what this screen saw (the slot of watchKeySlot). What another
+ * tab wrote for the same passkey is left as it is (false). Throws when the key there is another one, or gone.
+ */
+export function rewriteVaultIfUnchanged(scope: Scope, slot: { check(): void }, next: unknown, prev: { credentialId: string }): boolean {
+  try {
+    slot.check();
+  } catch (e) {
+    if (load<{ credentialId?: string } | null>(scope.k('vault'), null)?.credentialId === prev.credentialId) return false;
+    throw e;
+  }
+  return rewriteVault(scope, next, prev);
+}
+
+/**
  * Moves the key from the old plain record to a device record. True once the old record is gone.
  * The old record goes only while the stored device record is the very one that was just seen to open
  * to this key, so whenever this stops, and with or without Web Locks, one record that opens is left.

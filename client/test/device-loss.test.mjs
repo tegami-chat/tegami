@@ -604,6 +604,29 @@ test('H5 a vault rewrite that does not take puts the old vault back', async () =
   assert.equal(ls.get('tegami.vault'), '{"v":2}');
 });
 
+test('P4 a vault another tab wrote while the passkey was asked is not written over', async () => {
+  const S = await load('lib/storage', 'p4');
+  const K = await load('lib/key-record', 'p4');
+  const scope = S.openScope();
+  const mine = { credentialId: 'a', v: 1 };
+  const rewrite = K.rewriteVaultIfUnchanged ?? ((sc, _slot, next, prev) => K.rewriteVault(sc, next, prev));
+  ls.set('tegami.vault', JSON.stringify(mine));
+  const slot = S.watchKeySlot(scope);
+  // The same key, rewritten by another tab: left as that tab wrote it.
+  const theirs = JSON.stringify({ ...mine, userId: 'u' });
+  ls.set('tegami.vault', theirs);
+  assert.equal(rewrite(scope, slot, { ...mine, attachment: 'x' }, mine), false);
+  assert.equal(ls.get('tegami.vault'), theirs);
+  // Another key, or none: the unlock that asked must not go on.
+  const other = JSON.stringify({ credentialId: 'b' });
+  ls.set('tegami.vault', other);
+  assert.throws(() => rewrite(scope, slot, { ...mine, attachment: 'x' }, mine), /changed while waiting/);
+  assert.equal(ls.get('tegami.vault'), other);
+  ls.delete('tegami.vault');
+  assert.throws(() => rewrite(scope, slot, { ...mine, attachment: 'x' }, mine), /changed while waiting/);
+  assert.equal(ls.has('tegami.vault'), false);
+});
+
 test('closing to discard waits for the writes under way, then the records are removed', async () => {
   const S = await load('lib/storage', 'cl');
   const A = await load('lib/at-rest', 'cl');
