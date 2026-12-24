@@ -364,4 +364,44 @@ test('each chat\'s own answer to 「相手のAIに読ませない」 goes to my 
   assert.equal(S.cleanEntries({ 'p:nc:a b': [5, 1] })['p:nc:a b'], undefined);
 });
 
+// The device that held the account takes back a backup older than what it has.
+const back = (backup, device) => {
+  const moved = { myName: 'me', contacts: backup.lists.contacts, groups: [], blocked: backup.lists.blocked, ai: backup.lists.ai, stamps: backup.stamps ?? [], sync: S.ledgerForBundle(backup.ledger) };
+  return S.joinDevice(moved, { ...device.lists, stamps: device.stamps ?? [], ledger: device.ledger });
+};
+const x = { pubkey: X, name: 'えっくす' };
+const y = { pubkey: Y, name: 'わい' };
+const stopped = { ...EMPTY_AI, all: { send: false } };
+
+test('taking back an older backup: what was removed, blocked, stopped or renamed afterwards stays so', () => {
+  const then = lists({ contacts: [x, y] });
+  const backup = { lists: then, ledger: all(null, then, 1000) };
+  const now = lists({ contacts: [{ ...y, name: 'わいさん' }], blocked: [Z], ai: stopped, stopped: true });
+  const got = back(backup, { lists: now, ledger: all(all(backup.ledger, then, 1000), now, 2000) });
+  assert.deepEqual(got.contacts.map((c) => c.name), ['わいさん']);
+  assert.deepEqual(got.blocked, [Z]);
+  assert.equal(got.ai.all.send, false);
+  assert.equal(got.sync['p:stopped'][1], 1);
+});
+
+test('taking back a backup: a friend added again after the backup removed it stays', () => {
+  const removed = all(S.stamp(all(null, lists(), 1), 'c', lists({ contacts: [x] }), 500).ledger, lists(), 1000);
+  const now = lists({ contacts: [x] });
+  const got = back({ lists: lists(), ledger: removed }, { lists: now, ledger: S.stamp(removed, 'c', now, 2000).ledger });
+  assert.deepEqual(got.contacts.map((c) => c.pubkey), [X]);
+});
+
+test('taking back a backup: a friend only the device has, and one only the backup has, are both there', () => {
+  const backup = { lists: lists({ contacts: [x] }), ledger: all(null, lists({ contacts: [x] }), 1000) };
+  // The device's ledger has no entry for its friend.
+  const got = back(backup, { lists: lists({ contacts: [y] }), ledger: { '#c': { at: 0, local: true } } });
+  assert.deepEqual(got.contacts.map((c) => c.pubkey).sort(), [X, Y]);
+});
+
+test('taking back a backup: the stamps of both', () => {
+  const backup = { lists: lists(), ledger: all(null, lists(), 1000), stamps: [{ sha256: '1' }] };
+  const got = back(backup, { lists: lists(), ledger: null, stamps: [{ sha256: '2' }] });
+  assert.deepEqual(got.stamps.map((s) => s.sha256).sort(), ['1', '2']);
+});
+
 console.log(`${n} passed`);

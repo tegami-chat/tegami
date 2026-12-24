@@ -116,7 +116,7 @@ import {
   type AccountLists,
   type Ledger,
   type Section,
-  withDeviceOnly,
+  joinDevice,
 } from './own-sync';
 import { arrival, bundleSecret, cleanStamps, sendTransfer, type Bundle } from './transfer';
 import { disablePush, enablePush, refreshPush, replaceSubscription, watchPushToken, type PushState } from './push';
@@ -1694,8 +1694,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     save(k('groups'), moved.groups);
     save(k('blocked'), moved.blocked ?? []);
     save(k('stamps'), moved.stamps ?? []);
-    // Lists my other devices sent before this move are older than the one it brought.
-    save(k('stampsAt'), Math.floor(Date.now() / 1000));
+    // Lists my other devices sent before this move are older than the one it brought. Not on the device
+    // that held the account: the backup may be the older one there.
+    if (!same) save(k('stampsAt'), Math.floor(Date.now() / 1000));
     stampsRef.current = moved.stamps ?? [];
     setStamps(moved.stamps ?? []);
     // Keep the images on this device now, while the file server still has them. One that is
@@ -1781,7 +1782,15 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     (moved: Bundle) => {
       if (!openedOwnRecords()) return { bundle: moved, same: false };
       showStored();
-      return { bundle: withDeviceOnly(moved, { contacts: load<Contact[]>(k('contacts'), []), groups: load<Group[]>(k('groups'), []), ledger: ledgerRef.current }), same: true };
+      const device = {
+        contacts: load<Contact[]>(k('contacts'), []),
+        groups: load<Group[]>(k('groups'), []),
+        blocked: load<string[]>(k('blocked'), []),
+        ai: getAiPermissions(),
+        stamps: load<Stamp[]>(k('stamps'), []),
+        ledger: ledgerRef.current,
+      };
+      return { bundle: joinDevice(moved, device), same: true };
     },
     [showStored],
   );

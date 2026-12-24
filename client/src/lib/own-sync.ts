@@ -381,6 +381,42 @@ export function withDeviceOnly<T extends { contacts: Contact[]; groups: Group[];
   };
 }
 
+/** What a device that already held the account has in its own records. */
+export type DeviceCopy = { contacts: Contact[]; groups: Group[]; blocked: string[]; ai: AiPermissions; stamps: { sha256: string }[]; ledger: Ledger | null };
+
+/**
+ * The backup of an account being restored on the device that already held it, joined with what the
+ * device has: the backup may be older. Friends, their names, blocks, AI switches and 「読ませない」 each
+ * take the newer of the two ledgers. What neither ledger records stays. When one side has no ledger,
+ * the backup stands (with what only the device has).
+ */
+export function joinDevice<T extends { contacts: Contact[]; groups: Group[]; blocked?: string[]; ai?: AiPermissions; stamps?: { sha256: string }[]; sync?: unknown }>(moved: T, device: DeviceCopy): T {
+  const has = new Set((moved.stamps ?? []).map((s) => s.sha256));
+  const stamps = [...device.stamps.filter((s) => !has.has(s.sha256)), ...(moved.stamps ?? [])] as T['stamps'];
+  const base = { ...withDeviceOnly(moved, device), stamps };
+  if (!moved.sync || !device.ledger) return base;
+  const theirs = cleanEntries(moved.sync as Record<string, unknown>);
+  // The recovery code stays the backup's (the 'r' entry).
+  const mine = Object.fromEntries(Object.entries(device.ledger).filter(([key]) => !/^[#r]/.test(key)));
+  const { ledger } = merge(theirs, mine);
+  const backupLists: AccountLists = { contacts: moved.contacts, groups: moved.groups, blocked: moved.blocked ?? [], ai: cleanAiPermissions(moved.ai) };
+  const deviceLists: AccountLists = { contacts: device.contacts, groups: device.groups, blocked: device.blocked, ai: device.ai };
+  // An item with no entry in either ledger counts as the oldest state: any removal wins over it.
+  for (const section of ['c', 'g', 'b', 'a'] as const)
+    for (const [key, v] of Object.entries({ ...flatten(section, backupLists), ...flatten(section, deviceLists) })) ledger[key] ??= { at: BASELINE_AT, v };
+  const union = <I>(mine: I[], listed: I[], id: (i: I) => string) => {
+    const old = new Map(listed.map((i) => [id(i), i]));
+    const have = new Set(mine.map(id));
+    return [...mine.map((i) => ({ ...old.get(id(i)), ...i })), ...listed.filter((i) => !have.has(id(i)))];
+  };
+  const lists = materialize(ledger, {
+    ...backupLists,
+    contacts: union(device.contacts, moved.contacts, (c) => c.pubkey),
+    groups: union(device.groups, moved.groups, (g) => g.id),
+  });
+  return { ...base, contacts: lists.contacts, groups: lists.groups, blocked: lists.blocked, ai: lists.ai, sync: shareable(ledger) };
+}
+
 /** The AI mark setting that a ledger carries (marked for everyone when it says nothing). */
 export function aiMarkFromLedger(ledger: Ledger | null): AiMark {
   const out: AiMark = { all: true, ais: {}, friends: {} };
