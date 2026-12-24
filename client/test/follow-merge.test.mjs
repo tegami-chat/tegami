@@ -16,6 +16,7 @@ export async function resolve(spec, ctx, next) {
 );
 
 const { movedContacts } = await import('../src/lib/move.ts');
+const { joinDeleted } = await import('../src/lib/history.ts');
 
 // A friend's move accepted in another tab: only that row is taken.
 const mine = [{ pubkey: 'old', name: 'Old' }, { pubkey: 'b', name: 'renamed here, not written yet' }, { pubkey: 'added', name: 'new' }];
@@ -28,3 +29,7 @@ assert.deepEqual(movedContacts(mine, [], 'old', 'new'), mine);
 assert.deepEqual(movedContacts([mine[1]], stored, 'old', 'new'), [mine[1]]);
 console.log('ok   only the row of the friend who moved is taken from what is stored');
 
+// Over the limit, what was deleted here last stays: what only the other tab has goes before it.
+assert.deepEqual(joinDeleted(['a', 'b', 'c'], [['x', 'a'], ['y']], 4), ['y', 'a', 'b', 'c']);
+assert.deepEqual(joinDeleted(['b', 'c'], [['a', 'b'], ['a']], 10), ['a', 'b', 'c']);
+console.log('ok   ids deleted here are not pushed out by those of another tab');

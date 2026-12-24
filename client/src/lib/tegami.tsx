@@ -99,7 +99,7 @@ import { checkAtRest, closeAtRest, flushAtRest, heldText, holdAtRest, openAtRest
 import { replaceAiPermissions, useAiPermissionsNow } from './ai-permissions';
 import { adoptChatDefaults, chatDefaultsDone, freezeBeforeAccountChange, migrateChatDefaults } from './ai-chat-defaults';
 import { chatReadTable, onChatReadChanged, replaceChatReadTable } from './ai-optout';
-import { downloadHistory, uploadHistory } from './history';
+import { downloadHistory, joinDeleted, uploadHistory } from './history';
 import {
   ACCOUNT_SYNC_KIND,
   SYNC_RESEND_SECONDS,
@@ -1032,14 +1032,13 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       const theirs = [await before, await read()];
       if (!scope.alive()) return;
       let more = false;
-      const deleted = new Set(deletedRef.current);
+      const deleted = joinDeleted(deletedRef.current, theirs.map((t) => t?.deleted ?? []), MAX_DELETED_IDS);
       const cleared = { ...clearedRef.current };
       for (const t of theirs) {
-        for (const id of t?.deleted ?? []) if (!deleted.has(id)) (deleted.add(id), (more = true));
         for (const [room, at] of Object.entries(t?.cleared ?? {})) if (at > (cleared[room] ?? 0)) ((cleared[room] = at), (more = true));
       }
-      if (!more) return;
-      deletedRef.current = new Set([...deleted].slice(-MAX_DELETED_IDS));
+      if (!more && deleted.every((id) => deletedRef.current.has(id))) return;
+      deletedRef.current = new Set(deleted);
       clearedRef.current = cleared;
       write();
       await written(k('deleted'), k('cleared'));
@@ -4217,7 +4216,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       const h = await downloadHistory(refs);      if (!alive) return;
       remove(k('historyPending'));
       for (const [room, at] of Object.entries(h.cleared)) clearedRef.current[room] = Math.max(clearedRef.current[room] ?? 0, at);
-      const deleted = [...new Set([...deletedRef.current, ...h.deleted])].slice(-MAX_DELETED_IDS);
+      const deleted = joinDeleted(deletedRef.current, [h.deleted], MAX_DELETED_IDS);
       deletedRef.current = new Set(deleted);
       const erasedStored = saveErased();
       const gone = (m: Message) => deletedRef.current.has(m.id) || m.at <= (clearedRef.current[m.peer] ?? 0);
