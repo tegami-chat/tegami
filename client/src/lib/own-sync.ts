@@ -175,7 +175,7 @@ export function materialize(ledger: Ledger, current: AccountLists): AccountLists
       .sort((x, y) => x[1].at - y[1].at);
   const contactValues = new Map(live('c:').map(([key, e]) => [key.slice(2), e.v as { n: string; p?: string; m?: string; y?: 1 }]));
   const contacts: Contact[] = [];
-  const contactOf = (pubkey: string, v: { n: string; p?: string; m?: string; y?: 1 }, avatar?: Contact['avatar'], noai?: true, owner?: Contact['owner'], self?: Contact['self'], profileName?: string, since?: number): Contact => ({
+  const contactOf = (pubkey: string, v: { n: string; p?: string; m?: string; y?: 1 }, avatar?: Contact['avatar'], noai?: true, owner?: Contact['owner'], self?: Contact['self'], profileName?: string, since?: number, about?: Contact['about']): Contact => ({
     pubkey,
     name: v.n,
     ...(since ? { since } : {}),
@@ -186,11 +186,12 @@ export function materialize(ledger: Ledger, current: AccountLists): AccountLists
     ...(noai ? { noai } : {}),
     ...(owner ? { owner } : {}),
     ...(self ? { self } : {}),
+    ...(about ? { about } : {}),
   });
   for (const c of current.contacts) {
     const v = contactValues.get(c.pubkey);
     if (!v) continue;
-    contacts.push(contactOf(c.pubkey, v, c.avatar, c.noai, c.owner, c.self, c.profileName, c.since));
+    contacts.push(contactOf(c.pubkey, v, c.avatar, c.noai, c.owner, c.self, c.profileName, c.since, c.about));
     contactValues.delete(c.pubkey);
   }
   // A friend added on another device carries no time of adding: the time of its entry is the time of

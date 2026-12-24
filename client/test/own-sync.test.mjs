@@ -438,4 +438,18 @@ test('taking back a backup with no ledger on one side: blocks of both, and each 
   }
 });
 
+test('taking back a backup: every field of a friend and of a group stays', () => {
+  const file = { url: 'u', sha256: 's' };
+  const friend = { pubkey: X, name: 'えっくす', profileName: 'p', model: 'm', avatar: file, mine: true, noai: true, owner: { by: Y }, self: { model: 'm' }, about: { provider: 'p' }, since: 5 };
+  const group = { id: `${X},${Y}`, name: 'ぐる', members: [X, Y], mode: 'open', admins: [X], avatar: file, v: 2, vid: 'i', since: 3, past: [Z], left: true, note: 'n' };
+  const then = lists({ contacts: [friend], groups: [group] });
+  const ledger = all(null, then, 1000);
+  const moved = { contacts: [friend], groups: [group], blocked: [], ai: EMPTY_AI, sync: S.ledgerForBundle(ledger) };
+  const got = S.joinDevice(moved, { ...then, stamps: [], ledger });
+  assert.deepEqual(got.contacts, [friend]);
+  assert.deepEqual(got.groups, [group]);
+  // The same when a change of another device is merged in.
+  assert.deepEqual(S.materialize(ledger, then).contacts, [friend]);
+});
+
 console.log(`${n} passed`);
