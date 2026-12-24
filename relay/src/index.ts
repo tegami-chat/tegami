@@ -125,6 +125,9 @@ const APNS_TOKEN = /^[0-9a-f]{64,200}$/;
 const APNS_TAG = /^[0-9a-f]{32}$/;
 const apnsPair = (b: { apns?: unknown; tag?: unknown }) => typeof b.apns === 'string' && APNS_TOKEN.test(b.apns) && typeof b.tag === 'string' && APNS_TAG.test(b.tag);
 const MAX_EVENT_BYTES = 128 * 1024;
+// A logged-in connection sending more than this in one message is closed. Between the two it only gets a
+// notice.
+const MAX_MESSAGE_BYTES = 1024 * 1024;
 const MAX_SUBS = 20;
 const RETENTION_SECONDS = 30 * 24 * 60 * 60;
 const AUTH_WINDOW_SECONDS = 10 * 60;
@@ -1437,8 +1440,14 @@ export class Relay extends DurableObject<Env> {
 
   async webSocketMessage(ws: WebSocket, data: string | ArrayBuffer) {
     this.tidy();
+    // Measured before decoding.
+    const size = typeof data === 'string' ? data.length : data.byteLength;
+    if (size > MAX_EVENT_BYTES) {
+      const loggedIn = !!(ws.deserializeAttachment() as Attachment)?.pubkey;
+      if (loggedIn && size <= MAX_MESSAGE_BYTES) return this.notice(ws, 'error: message too large');
+      return ws.close(1009, 'message too large');
+    }
     const text = typeof data === 'string' ? data : new TextDecoder().decode(data);
-    if (text.length > MAX_EVENT_BYTES) return this.notice(ws, 'error: message too large');
     let msg: unknown[];
     try {
       msg = JSON.parse(text);
