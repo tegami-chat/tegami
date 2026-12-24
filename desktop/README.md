@@ -85,6 +85,8 @@ Unsigned builds work but Windows SmartScreen and macOS Gatekeeper warn before th
 
 ### Mac: not tried yet
 
+Do not hand out the Mac build until it has been seen to start on a real Mac.
+
 - Touch ID passkeys need Electron's `app.configureWebAuthn` with a keychain access group, which
   needs a signed app with a Team ID (Apple Developer Program). Start with
   `TEGAMI_KEYCHAIN_GROUP=<TEAMID>.chat.tegami.desktop` and add `keychain-access-groups` to

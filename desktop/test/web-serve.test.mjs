@@ -92,6 +92,20 @@ await test('no index.html: a clear error page, not the internet', async () => {
   assert(r.status === 503 && /<title>/.test(await r.text()), `${r.status}`);
 });
 
+await test('no security policy (_headers missing, or without one): the error page, never the web app without it', async () => {
+  for (const [name, headers] of [['bare', null], ['nocsp', '/*\n  X-Content-Type-Options: nosniff\n']]) {
+    const dir = join(root, name);
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'index.html'), '<title>index</title>');
+    writeFileSync(join(dir, 'app.js'), '1');
+    if (headers) writeFileSync(join(dir, '_headers'), headers);
+    for (const path of ['/', '/app.js']) {
+      const r = await handler(dir)(new Request(`https://app.tegami.chat${path}`));
+      assert(r.status === 503 && !(await r.text()).startsWith('file:'), `${name} ${path}: ${r.status}`);
+    }
+  }
+});
+
 rmSync(root, { recursive: true, force: true });
 const failed = results.filter((r) => !r).length;
 console.log(`\n${results.length - failed} passed, ${failed} failed`);

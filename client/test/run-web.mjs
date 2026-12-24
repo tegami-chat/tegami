@@ -1,8 +1,10 @@
 // Runs test/web.test.mjs in parallel groups: builds once, runs the wide and the narrow window,
 // then runs what failed again, one at a time, to tell "sometimes fails" from "really fails".
 //
-// Run:  npm run test:web -- [--wide] [--narrow] [--skip-build] [--workers=N]
-//       ONLY=<part of a name>|<…> npm run test:web
+// Run in client/ (not an npm script: the scripts in package.json are part of the native fingerprint,
+// so changing them would keep updates from reaching the iPhone build already out):
+//       node test/run-web.mjs [--wide] [--narrow] [--skip-build] [--workers=N]
+//       ONLY=<part of a name>|<…> node test/run-web.mjs
 // Exit code 0: nothing failed, or everything that failed is in known-failures.json with the same kind.
 
 import { spawn, spawnSync } from 'node:child_process';

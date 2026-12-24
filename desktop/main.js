@@ -23,14 +23,17 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { Gateways } = require('./gateways');
 const { setupAi, makeAiView } = require('./ai-main');
+const removal = require('./removal');
 const { makeWebHandler, readHeaders } = require('./web-serve');
 const { makeOldTasks, realRun } = require('./old-tasks');
 const { startUpdates } = require('./updater');
 const { startsAtLogin, setStartsAtLogin } = require('./login-item');
 const { makeQuit } = require('./quit');
+const { testSettings } = require('./test-settings');
 
 const APP_URL = new URL('https://app.tegami.chat/');
 const ORIGIN = APP_URL.origin;
+const testing = testSettings(app.isPackaged, process.env);
 const JA = () => app.getLocale().startsWith('ja');
 const T = {
   open: () => (JA() ? 'Tegamiを開く' : 'Open Tegami'),
@@ -164,6 +167,8 @@ function start() {
   layout();
   for (const e of ['resize', 'maximize', 'unmaximize', 'restore', 'enter-full-screen', 'leave-full-screen']) win.on(e, layout);
 
+  for (const e of ['show', 'hide', 'minimize', 'restore']) win.on(e, tellSeen);
+
   win.on('focus', () => {
     win.flashFrame(false);
   });
@@ -207,7 +212,7 @@ function start() {
 
 /** Answers app.tegami.chat from the web app's files (web/ next to the app) on this session. */
 function installWeb(ses) {
-  const webDir = process.env.TEGAMI_WEB_DIR || (app.isPackaged ? path.join(process.resourcesPath, 'web') : path.join(__dirname, 'web'));
+  const webDir = testing.webDir || (app.isPackaged ? path.join(process.resourcesPath, 'web') : path.join(__dirname, 'web'));
   const headers = readHeaders(webDir);
   // Tests build the web app for a relay on this PC (ws://localhost): the same policy, plus that.
   if (seen && headers['content-security-policy']) headers['content-security-policy'] = headers['content-security-policy'].replace('connect-src ', 'connect-src ws://localhost:* http://localhost:* ');
@@ -264,6 +269,18 @@ function layout() {
 }
 
 let railTold = null; // what the AI screen and the account views were last told, to tell only changes
+let seenTold = null; // the same for "someone can see the AI screen"
+
+/** True when the AI screen shows: chosen, and the window neither in the tray nor minimised. */
+const aiSeen = () => !!aiView && selected === 'ai' && !!win && win.isVisible() && !win.isMinimized();
+
+/** The AI screen asks about its friends only while it can be seen (a hidden view still counts as visible to its page). */
+function tellSeen() {
+  const on = aiSeen();
+  if (on === seenTold || !aiView || aiView.webContents.isDestroyed()) return;
+  seenTold = on;
+  aiView.webContents.send('ai:seen', on);
+}
 
 /** Which views show: the AI screen over the right of the rail (the account view stays under it), or over everything when narrow. */
 function applyVisibility() {
@@ -276,6 +293,7 @@ function applyVisibility() {
   // fills the window and would cover the AI screen. Adding a child again moves it to the top.
   if (ai && win.contentView.children.at(-1) !== aiView) win.contentView.addChildView(aiView);
   aiView.setVisible(ai);
+  tellSeen();
   const told = `${ai}:${beside}:${!!aiRect}`;
   if (told === railTold) return;
   railTold = told;
@@ -447,6 +465,10 @@ function registerIpc(ses) {
     if (e.sender !== aiView?.webContents || !String(e.senderFrame?.url).startsWith('file://')) throw new Error('refused');
     return selected === 'ai' && (!!aiRect || railVisible());
   });
+  ipcMain.handle('ai:seen-get', (e) => {
+    if (e.sender !== aiView?.webContents || !String(e.senderFrame?.url).startsWith('file://')) throw new Error('refused');
+    return aiSeen();
+  });
   ipcMain.handle('desktop:ai-warning-get', (e) => {
     fromAccountView(e);
     return railInfo.trouble;
@@ -531,7 +553,7 @@ const agentsRoot = () => process.env.TEGAMI_AGENTS_ROOT || path.join(os.homedir(
 let agentMods = null;
 /** The agent's modules (ES modules, loaded the first time they are needed). */
 function agent() {
-  agentMods ??= Promise.all(['friends.mjs', 'discover.mjs', 'qr.mjs'].map((f) => import(pathToFileURL(path.join(agentDir(), f)).href))).then(([friends, discover, qr]) => ({ friends, discover, qr }));
+  agentMods ??= Promise.all(['friends.mjs', 'discover.mjs', 'qr.mjs', 'backends.mjs', 'about.mjs', 'vault.mjs'].map((f) => import(pathToFileURL(path.join(agentDir(), f)).href))).then(([friends, discover, qr, backends, about, vault]) => ({ friends, discover, qr, backends, about, vault }));
   return agentMods;
 }
 
@@ -563,6 +585,7 @@ async function startAi() {
   aiApi = setupAi({
     app, dialog, ipcMain, nativeImage, shell, view: aiView, parent: () => win, gateways, agent, oldTasks,
     loginChanged: refreshTray,
+    agentsRoot,
     logFor: (id) => path.join(agentsRoot(), id, 'watch.log'),
     openLink: openConnectLink,
     account: openAccount,
@@ -570,6 +593,7 @@ async function startAi() {
   });
   if (seen) {
     seen.gateways = gateways;
+    seen.quitFlow = quitFlow;
   }
   startFriends();
   refreshTray();
@@ -604,15 +628,23 @@ function watchTrouble(id, status) {
   }
 }
 
+/** `promise`, or an error when it has not answered in `ms`. */
+function within(promise, ms) {
+  let timer;
+  return Promise.race([promise, new Promise((_, reject) => (timer = setTimeout(reject, ms, new Error('no answer'))))]).finally(() => clearTimeout(timer));
+}
+
 /**
  * The account the Tegami window has open: its name and its key (its list of accounts is in the page's own
- * storage, and keeps both also while the account is locked). Empty strings when nothing is known.
+ * storage, and keeps both also while the account is locked). Empty strings when nothing is known; an error
+ * when the window does not answer, which says nothing about the account.
  */
 async function openAccount() {
   const v = (shownId !== null ? accountViews.get(shownId) : null) ?? web;
   if (!v || v.webContents.isDestroyed()) return { name: '', pubkey: '' };
+  // A page that cannot be read (between two pages) gives nothing; a busy one never answers.
+  const raw = await within(v.webContents.executeJavaScript("localStorage.getItem('tegami.accounts')").catch(() => null), 2_000);
   try {
-    const raw = await v.webContents.executeJavaScript("localStorage.getItem('tegami.accounts')");
     const index = JSON.parse(raw ?? 'null');
     const a = index?.list?.find((x) => x.id === (shownId ?? index.current));
     return { name: String(a?.name ?? ''), pubkey: /^[0-9a-f]{64}$/.test(String(a?.pubkey)) ? a.pubkey : '' };
@@ -644,7 +676,7 @@ const quitFlow = makeQuit({
   quit: () => app.quit(),
   install: () => updates.restart(),
   setQuitting: (value) => (quitting = value),
-  resume: startFriends,
+  resume: (ids) => gateways?.resume(ids, friendList().map((f) => f.id)),
 });
 app.on('before-quit', (e) => quitFlow.beforeQuit(e));
 
@@ -654,7 +686,7 @@ function countFrom(title) {
 }
 
 /** Tests read what the shell did (TEGAMI_TEST=1 only). */
-const seen = process.env.TEGAMI_TEST ? (globalThis.__tegami = { notes: 0, badge: 0 }) : null;
+const seen = testing.test ? (globalThis.__tegami = { notes: 0, badge: 0 }) : null;
 
 function onUnread(n) {
   const more = n > unread;
@@ -767,11 +799,11 @@ function aiItems() {
 
 /** The AI friends for the tray menu (read from the folders, once the agent's modules are loaded). */
 function friendList() {
-  return agentNow ? agentNow.friends.listFriends() : [];
+  return agentNow ? removal.listed(agentNow.friends) : [];
 }
 
-app.on('before-quit', () => {
-  quitting = true;
+app.on('before-quit', (e) => {
+  if (!e.defaultPrevented) quitting = true; // one that was held back or turned down leaves the window as it was
 });
 app.on('activate', show); // macOS: clicking the Dock icon brings the window back.
 app.on('window-all-closed', () => {}); // stay in the tray

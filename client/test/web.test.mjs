@@ -5,7 +5,7 @@
 // that the virtual authenticator cannot imitate (a password manager that returns no
 // PRF result, a cancelled prompt) is reproduced by wrapping navigator.credentials.
 //
-// Run:  npm run test:web        (test/run-web.mjs: one build, both widths, in parallel groups)
+// Run:  node test/run-web.mjs   (one build, both widths, in parallel groups)
 //       node test/web.test.mjs [--narrow] [--skip-build]   (one group, in order)
 // Env:  ONLY=<part of a name>|<…>   only the matching tests
 //       ONLY_EXACT=<JSON array>     only the tests with exactly these names

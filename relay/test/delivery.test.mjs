@@ -161,6 +161,16 @@ check('the number holds right after that', h[4].closed === 4009 && h.slice(1, 4)
 const other = await connect((await member()).sk, { conns: 3 });
 check('other keys are not touched', other.closed === null && h.slice(1, 4).every((c) => c.closed === null));
 
+// A connection that closed is not counted.
+const june = await member();
+const j = [];
+for (let i = 0; i < 3; i++) j.push(await connect(june.sk, { conns: 3 }));
+j[0].ws.close();
+await pause(500);
+j.push(await connect(june.sk, { conns: 3 }));
+await pause(500);
+check('a closed connection makes room', j.slice(1).every((c) => c.closed === null));
+
 // Reconnecting.
 const ivy = await member();
 let answered = 0;

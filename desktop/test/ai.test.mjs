@@ -38,14 +38,32 @@ const assert = (c, m) => {
   if (!c) throw new Error(m);
 };
 const results = [];
+const STARTED = Date.now();
+const at = () => `${((Date.now() - STARTED) / 1000).toFixed(1)}s`;
 async function test(name, fn) {
+  const from = Date.now();
+  const took = () => `[${at()}, ${((Date.now() - from) / 1000).toFixed(1)}s]`;
   try {
     await fn();
     results.push(true);
-    console.log(`ok   ${name}`);
+    console.log(`ok   ${name} ${took()}`);
   } catch (e) {
     results.push(false);
-    console.log(`FAIL ${name}\n     ${e.message}`);
+    console.log(`FAIL ${name} ${took()}\n     ${e.message}`);
+  }
+}
+
+async function tellsBroken() {
+  const { loadBackend } = await import('../../agent/backends.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'tegami-broken-'));
+  writeFileSync(join(dir, 'backend.json'), '{ broken');
+  try {
+    loadBackend(dir);
+    return false;
+  } catch {
+    return true;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -53,6 +71,7 @@ async function main() {
   const relay = spawn(process.execPath, ['dev/relay.mjs'], { cwd: CLIENT, env: { ...process.env, PORT: String(RELAY_PORT) }, stdio: 'ignore' });
   await until(async () => (await fetch(`http://localhost:${RELAY_PORT}/`).catch(() => null))?.ok, 'relay did not start', 10000);
   writeFileSync(join(WEB, 'index.html'), '<!doctype html><title>Tegami</title><body>blank');
+  writeFileSync(join(WEB, '_headers'), "/*\n  Content-Security-Policy: default-src 'self'; connect-src 'self'\n");
   const app = await _electron.launch({
     executablePath: electronPath,
     args: [ROOT, '--hidden', `--user-data-dir=${USER_DATA}`],
@@ -312,6 +331,27 @@ async function main() {
       await until(async () => (await page.locator('.item[data-id]', { hasText: 'Kodo' }).count()) === 0, 'Kodo stayed');
     });
 
+    await test('a removal that leaves files behind says so above the list (the friend itself is gone from it)', async () => {
+      const made = await page.evaluate(() => window.tegamiAi.create({ name: 'Nokori', backend: { type: 'codex' } }));
+      assert(made.ok, JSON.stringify(made));
+      await page.evaluate((id) => window.tegamiAi.stop({ id }), made.id);
+      await app.evaluate(() => {
+        const fs = process.mainModule.require('node:fs');
+        const real = (globalThis.__exists = fs.existsSync);
+        fs.existsSync = (p) => String(p).includes('removing--') || real(p); // as if a file could not be deleted
+        globalThis.__tegami.confirm = true;
+      });
+      try {
+        await (await open('Nokori')).locator('[data-act=remove]').click();
+        await page.locator('#notice').filter({ hasText: '一部のファイルを消せませんでした' }).waitFor({ timeout: 8000 });
+        assert((await page.locator('.item[data-id]', { hasText: 'Nokori' }).count()) === 0, 'it is still listed');
+      } finally {
+        await app.evaluate(() => {
+          process.mainModule.require('node:fs').existsSync = globalThis.__exists;
+        });
+      }
+    });
+
     await test('"Tegamiでつなぐ" says which account it connects as (the account open in the window), and says nothing with none', async () => {
       const main = webPage();
       const keep = await main.evaluate(() => localStorage.getItem('tegami.accounts'));
@@ -334,6 +374,19 @@ async function main() {
       writeFileSync(join(AGENTS, 'ichi', 'owner-card.json'), JSON.stringify({ at: 1, card }));
       await main.evaluate((pk) => localStorage.setItem('tegami.accounts', JSON.stringify({ v: 1, current: 'a', list: [{ id: 'a', name: 'テストA', pubkey: pk }] })), me);
       await (await open('Ichi')).locator('[data-connected]').filter({ hasText: 'テストAとつながっています' }).waitFor();
+      // A window too busy to answer says nothing about the account: the screen keeps what it knew.
+      await app.evaluate(() => {
+        globalThis.__tegami.views().web.webContents.executeJavaScript = () => new Promise(() => {});
+      });
+      try {
+        await wait(5000);
+        const side = await open('Ichi');
+        assert((await side.locator('[data-connected]').count()) === 1 && (await side.locator('[data-act=connect]').count()) === 0, 'it offers to connect again');
+      } finally {
+        await app.evaluate(() => {
+          delete globalThis.__tegami.views().web.webContents.executeJavaScript;
+        });
+      }
       assert((await (await open('Ichi')).locator('[data-act=connect]').count()) === 0, 'the connect button stayed');
       await page.evaluate(() => document.getElementById('pane').scrollTo(0, 0));
       await wait(300);
@@ -456,6 +509,260 @@ async function main() {
       await until(async () => (await webPage().evaluate(() => window.__warn)) === true, 'the web app was not told about the trouble', 5000);
     });
 
+    await test('a friend with no kind of AI (its setting cannot be read): the row says to choose again, with no "sign in"', async () => {
+      await app.evaluate(({ ipcMain }) => {
+        const real = (globalThis.__friends = ipcMain._invokeHandlers.get('ai:friends'));
+        ipcMain._invokeHandlers.set('ai:friends', async (...a) => {
+          const r = await real(...a);
+          return { ...r, list: r.list.map((f) => ({ ...f, backend: '', login: 'broken' })) };
+        });
+      });
+      const says = '設定が読めません。使うAIを選び直してください。';
+      try {
+        await page.locator('.item[data-id] .sub', { hasText: says }).first().waitFor({ timeout: 8000 });
+        const side = await open('Ichi');
+        assert((await side.locator('.status.out').innerText()) === says, 'the right side does not say so');
+        assert((await side.locator('[data-act=login]').count()) === 0, 'a "sign in" button');
+        assert((await side.locator('[data-act=stop], [data-act=start]').count()) === 1, 'no stop or start');
+        await shot('12_設定が読めない');
+        // The words open the choice of the AI: the same rows as for a new friend.
+        assert((await side.locator('[data-chooser]').count()) === 0, 'the choice is open before it was asked for');
+        await side.locator('[data-act=choose-ai]').click();
+        await side.locator('[data-chooser] input[value=command]').waitFor({ timeout: 8000 });
+        await side.locator('[data-chooser] input[value=command]').check();
+        await side.locator('[data-chooser] [data-field=run]').fill('node never.mjs');
+        const file = join(AGENTS, await side.getAttribute('data-id'), 'backend.json');
+        const before = readFileSync(file, 'utf8');
+        // This friend's setting can be read (only the list was made to say otherwise): nothing is written.
+        await side.locator('[data-act=save-ai]').click();
+        await until(async () => (await page.locator('#detail [data-act=save-ai]').count()) === 0, 'the choice stayed open', 8000);
+        assert(readFileSync(file, 'utf8') === before, 'a setting that can be read was written over');
+      } finally {
+        await app.evaluate(({ ipcMain }) => ipcMain._invokeHandlers.set('ai:friends', globalThis.__friends));
+      }
+      await until(async () => (await page.locator('.item[data-id] .sub', { hasText: says }).count()) === 0, 'it stayed');
+      assert((await page.locator('#detail [data-act=choose-ai], #detail [data-chooser]').count()) === 0, 'the choice is offered for a setting that reads');
+    });
+
+    // With an agent that tells a broken setting apart (not every version does), the whole way, on the real files.
+    if (await tellsBroken()) {
+      await test('a broken backend.json: the AI is chosen again, the notice goes, and no other file changes', async () => {
+        const says = '設定が読めません。使うAIを選び直してください。';
+        await page.reload(); // nothing left on the screen from the tests before
+        await page.waitForSelector('.item[data-id]');
+        const top = () => page.locator('#pane').evaluate((n) => (n.scrollTop = 0));
+        const side = await open('Ichi');
+        const dir = join(AGENTS, await side.getAttribute('data-id'));
+        writeFileSync(join(dir, 'backend.json'), '{ broken');
+        await side.locator('.status.out', { hasText: says }).waitFor({ timeout: 8000 });
+        await top();
+        await shot('choose-1');
+        const kept = () => Object.fromEntries(['key.json', 'profile.json', 'owner-card.json', 'contacts.json', 'messages.json', 'history.json', 'instructions.md'].map((f) => [f, existsSync(join(dir, f)) ? readFileSync(join(dir, f), 'base64') : null]));
+        const before = kept();
+        await side.locator('[data-act=choose-ai]').click();
+        await side.locator('[data-chooser] input[value=command]').check();
+        await side.locator('[data-chooser] [data-field=run]').fill(`node "${ECHO}"`);
+        await top();
+        await shot('choose-2');
+        await side.locator('[data-chooser] [data-act=save-ai]').click();
+        await until(async () => (await page.locator('.item[data-id] .sub', { hasText: says }).count()) === 0 && (await page.locator('#detail [data-chooser]').count()) === 0, 'the notice stayed', 8000);
+        await top();
+        await shot('choose-3');
+        assert(JSON.parse(readFileSync(join(dir, 'backend.json'), 'utf8')).run === `node "${ECHO}"`, 'not saved');
+        assert(JSON.stringify(kept()) === JSON.stringify(before), 'another file changed');
+      });
+    }
+
+    // The next two look at the screen alone: what the app is asked is kept, nothing is made or saved.
+    const stubbed = async (fn) => {
+      await app.evaluate(({ ipcMain }) => {
+        const h = ipcMain._invokeHandlers;
+        const real = Object.fromEntries(['ai:discover', 'ai:friends', 'ai:create', 'ai:choose'].map((k) => [k, h.get(k)]));
+        const st = (globalThis.__stub = { real, models: ['m-a', 'm-b'], more: {}, fail: 0, broken: false, asked: [] });
+        const listed = (id, name, more) => ({ id, name, found: true, loggedIn: true, ...more, ...st.more[id] });
+        h.set('ai:discover', async () => (st.fail && st.fail-- ? { ok: false, error: 'stub: the look failed' } : { ok: true, list: [listed('claude-code', 'Claude Code'), listed('codex', 'Codex'), listed('ollama', 'Ollama', { models: st.models })] }));
+        h.set('ai:friends', async (...a) => {
+          const r = await real['ai:friends'](...a);
+          return st.broken ? { ...r, list: r.list.map((f) => ({ ...f, backend: '', login: 'broken' })) } : r;
+        });
+        for (const k of ['ai:create', 'ai:choose']) h.set(k, async (e, arg) => (st.asked.push(arg), { ok: false, error: 'stub' }));
+      });
+      try {
+        await page.reload();
+        await page.waitForSelector('.item[data-id]');
+        await fn((values) => app.evaluate((_, v) => Object.assign(globalThis.__stub, v), values));
+      } finally {
+        await app.evaluate(({ ipcMain }) => {
+          for (const [k, v] of Object.entries(globalThis.__stub.real)) ipcMain._invokeHandlers.set(k, v);
+        });
+        await page.reload();
+        await page.waitForSelector('.item[data-id]');
+      }
+    };
+    const asked = () => app.evaluate(() => globalThis.__stub.asked.at(-1));
+
+    for (const [where, openIt, root, again, saveIt] of [
+      ['the screen that makes a friend', async () => page.click('#addBtn'), '#add', '#rescan', '#make'],
+      ['the choice made again', async (stub) => (await stub({ broken: true }), await (await open('Ichi')).locator('[data-act=choose-ai]').click()), '#detail [data-chooser]', '[data-act=rescan-again]', '[data-act=save-ai]'],
+    ]) {
+      await test(`"look again" on ${where}: what was typed is still in the fields, and is what is saved`, async () => {
+        await stubbed(async (stub) => {
+          await openIt(stub);
+          const at = (s) => page.locator(`${root} ${s}`);
+          const field = (n) => at(`[data-field="${n}"]`);
+          await at('select').selectOption('m-b');
+          await field('model-openai').fill('model-typed');
+          await field('key-openai').fill('key-typed');
+          await field('run').fill('node typed.mjs');
+          await field('arg').check();
+          await at('input[type=radio][value=openai]').check();
+          const lookAgain = async () => {
+            await field('run').evaluate((n) => (n.dataset.old = '1'));
+            await at(again).click();
+            await until(async () => (await at('[data-old]').count()) === 0, 'the rows were not made anew');
+          };
+          await lookAgain();
+          assert((await field('model-openai').inputValue()) === 'model-typed', 'the model name is not shown');
+          assert((await field('key-openai').inputValue()) === 'key-typed', 'the key is not in its field');
+          assert((await field('run').inputValue()) === 'node typed.mjs', 'the command is not shown');
+          assert(await field('arg').isChecked(), 'the check is gone');
+          assert((await at('select').inputValue()) === 'm-b', 'the Ollama model chosen');
+          await at(saveIt).click();
+          await until(async () => !!(await asked()), 'nothing asked');
+          let got = await asked();
+          assert(got.backend.type === 'openai' && got.backend.model === 'model-typed' && got.apiKey === 'key-typed', 'not what is shown (openai)');
+          await at('input[type=radio][value=command]').check();
+          await lookAgain();
+          await at(saveIt).click();
+          await until(async () => (await asked()).backend.type === 'command', 'the command was not asked');
+          got = await asked();
+          assert(got.backend.run === 'node typed.mjs' && got.backend.promptArg === true, 'not what is shown (command)');
+          // The model chosen is gone from the list: the first one is shown, and is the one saved.
+          await stub({ models: ['m-c', 'm-d'] });
+          await at('input[type=radio][value=ollama]').check();
+          await lookAgain();
+          assert((await at('select').inputValue()) === 'm-c', 'not the first model');
+          await at(saveIt).click();
+          await until(async () => (await asked()).backend.type === 'ollama', 'ollama was not asked');
+          assert((await asked()).backend.model === 'm-c', 'another model than the one shown');
+        });
+      });
+
+      await test(`the AI chosen has no row any more on ${where}: what is not shown is not saved`, async () => {
+        await stubbed(async (stub) => {
+          await openIt(stub);
+          const at = (s) => page.locator(`${root} ${s}`);
+          const radio = (v) => at(`input[type=radio][value=${v}]`);
+          const checked = () => at('input[type=radio]:checked').evaluateAll((all) => all.map((n) => n.value));
+          const lookAgain = async (more) => {
+            await stub({ more });
+            await radio('command').evaluate((n) => (n.dataset.old = '1'));
+            await at(again).click();
+            await until(async () => (await at('[data-old]').count()) === 0, 'the rows were not made anew');
+          };
+          const name = () => (root === '#add' ? page.inputValue('#nameInput') : null);
+          await radio('codex').check();
+          await radio('claude-code').check();
+          // Signed out: the automatic choice is made again, and is what is shown and saved.
+          await lookAgain({ 'claude-code': { loggedIn: false } });
+          assert(String(await checked()) === 'codex', `shown as chosen: ${await checked()}`);
+          if (root === '#add') assert((await name()) === 'Codex', `the name suggested: ${await name()}`);
+          await at(saveIt).click();
+          await until(async () => !!(await asked()), 'nothing asked');
+          assert((await asked()).backend.type === 'codex', `asked for ${(await asked()).backend.type}`);
+          // Ollama chosen, then gone, with no other to choose by itself: nothing is chosen, nothing is saved.
+          await radio('ollama').check();
+          await lookAgain({ 'claude-code': { found: false }, codex: { loggedIn: false }, ollama: { found: false } });
+          assert(String(await checked()) === '', `shown as chosen: ${await checked()}`);
+          if (root === '#add') assert((await name()) === '', `the name of an AI that is gone stayed: ${await name()}`);
+          await stub({ asked: [] });
+          await at(saveIt).click();
+          await wait(500);
+          assert(!(await asked()), 'something not shown was asked for');
+          if (root !== '#add') return;
+          // A typed name is not changed.
+          await lookAgain({});
+          await radio('codex').check();
+          await page.fill('#nameInput', 'Typed');
+          await lookAgain({ codex: { found: false }, 'claude-code': { found: false }, ollama: { found: false } });
+          assert((await name()) === 'Typed', `the typed name changed: ${await name()}`);
+        });
+      });
+
+      await test(`a look for the AIs that fails once on ${where}: the words and "look again" are shown`, async () => {
+        await stubbed(async (stub) => {
+          await stub({ fail: 1 });
+          if (where === 'the screen that makes a friend') {
+            await page.reload(); // the screen looks once as it loads
+            await page.waitForSelector('.item[data-id]');
+          }
+          await openIt(stub);
+          await page.locator(root, { hasText: 'stub: the look failed' }).waitFor({ timeout: 5000 });
+          await page.locator(`${root} ${again}`).click({ timeout: 5000 });
+          await page.locator(`${root} input[type=radio][value=command]`).waitFor({ timeout: 5000 });
+          assert(!(await page.locator(root, { hasText: 'stub: the look failed' }).count()), 'the words of the failure stayed');
+        });
+      });
+    }
+
+    await test('a slow answer of the app is waited for: the screen does not ask again on top of it', async () => {
+      await app.evaluate(({ ipcMain }) => {
+        const real = (globalThis.__friends = ipcMain._invokeHandlers.get('ai:friends'));
+        const st = (globalThis.__asked = { now: 0, most: 0, total: 0 });
+        ipcMain._invokeHandlers.set('ai:friends', async (...a) => {
+          st.most = Math.max(st.most, ++st.now);
+          st.total++;
+          await new Promise((r) => setTimeout(r, 5000));
+          try {
+            return await real(...a);
+          } finally {
+            st.now--;
+          }
+        });
+      });
+      await wait(9000);
+      const st = await app.evaluate(({ ipcMain }) => (ipcMain._invokeHandlers.set('ai:friends', globalThis.__friends), globalThis.__asked));
+      assert(st.total >= 1 && st.most === 1, `${st.most} questions at once`);
+    });
+
+    await test('a question the app never answers: the screen goes on, and the late answer replaces nothing', async () => {
+      const file = join(AGENTS, 'ichi', 'profile.json');
+      const before = readFileSync(file, 'utf8');
+      await app.evaluate(() => {
+        const st = globalThis.__tegami;
+        st.realRun = st.run;
+        st.run = () => new Promise((r) => (st.late = r)); // the list of old tasks does not come back
+      });
+      await wait(2500);
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(before), name: 'Ichiro' }));
+      try {
+        await until(async () => (await page.locator('.item[data-id]', { hasText: 'Ichiro' }).count()) === 1, 'the screen stopped asking', 30000);
+      } finally {
+        await app.evaluate(() => {
+          const st = globalThis.__tegami;
+          st.run = st.realRun;
+          st.late?.({ ok: true, out: '"\\Tegami agent ichi","N/A","Ready"\r\n' });
+        });
+        writeFileSync(file, before);
+      }
+      await wait(2500);
+      assert(!(await page.locator('[data-old-tasks]').count()), 'the late answer was drawn');
+    });
+
+    await test('an account window that does not answer: the AI screen is told so, not that there is no account', async () => {
+      await app.evaluate(() => {
+        globalThis.__tegami.views().web.webContents.executeJavaScript = () => new Promise(() => {});
+      });
+      try {
+        const got = await Promise.race([page.evaluate(() => window.tegamiAi.account()), wait(6000).then(() => 'no answer')]);
+        assert(got !== 'no answer' && got.ok === false, JSON.stringify(got));
+      } finally {
+        await app.evaluate(() => {
+          delete globalThis.__tegami.views().web.webContents.executeJavaScript;
+        });
+      }
+    });
+
     if (process.env.REAL) {
       await test('REAL: Claude Code and Codex on this PC, each made a friend and asked once', async () => {
         for (const [kind, name] of [['claude-code', 'RealClaude'], ['codex', 'RealCodex']]) {
@@ -476,6 +783,65 @@ async function main() {
         await shot('03_実物');
       });
     }
+
+    await test('an installer that does not start (none here): the AI friends that were running run again, only those', async () => {
+      const file = join(AGENTS, 'ichi', 'shell.json');
+      const before = readFileSync(file, 'utf8');
+      const after = async (autostart, running) => {
+        writeFileSync(file, JSON.stringify({ ...JSON.parse(before), autostart }));
+        return app.evaluate(async (_, running) => {
+          const { gateways, quitFlow } = globalThis.__tegami;
+          if (running) gateways.start('ichi');
+          else await gateways.stop('ichi');
+          await quitFlow.restart(); // there is no updater in a test, so the install fails
+          return gateways.statusOf('ichi');
+        }, running);
+      };
+      try {
+        const stopped = await after(true, false);
+        assert(stopped === 'stopped', `it was stopped by the person, and is ${stopped}`);
+        const run = await after(false, true);
+        assert(run === 'running', `it was running (and does not start with the PC), and is ${run}`);
+      } finally {
+        writeFileSync(file, before);
+        await app.evaluate(() => globalThis.__tegami.gateways.start('ichi'));
+      }
+    });
+
+    await test('the screen asks nothing while nobody sees it, and at once when it shows again', async () => {
+      await app.evaluate(({ ipcMain }) => {
+        const counted = (globalThis.__counted = { n: 0, real: ipcMain._invokeHandlers.get('ai:friends') });
+        ipcMain._invokeHandlers.set('ai:friends', (...a) => (counted.n++, counted.real(...a)));
+      });
+      const count = () => app.evaluate(() => globalThis.__counted.n);
+      const quiet = async (how) => {
+        await wait(2500); // a round that was running ends
+        const from = await count();
+        await wait(5000);
+        const asked = (await count()) - from;
+        const seenAs = await app.evaluate(() => globalThis.__tegami.views().ai.webContents.executeJavaScript('document.visibilityState'));
+        assert(asked === 0, `${how}: ${asked} questions in 5 seconds (the page says it is "${seenAs}")`);
+        return count();
+      };
+      const soon = async (from, how) => {
+        await wait(700); // less than the 2 seconds between rounds
+        assert((await count()) > from, `${how}: nothing asked in the first 0.7 seconds`);
+      };
+      try {
+        await app.evaluate(() => globalThis.__tegami.select('ai'));
+        await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0].show());
+        await app.evaluate(() => globalThis.__tegami.select('chats'));
+        let at = await quiet('the chats are shown');
+        await app.evaluate(() => globalThis.__tegami.select('ai'));
+        await soon(at, 'back to the AI screen');
+        await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0].hide());
+        at = await quiet('the window is in the tray');
+        await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0].show());
+        await soon(at, 'the window shows again');
+      } finally {
+        await app.evaluate(({ ipcMain }) => void ipcMain._invokeHandlers.set('ai:friends', globalThis.__counted.real));
+      }
+    });
 
     await test('quitting stops every gateway (no lock left behind)', async () => {
       const pidFile = join(AGENTS, 'ichi', 'watch.pid');

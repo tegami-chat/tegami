@@ -108,7 +108,8 @@ function makeWebHandler({ webDir, host, headers = {}, ja = false, file, other, o
     if (method !== 'GET' && method !== 'HEAD') {
       return new Response('Method Not Allowed', { status: 405, headers: { allow: 'GET, HEAD', 'content-type': 'text/plain' } });
     }
-    if (!isFile(path.join(webDir, 'index.html'))) {
+    // Without its security policy the web app is not served at all.
+    if (!isFile(path.join(webDir, 'index.html')) || !headers['content-security-policy']) {
       return new Response(errorPage(ja), { status: 503, headers: { 'content-type': 'text/html; charset=utf-8' } });
     }
     const r = resolveFile(webDir, url.pathname);
