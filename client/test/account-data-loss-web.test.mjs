@@ -1177,6 +1177,28 @@ async function failedRestore(browser) {
   return { x, p, friend, xPub, fake, marks };
 }
 
+/** 暗号化の前の友だちの一覧だけが残り、鍵の記録が無い端末で、新しいアカウントを作る。 */
+async function newOverPlainLeftover(browser) {
+  const { page } = await newUser(browser);
+  const mark = 'テストまえのともだち';
+  await page.evaluate(
+    ({ pubkey, name }) => localStorage.setItem('tegami.contacts', JSON.stringify([{ pubkey, name }])),
+    { pubkey: getPublicKey(generateSecretKey()), name: mark },
+  );
+  await page.reload();
+  await createPlain(page);
+  await page.reload();
+  await unlockIfAsked(page);
+  await sleep(1500);
+  const names = await page.evaluate(async () => {
+    await __tegamiStore.flush();
+    return { contacts: __tegamiStore.getItem('tegami.contacts') || '', aside: __tegamiStore.getItem('tegami.aside') || '', plain: localStorage.getItem('tegami.aside') };
+  });
+  assert(!names.contacts.includes(mark) && !(await text(page)).includes(mark), '前の友だちが新しいアカウントに出る');
+  assert(names.aside.includes(mark), '前の友だちが退避されていない');
+  assert(names.plain === null, '退避した物が平文で置かれている');
+}
+
 async function newAfterFailedRestore(browser, how) {
   const { x, p, friend, marks } = await failedRestore(browser);
   await p.unroute('**/backup/*');
@@ -1474,6 +1496,7 @@ async function main() {
     await test('5c', '読み直してから作っても同じ', () => newAfterFailedRestore(browser, 'reload'));
     await test('5d', '復元の失敗の後に別のアカウントを受け取っても、前の物が入らない', () => otherAfterFailedRestore(browser));
     await test('5e', '復元の失敗の後に同じアカウントでやり直すと、全部戻る', () => sameAgainAfterFailedRestore(browser));
+    await test('8a', '暗号化の前の友だちの一覧だけが残る端末で作ったアカウントに、前の友だちが出ない', () => newOverPlainLeftover(browser));
     await test('1', '写真を上げている途中で切り替えても、B の保存は変わらず、A の写真は1回だけ届く', () => switchWhileSending(browser, 'upload'));
     await test('1b', '写真を小さくしている途中で切り替えても同じ', () => switchWhileSending(browser, 'shrink'));
     await test('1c', '2つのタブで開いていても、上げている途中の写真は相手に1通だけ届く', () => twoTabs(browser, false));

@@ -92,7 +92,7 @@ import { createDeviceVault, deviceVaultAvailable, openDeviceVault, type DeviceVa
 import { setCrashReports } from './crash';
 import { MAX_FILE_BYTES, deleteStampFile, encryptAndUpload, fileFromRumor, fileTags, forgetFile, isKeptStamp, isStampRumor, keepSent, keepSentHeld, keptFile, findKept, openFile, sealLegacyFiles, shrinkAvatar, shrinkImage, shrinkStamp, uploadStamp, validFileName, validFileRef, type FileRef, copyKept } from './files';
 import { announceOutbox, followNotice, lookBeforeSend, noticeQueue, otherTabsPossible, collectNotices, readCopy, type FollowNotice, type OutboxChange, announcePhoto, backoff, holdLock, leaveSend, judgedNotice, loadOutbox, onPhotoTaken, photoLock, publishKept, publishOne, tooLarge, readyToSend, receiveLateSends, saveOutbox, sendRound, storedBox, takenPhoto, unseenWait, type Outgoing, type PhotoTaken, type Tried, type Unseen, writtenOrLate, storedElsewhere, lateRests, cancelledOf } from './outbox';
-import { isScopeClosed, keyFor, load, openScope, rawOf, save as saveDeviceWide, watchKeySlot, type Scope } from './storage';
+import { isScopeClosed, keyFor, load, openScope, rawOf, save as saveDeviceWide, setAside, watchKeySlot, type Scope } from './storage';
 import { DeviceKeyUnreadable } from './store-names';
 import { moveToDeviceVault, rewriteVaultIfUnchanged, saveKeyRecord } from './key-record';
 import { checkAtRest, closeAtRest, flushAtRest, heldText, holdAtRest, openAtRest, openedOwnRecords, type Held, peekStored, peekStoredLater, readStored, written , cancelledHere, cancelledStored, markCancelled, unmarkCancelled } from './at-rest';
@@ -1665,7 +1665,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   // A new account starts from nothing. A restore that failed on this screen has already put that account's
   // lists on the screen and its plain values on the device (adopt below), and nothing of it may go on.
   // A sealed record that the new key cannot read is removed; what it can read (kept from before
-  // encryption) stays.
+  // encryption) is put aside.
   const startEmpty = useCallback(() => {
     clearShown();
     clearLocal(scope);
@@ -1675,7 +1675,10 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     remove(k('sync'));
     remove(k('syncSent'));
     remove(k('historyPending'));
-    for (const name of ['contacts', 'groups', 'blocked', 'stamps', 'ai.permissions', 'ai.mark', 'noaiChats']) {
+    const lists = ['contacts', 'groups', 'blocked', 'stamps', 'ai.permissions', 'ai.mark', 'noaiChats'];
+    setAside(scope, [...lists, 'messages']);
+    // What the new key cannot read is removed.
+    for (const name of lists) {
       if (rawOf(k(name)) === null) remove(k(name));
     }
     for (const name of ['myName', 'noai', 'ai.stopped', 'ai.chatDefaults', 'stampsAt']) remove(k(name));

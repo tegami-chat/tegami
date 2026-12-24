@@ -66,6 +66,8 @@ export const SEALED_NAMES: readonly string[] = [
   'moves',
   'ai.allowSent',
   'ai.stopTold',
+  // What a new account found under its own names (storage.ts setAside).
+  'aside',
 ];
 const SEALED = new Set(SEALED_NAMES);
 

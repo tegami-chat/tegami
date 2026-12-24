@@ -145,3 +145,18 @@ export function watchKeySlot(scope: Scope) {
     },
   };
 }
+
+/**
+ * What a new account finds under its own names (kept from before encryption) is someone else's: it is put
+ * away under one encrypted name, not removed. Nothing shows it, and it goes when the account is removed.
+ */
+export function setAside(scope: Scope, names: string[]) {
+  const aside = load<Record<string, unknown>>(scope.k('aside'), {});
+  for (const name of names) {
+    const value = load<unknown>(scope.k(name), undefined);
+    if (value === undefined) continue;
+    aside[name in aside ? `${name}@${Date.now()}` : name] = value;
+    scope.save(scope.k('aside'), aside);
+    scope.remove(scope.k(name));
+  }
+}
