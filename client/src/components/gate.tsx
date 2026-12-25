@@ -25,7 +25,7 @@ function isCancel(e: unknown) {
   return e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'AbortError');
 }
 
-const UNREADABLE = 'この端末に保存した内容を読み込めませんでした。もう一度お試しください。';
+const UNREADABLE = 'この端末に保存した内容を読み込めませんでした。もう一度試してください。';
 
 type Moving = { state: 'fetching' } | { state: 'ready'; bundle: Bundle } | { state: 'failed' };
 

@@ -96,7 +96,7 @@ export function AiHome({ othersAi = false }: { othersAi?: boolean }) {
 
       {/* Hidden only when there is no AI of mine (not even the phone AI's key) and nothing is allowed: then there is nothing to stop. */}
       {(mine.length > 0 || phoneKey || level !== 'none' || aiStopped) && (
-        <SettingsSection footer={[failed && AI_SAVE_FAILED, unreached.length > 0 && `${unreached.join('、')}にはまだ届いていません。つながったら送り直します。`]}>
+        <SettingsSection footer={[failed && AI_SAVE_FAILED, unreached.length > 0 && `${unreached.join('、')}に、止める操作がまだ届いていません。つながったら送り直します。`]}>
           {aiStopped ? (
             <ActionRow label="すべての友だちAIを再開する" onPress={() => void resumeAi()} />
           ) : (

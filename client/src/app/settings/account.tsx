@@ -245,7 +245,7 @@ export default function AccountSettings() {
         <LinkRow label="秘密鍵を書き出す" onPress={() => go('/settings/export-key')} />
       </SettingsSection>
 
-      <SettingsSection footer={[deleteFailed && failed('アカウントを削除'), moveFailed && (moveFailed === 'unsent' ? 'まだ送っていないメッセージがあります。送り終わってから、もう一度お試しください。' : failed('引っ越しを始める'))]}>
+      <SettingsSection footer={[deleteFailed && failed('アカウントを削除'), moveFailed && (moveFailed === 'unsent' ? 'まだ送っていないメッセージがあります。送り終わってから、もう一度試してください。' : failed('引っ越しを始める'))]}>
         {inStack ? null : <ActionRow label="ログアウト" danger onPress={() => setLoggingOut(true)} disabled={deleting} />}
         <ActionRow label={moving ? '引っ越しています' : '新しいアカウントに引っ越す'} danger onPress={() => setConfirm('move')} disabled={deleting || moving} />
         <ActionRow label={deleting ? '削除しています' : 'アカウントを削除'} danger onPress={() => setConfirm('everywhere')} disabled={deleting} />

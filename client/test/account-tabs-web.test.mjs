@@ -31,7 +31,7 @@ const RELAY_PORT = Number(process.env.RELAY_PORT || 7497);
 const WEB_PORT = Number(process.env.WEB_PORT || 7498);
 const RELAY = `http://localhost:${RELAY_PORT}`;
 const ORIGIN = `http://localhost:${WEB_PORT}`;
-const UNREADABLE = 'この端末に保存した内容を読み込めませんでした。もう一度お試しください。';
+const UNREADABLE = 'この端末に保存した内容を読み込めませんでした。もう一度試してください。';
 const ONLY = (process.argv.find((a) => a.startsWith('--only='))?.slice(7) ?? '').split(',').filter(Boolean);
 const CHROME =
   process.env.CHROME_PATH ??
