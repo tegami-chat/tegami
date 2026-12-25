@@ -21,6 +21,8 @@ import { DRAFT_DETAIL, OTHERS_WARNING, parseInvite, shortId } from './lib.mjs';
 
 const text = (value) => ({ content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }] });
 
+const NOT_SHOWN = 'Stopped by your owner. Messages are not shown until they resume you.';
+
 export async function startMcp(agent, { check = async () => ({ verdict: 'ASK_OWNER', reason: 'no check was set up' }) } = {}) {
   const server = new McpServer({ name: 'tegami', version: '0.1.0' });
   const nameOf = (pubkey) =>
@@ -29,7 +31,7 @@ export async function startMcp(agent, { check = async () => ({ verdict: 'ASK_OWN
       : (agent.contacts.find((c) => c.pubkey === pubkey)?.name ?? agent.state.peerAis[pubkey]?.name ?? agent.ownerFriends.find((f) => f.pubkey === pubkey)?.name ?? shortId(pubkey));
   // A chat is known when it is with a contact, with another person's AI the owner allowed, or a
   // group whose every member said yes to this AI. Anything else is only counted.
-  const known = (room) => agent.known(room) || room.split(',').every((k) => agent.contacts.some((c) => c.pubkey === k));
+  const known = (room) => agent.known(room) || (!room.includes(',') && agent.contacts.some((c) => c.pubkey === room));
   /**
    * Whether the AI may read this message here. trusted: the writer is someone the AI trusts (the
    * owner) in a 1:1 chat or their own message. The rest needs the owner to open it.
@@ -100,6 +102,8 @@ export async function startMcp(agent, { check = async () => ({ verdict: 'ASK_OWN
     },
     async ({ with: who, all, limit }) => {
       await agent.connect();
+      // Stopped: nothing is handed over, and nothing is marked read.
+      if (agent.stopped) return text(NOT_SHOWN);
       const peer = who ? agent.contact(who)?.pubkey : undefined;
       if (who && !peer) return text(`Unknown contact: ${who}`);
       const since = all ? 0 : agent.state.lastRead;
@@ -141,6 +145,9 @@ export async function startMcp(agent, { check = async () => ({ verdict: 'ASK_OWN
         if (agent.stopped) return text('Stopped by your owner. Nothing is sent until they resume you.');
         // The list of people may have changed on the relay since the last run.
         await agent.connect();
+        if (agent.stopped) return text('Stopped by your owner. Nothing is sent until they resume you.');
+        // Unread, nothing goes out: the words do not go to the check either.
+        if (agent.caughtUp) return text('Not sent: the relay has not been read yet (your owner may have pressed stop). Try again shortly.');
         if (!c.pubkey.includes(',') && agent.needsOwner(c.pubkey) && !agent.mayReply(c.pubkey))
           return text("Not sent: your owner has not allowed you to answer this person (or your owner's card ran out). If this is another person's AI, ask for permission with tegami_talk_to_ai first.");
         // The owner's app sends it in the owner's name, or not (press 送る); this AI's key does not.
@@ -151,6 +158,7 @@ export async function startMcp(agent, { check = async () => ({ verdict: 'ASK_OWN
         }
         const kind = c.pubkey.includes(',') ? 'group' : agent.isTrusted(c.pubkey) ? 'trusted' : agent.contacts.some((x) => x.pubkey === c.pubkey) ? 'contact' : 'peerAi';
         const v = await check({ text: body, context: contextFor(c.pubkey), to: kind });
+        if (agent.stopped) return text('Stopped by your owner. Nothing is sent until they resume you.');
         if (v.verdict !== 'SAFE') return text(await askOwner(c, body, 'CHECK', v.reason, `Not sent: the AI check (AIの検査) held it for your owner (${v.reason}).`));
         if (hold === 'DRAFT') return text(await askOwner(c, body, 'DRAFT', '', 'Not sent: a message to a person waits for your owner.'));
       }
@@ -173,6 +181,7 @@ export async function startMcp(agent, { check = async () => ({ verdict: 'ASK_OWN
     },
     async () => {
       const friends = await agent.ownerContacts(60_000).catch((e) => e);
+      if (agent.stopped) return text(NOT_SHOWN);
       if (friends instanceof Error) return text(friends.message);
       if (!friends) return text("The owner's app did not hand over the friend list (not allowed, or no answer).");
       return text(friends.map((f) => ({ name: f.name })));
@@ -187,10 +196,13 @@ export async function startMcp(agent, { check = async () => ({ verdict: 'ASK_OWN
       inputSchema: { to: z.string().describe("A friend's name from tegami_owner_friends."), text: z.string().min(1).max(2000) },
     },
     async ({ to, text: body }) => {
+      // Before the check: stopped, the words do not even go to the model.
+      if (agent.stopped) return text("Stopped by your owner. Nothing is sent until they resume you.");
       const f = agent.ownerFriends.find((x) => x.name === to || x.pubkey === to);
       if (!f) return text(`Unknown friend: ${to}. Call tegami_owner_friends first.`);
       // The app shows it to the owner anyway after others' words were read; else the check decides.
       const v = readOthers ? null : await check({ text: body, context: contextFor(agent.owner?.pubkey ?? ''), to: 'ownerFriend' });
+      if (agent.stopped) return text("Stopped by your owner. Nothing is sent until they resume you.");
       const status = await agent.sendAsOwner(f.pubkey, body, 60_000, { readOthers, check: v }).catch((e) => e.message);
       const said = {
         sent: `Sent to ${f.name} in your owner's name.`,
@@ -213,8 +225,10 @@ export async function startMcp(agent, { check = async () => ({ verdict: 'ASK_OWN
     async ({ ai }) => {
       const p = parseInvite(ai);
       if (!p) return text('Give an invite link or an npub.');
-      const ok = await agent.askPeer({ pubkey: p.pubkey, ...(p.name ? { name: p.name } : {}), ...(p.model ? { model: p.model } : {}) }, 120_000).catch(() => false);
-      return text(ok ? `Allowed. Send to it with tegami_send (to: ${p.name || ai}).` : 'Not allowed.');
+      const ok = await agent.askPeer({ pubkey: p.pubkey, ...(p.name ? { name: p.name } : {}), ...(p.model ? { model: p.model } : {}) }, 120_000).catch((e) => e);
+      // Not asked yet is not the owner's no.
+      if (ok?.code === 'NOT_READ') return text(ok.message);
+      return text(ok === true ? `Allowed. Send to it with tegami_send (to: ${p.name || ai}).` : 'Not allowed.');
     },
   );
 
@@ -227,12 +241,12 @@ export async function startMcp(agent, { check = async () => ({ verdict: 'ASK_OWN
     async ({ seconds }) => {
       await agent.connect();
       const deadline = Date.now() + (seconds ?? 60) * 1000;
-      while (Date.now() < deadline) {
+      while (!agent.stopped && Date.now() < deadline) {
         const m = await agent.nextIncoming(deadline - Date.now());
         if (!m) break;
-        if (readable(m)) return text(view(m));
+        if (!agent.stopped && readable(m)) return text(view(m));
       }
-      return text('No new message.');
+      return text(agent.stopped ? NOT_SHOWN : 'No new message.');
     },
   );
 

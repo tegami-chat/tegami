@@ -1,6 +1,7 @@
 // AI friends as functions (friends.mjs): make two, list them, make the connecting link, ask one
 // once, remove one. A stand-in command writes the replies; nothing reaches a real AI.
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -71,6 +72,58 @@ try {
   check('a tag with no facts has an empty seventh item', aiTag('a'.repeat(64), { name: 'x', model: '' }).length === 7 && aiTag('a'.repeat(64), { name: 'x', model: '' })[6] === '');
   check('removing deletes the folder, and only that AI friend', removeFriend('claude') === true && !existsSync(join(HOME, 'claude')) && existsSync(join(HOME, 'claude-2')) && listFriends().length === 6);
   check('removing again says there was nothing', removeFriend('claude') === false);
+
+  // Removing while something still runs.
+  const sleeper = (cwd) => spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { cwd, stdio: 'ignore' });
+  const gone = (p) => new Promise((r) => (p.exitCode !== null || p.signalCode !== null ? r(true) : (p.once('exit', () => r(true)), setTimeout(() => r(false), 3000))));
+  const made = (name) => {
+    const dir = join(HOME, createFriend({ name, backend: echo }).id);
+    mkdirSync(join(dir, 'command-work'), { recursive: true });
+    writeFileSync(join(dir, 'history.json'), '{}');
+    return dir;
+  };
+  const busy = made('Busy');
+  const watcher = sleeper(tmpdir());
+  await new Promise((r) => setTimeout(r, 500));
+  writeFileSync(join(busy, 'watch.pid'), String(watcher.pid));
+  check('a friend whose watcher runs is not removed', (await throws(() => removeFriend('busy'))).includes('still running') && existsSync(join(busy, 'history.json')));
+  watcher.kill();
+  await gone(watcher);
+
+  mkdirSync(join(busy, 'command-work'), { recursive: true });
+  const left = sleeper(join(busy, 'command-work'));
+  writeFileSync(join(busy, `running.${left.pid}.pid`), '1');
+  let removed = false;
+  try {
+    removed = removeFriend('busy');
+  } catch (e) {
+    console.log(e.message);
+  }
+  check('the program a reply left running is stopped, and nothing stays', removed === true && !existsSync(busy) && (await gone(left)));
+  left.kill();
+
+  const broke = made('Broke');
+  writeFileSync(join(broke, 'stop.json'), '{');
+  check('a stop.json that cannot be read: listed as stopped', listFriends().find((f) => f.id === 'broke').stopped === true);
+  writeFileSync(join(broke, 'stop.json'), JSON.stringify({ app: { stopped: true, at: 1 } }));
+  check("the app's stop: listed as stopped", listFriends().find((f) => f.id === 'broke').stopped === true);
+  writeFileSync(join(broke, 'stop.json'), JSON.stringify({ stopped: false, at: 1, by: 'owner' }));
+  check('resumed: listed as not stopped', listFriends().find((f) => f.id === 'broke').stopped === false);
+  removeFriend('broke');
+
+  // Windows does not delete the folder a program runs in: the removal can be asked again.
+  if (process.platform === 'win32') {
+    const held = made('Held');
+    const other = sleeper(join(held, 'command-work'));
+    await new Promise((r) => setTimeout(r, 500));
+    const why = await throws(() => removeFriend('held'));
+    check('what cannot be deleted is said', why.includes('remove it again'));
+    check('the records are gone first and the friend is still listed', !existsSync(join(held, 'history.json')) && listFriends().some((f) => f.id === 'held'));
+    check('and it does not start with the app while it is half removed', loadShell('held').autostart === false && listFriends().find((f) => f.id === 'held').autostart === false);
+    other.kill();
+    await gone(other);
+    check('asked again, it is removed', removeFriend('held') === true && !existsSync(held));
+  }
 } finally {
   rmSync(HOME, { recursive: true, force: true });
 }

@@ -70,7 +70,7 @@ import { fileURLToPath } from 'node:url';
 import { autostartCommands, autostartFile, carriedEnv, keepArgs, launchdPlist, systemdUnit } from './autostart.mjs';
 import { aboutOf } from './about.mjs';
 import { runAudit } from './audit.mjs';
-import { BACKENDS, backendLabel, loadBackend, loadKeys, ownEnv, ownerFileNote, saveBackend, saveKey } from './backends.mjs';
+import { BACKENDS, backendLabel, endPrograms, loadBackend, loadKeys, ownEnv, ownerFileNote, saveBackend, saveKey } from './backends.mjs';
 import { Agent, DRAFT_DETAIL, PAIR_TTL, loadSettings, needsInit, parseInvite, saveSettings, shortId } from './lib.mjs';
 import { heldNotice } from './check.mjs';
 import { qrHtml, qrTerminal } from './qr.mjs';
@@ -202,7 +202,9 @@ const commands = {
     const logTo = flag('log');
     // Run by the desktop app as its own process: it asks this process to leave by a message, so the lock file is let go.
     process.parentPort?.on('message', (e) => {
-      if (e.data?.type === 'stop') void tellAlive(false).then(() => process.exit(0), () => process.exit(0));
+      if (e.data?.type !== 'stop') return;
+      endPrograms();
+      void tellAlive(false).then(() => process.exit(0), () => process.exit(0));
     });
     const r = await gw.watch({ command: typeof command === 'string' ? command : undefined, logTo: typeof logTo === 'string' ? logTo : undefined });
     if (!r.ok) process.exit(r.code);
@@ -275,7 +277,7 @@ const commands = {
     if (note) console.log(note);
     if (BACKENDS[type].key === true && !loadKeys(agent.dir)[type]) console.log(`Now save the API key: tegami-agent key ${type}`);
     console.log('People who added this AI before see the new model after they read a new QR code (tegami-agent pair).');
-    console.log('A watcher that is running uses the new backend after it starts again.');
+    console.log('A watcher that is running uses the new backend from its next reply.');
   },
   async key() {
     // Saves an API key, read from the keyboard (hidden) or from stdin. Never from the command

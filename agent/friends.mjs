@@ -2,13 +2,13 @@
 // make the link that connects one to its owner, ask one once, remove one. Each AI friend has its
 // own folder under agentsRoot() (lib.mjs), and its own gateway process (gateway.mjs, `watch`).
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, rmdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { aboutOf, withModel } from './about.mjs';
-import { BACKENDS, backendLabel, loadBackend, loadKeys, saveBackend, saveKey } from './backends.mjs';
-import { createGateway } from './gateway.mjs';
+import { BACKENDS, backendLabel, loadBackend, loadKeys, saveBackend, saveKey, stopLeftovers } from './backends.mjs';
+import { createGateway, pidIn } from './gateway.mjs';
 import { DEFAULT_INSTRUCTIONS, MAX_INSTRUCTIONS, SAFETY_LINES, loadInstructions, permissions, resetInstructions, saveInstructions } from './instructions.mjs';
-import { Agent, OWNER_CARD_KIND, SETTING_RANGE, agentsRoot, forget, loadSettings, saveSettings } from './lib.mjs';
+import { Agent, OWNER_CARD_KIND, SETTING_RANGE, agentsRoot, forget, loadSettings, saveSettings, stoppedIn } from './lib.mjs';
 import { verifyEvent } from 'nostr-tools/pure';
 
 const read = (dir, file, fallback) => {
@@ -78,7 +78,11 @@ export function listFriends() {
     const dir = join(root, id);
     if (!existsSync(join(dir, 'key.json'))) continue;
     const profile = read(dir, 'profile.json', { name: id, model: '' });
-    const backend = read(dir, 'backend.json', { type: 'claude-code' });
+    // One friend whose setting cannot be read is still listed, with no AI shown.
+    let backend = { type: '' };
+    try {
+      backend = loadBackend(dir, { tries: 1 });
+    } catch {}
     const key = read(dir, 'key.json', {});
     out.push({
       id,
@@ -92,7 +96,7 @@ export function listFriends() {
       autostart: loadShell(id).autostart,
       paired: !!read(dir, 'owner-card.json', null) || existsSync(join(dir, 'contacts.json')),
       // The stop the owner's app (or `stop`) set: the process runs, but nothing is answered.
-      stopped: !!read(dir, 'stop.json', null)?.stopped,
+      stopped: stoppedIn(dir),
       alive: read(dir, 'state.json', {}).alive ?? 0,
     });
   }
@@ -139,16 +143,67 @@ export async function tryFriend(id, text = 'こんにちは') {
   return createGateway(agent).responder()(String(text));
 }
 
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/** The files naming secrets in the system's store: each is forgotten there before the file goes. */
+const SECRETS = ['vault.json', 'keys.json', 'key.json'];
+/** The last to go: shell.json says not to start a friend that is half removed, and stays while it is listed. */
+const LAST = ['vault.json', 'keys.json', 'shell.json', 'key.json'];
+
+/**
+ * One go at emptying the folder of an AI friend. The conversation records go first and key.json,
+ * which keeps the friend in the list, goes last: whatever stops it, removing again goes on from there.
+ */
+function removeFolder(dir) {
+  const names = readdirSync(dir);
+  // Everything else is tried, also past one that cannot be deleted; the secrets wait for all of it.
+  let failed = null;
+  for (const name of names.filter((n) => !LAST.includes(n))) {
+    try {
+      rmSync(join(dir, name), { recursive: true, force: true });
+    } catch (e) {
+      failed ??= e;
+    }
+  }
+  if (failed) throw failed;
+  for (const name of LAST.filter((n) => names.includes(n))) {
+    if (SECRETS.includes(name)) forget(read(dir, name, null));
+    rmSync(join(dir, name), { force: true });
+  }
+  rmdirSync(dir);
+}
+
 /**
  * Removes an AI friend for good: its key, its conversation records and its API keys (also from the
- * system's secret store where that holds them). The gateway process must be stopped first.
+ * system's secret store where that holds them). The gateway process must be stopped first; what a
+ * reply left running is stopped here. Throws when something cannot be removed.
  */
 export function removeFriend(id) {
   const dir = folder(id);
   if (!existsSync(dir)) return false;
-  for (const file of ['key.json', 'keys.json', 'vault.json']) forget(read(dir, file, null));
-  rmSync(dir, { recursive: true, force: true });
-  return true;
+  // A watcher that was just told to stop gets a moment to leave.
+  const running = () => pidIn(join(dir, 'watch.pid')) || pidIn(join(dir, 'keep.pid'));
+  for (let i = 0; i < 30 && running(); i++) pause(100);
+  if (running()) throw new Error('This AI friend is still running. Stop it first, then remove it again.');
+  // First: a removal that stops half way must not leave a friend that starts with the app.
+  try {
+    saveShell(id, { autostart: false });
+  } catch {
+    // The removal goes on; a full disk must not stop it.
+  }
+  stopLeftovers(dir, { all: true });
+  for (let i = 0; ; i++) {
+    try {
+      removeFolder(dir);
+    } catch (e) {
+      // Windows keeps what a program still has open: a stopped one lets go a moment later.
+      if (i === 5) throw new Error(`Not everything of this AI friend could be deleted (${e.code ?? e.message}). Close what uses its folder, then remove it again: ${dir}`);
+      pause(200);
+      continue;
+    }
+    if (existsSync(dir)) throw new Error(`The folder of this AI friend is still there. Remove it again: ${dir}`);
+    return true;
+  }
 }
 
 /**
@@ -196,6 +251,16 @@ export function friendPicture(id) {
 /** The settings the screen may change. tools, modelCheck and the MCP ones stay with `tegami-agent setting`. */
 const SCREEN_SETTINGS = ['remember', 'keepDays', 'dailyReplies'];
 
+// Nothing is said about what an AI may do while its setting cannot be read: the screen still opens.
+function permissionsOf(dir) {
+  try {
+    return permissions(dir);
+  } catch (e) {
+    if (e.code !== 'BACKEND') throw e;
+    return { allowed: [], denied: [] };
+  }
+}
+
 /**
  * What the instructions and settings screen of one AI friend shows: the fixed rules, the owner's
  * part, the settings it may change (with their ranges), and what the AI may and may not do.
@@ -212,7 +277,7 @@ export function friendDetail(id) {
     maxInstructions: MAX_INSTRUCTIONS,
     settings: Object.fromEntries(SCREEN_SETTINGS.map((k) => [k, s[k]])),
     ranges: { keepDays: SETTING_RANGE.keepDays, dailyReplies: SETTING_RANGE.dailyReplies },
-    ...permissions(dir),
+    ...permissionsOf(dir),
   };
 }
 

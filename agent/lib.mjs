@@ -7,7 +7,7 @@
 
 import { aboutLinkParts, aboutTagItem, withModel } from './about.mjs';
 import { createCipheriv, createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, existsSync, chmodSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync, existsSync, writeFileSync } from 'node:fs';
 import { accountFor, forget, protect, refusePlain, storeKind, unprotect, warnPlain } from './secrets.mjs';
 import { Vault, recordsKey, replaceFile } from './vault.mjs';
 import { cleanForAi, findContact, findFile, findHold, findLink, findMoney, findSecret } from './screen.mjs';
@@ -22,7 +22,44 @@ import { finalizeEvent, generateSecretKey, getPublicKey, verifyEvent } from 'nos
 import { bytesToHex, hexToBytes } from 'nostr-tools/utils';
 import WebSocket from 'ws';
 
-useWebSocketImplementation(WebSocket);
+/** How often a line to a relay is asked whether it is still there (shorter in tests). */
+export const lineCheck = { everyMs: 30_000 };
+
+/**
+ * The pool gives up on a connection still being made by closing it and then taking its own error
+ * handler off, so the error `ws` reports for that close would end the program. This one stays on.
+ */
+class RelaySocket extends WebSocket {
+  constructor(...args) {
+    super(...args);
+    this.on('error', () => {});
+    // A line can die without a word (a sleeping PC, a network that forgets it): nothing closes it
+    // and a "stop" never arrives. One that gives nothing for a whole round is cut, and asked again.
+    // Ping frames: the relay's runtime answers them without waking or counting anything.
+    let heard = true;
+    const hear = () => (heard = true);
+    this.on('pong', hear);
+    this.on('message', hear);
+    this.once('open', () => {
+      this.check = setInterval(() => {
+        // Not before what has arrived is read: after a busy spell, timers run first.
+        setImmediate(() => {
+          if (this.readyState !== WebSocket.OPEN) return;
+          if (!heard) return this.terminate();
+          heard = false;
+          this.ping();
+        });
+      }, lineCheck.everyMs).unref();
+    });
+    this.once('close', () => clearInterval(this.check));
+  }
+
+  close(...args) {
+    clearInterval(this.check);
+    super.close(...args);
+  }
+}
+useWebSocketImplementation(RelaySocket);
 
 export const RELAYS = (process.env.TEGAMI_RELAYS ?? 'wss://relay.tegami.chat').split(',');
 export const APP_ORIGIN = 'https://app.tegami.chat';
@@ -34,6 +71,7 @@ export const DRAFT_KIND = 25061;
 /** Seconds an ask or a draft lives on the relay; older asks are not answered. */
 export const DRAFT_TTL = 600;
 const DRAFT_TEXT_MAX = 2000;
+const OPENED_MAX = 20_000;
 
 // Asks to the owner's app (client/src/lib/ai-actions.ts). The app decides with its AI permissions;
 // the AI never holds the owner's key. Each ask and answer expires on the relay like a draft.
@@ -82,6 +120,80 @@ export const PEER_DAILY_LIMIT = 20;
 const HEX = /^[0-9a-f]{64}$/;
 /** Stop and resume words kept, to tell later whether a message came while this AI was stopped. */
 const STOP_LOG_MAX = 50;
+/** The app's words dated ahead, remembered so that they count once. */
+const HEARD_MAX = 1000;
+/** A word said this far ahead of when it came is from a clock that is wrong. */
+const CLOCK_SLACK = 60;
+const isWord = (w) => typeof w?.stopped === 'boolean' && Number.isFinite(w.at);
+const isStopFile = (c) =>
+  !!c && typeof c === 'object' && (c.app || c.pc ? [c.app, c.pc].every((w) => w === undefined || isWord(w)) : typeof c.stopped === 'boolean') &&
+  [c.log, c.heard].every((l) => l === undefined || (Array.isArray(l) && l.every((e) => e && typeof e === 'object')));
+
+/**
+ * stop.json as read: null when there is none, undefined when it is there and cannot be read or is not
+ * what this program writes. On Windows a read fails for a moment while another program replaces the
+ * file, so it is tried a few times.
+ */
+function readStop(dir) {
+  for (let i = 0; i < 4; i++) {
+    if (i) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    try {
+      const cur = JSON.parse(readFileSync(join(dir, 'stop.json'), 'utf8'));
+      if (isStopFile(cur)) return cur;
+    } catch (e) {
+      if (e.code === 'ENOENT') return null;
+    }
+  }
+}
+
+/** How long to wait for another program, and how old a lock is when its holder has died. */
+const LOCK_WAIT_MS = 500;
+const LOCK_STALE_MS = 1000;
+
+/**
+ * Runs a read and write of one file in the folder while no other program of this AI does the same.
+ * After LOCK_WAIT_MS it runs without the lock: a stop must never fail to be written.
+ */
+function locked(dir, name, fn) {
+  const lock = join(dir, name);
+  const until = Date.now() + LOCK_WAIT_MS;
+  let mine = false;
+  while (!mine && Date.now() < until) {
+    try {
+      writeFileSync(lock, String(process.pid), { flag: 'wx' });
+      mine = true;
+    } catch {
+      try {
+        if (Math.abs(Date.now() - statSync(lock).mtimeMs) > LOCK_STALE_MS) rmSync(lock, { force: true });
+        else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+      } catch {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+      }
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    try {
+      if (mine) rmSync(lock, { force: true });
+    } catch {
+      // Left behind: it goes stale.
+    }
+  }
+}
+/** Whether the AI friend in this folder is stopped, read as its Agent reads it, without opening its keys. */
+export function stoppedIn(dir) {
+  const { app, pc } = Agent.prototype.stopFile.call({ dir });
+  return !!(app.stopped || pc.stopped);
+}
+
+/** The sender chooses a message's time: whole seconds, never later than now, and now when it is not a time. */
+const pastTime = (t, now = Math.floor(Date.now() / 1000)) => (Number.isFinite(t) && t >= 0 ? Math.min(Math.floor(t), now) : now);
+/** Group invitations still waiting for someone's yes: kept at most, in all and from one inviter. */
+const PENDING_GROUPS = 50;
+const PENDING_GROUPS_PER_INVITER = 10;
+/** Grants remembered per AI: more than an owner gives one in the time the relay keeps them. */
+const PEER_GRANTS_KEPT = 200;
 
 // The owner's app says "stop" (client: the AI permissions' すべてオフにする): content
 // {"v":1,"stop":true,"at":unix}, in a quiet envelope with no expiry, from the owner's key.
@@ -356,6 +468,16 @@ export function parseInvite(input) {
 
 // ---------- the agent ----------
 
+/** A module function, not a private method: tests call send() on a stand-in. */
+function haltIfStopped(agent, what) {
+  if (agent.stopped) throw new Error(`Stopped by your owner. ${what} until they resume you.`);
+}
+
+/** What this AI says or asks waits until the relay has been read: a "stop" may be there. */
+function holdIfUnread(agent) {
+  if (agent.caughtUp) throw Object.assign(new Error('Not sent: the relay has not been read yet (your owner may have pressed stop). Try again shortly.'), { code: 'NOT_READ' });
+}
+
 export class Agent {
   constructor(name = 'claude') {
     this.dir = home(name);
@@ -371,13 +493,45 @@ export class Agent {
     this.profile = read(this.dir, 'profile.json', { name: 'Claude', model: '' });
     this.contacts = this.vault.read('contacts.json', []);
     const kept = this.vault.read('messages.json', []);
-    this.messages = this.fresh(kept);
+    // A time ahead saved by an earlier version would hide what comes after it.
+    const now = Math.floor(Date.now() / 1000);
+    let retimed = false;
+    for (const m of kept) {
+      const at = pastTime(m.at, now);
+      if (at !== m.at) [m.at, retimed] = [at, true];
+    }
+    this.messages = this.fresh(retimed ? kept.sort((a, b) => a.at - b.at) : kept);
     // Older than keepDays: off the disk now, not only at the next message.
-    if (this.messages.length !== kept.length) this.vault.write('messages.json', this.messages);
+    if (retimed || this.messages.length !== kept.length) this.vault.write('messages.json', this.messages);
     // Defaults under what is on disk: saveState writes only the keys that changed, so a state.json
     // can lack `replied` (it stayed at its default) and must still read as an empty list.
     this.state = { lastRead: 0, replied: [], ...this.vault.read('state.json', {}) };
+    // Before the copy for comparing is taken: a default put in later looks like a change of this
+    // program's, and would be written over what another one saved meanwhile.
+    this.state.peerAis ??= {};
+    this.state.peerCount ??= {};
+    this.state.groups ??= {};
+    // Messages sent a day to one chat, and talks with other AIs (two-AI limits).
+    this.state.sendCount ??= {};
+    this.state.aiTalk ??= {};
+    // People this AI has sent a reply to (by its own key, or the owner pressed 送る), and the asks
+    // still waiting for the owner: id -> { peer, at }. Only the people and the times, never the words.
+    this.state.sentTo ??= {};
+    this.state.holds ??= {};
+    // People who said "do not let an AI read what I write" in their profile card, with when.
+    this.state.noai ??= {};
     this.stateBase = snapshot(this.state);
+    if (this.state.lastRead > now) {
+      this.state.lastRead = now - 1;
+      this.saveState();
+    }
+    // A time ahead saved by an earlier version would hold back every grant until then: it counts as now.
+    const back = Object.entries(this.state.peerTakenBack ?? {});
+    if (back.some(([, at]) => at > now)) {
+      this.state.peerTakenBackAhead = { ...Object.fromEntries(back.filter(([, at]) => at > now)), ...this.state.peerTakenBackAhead };
+      this.state.peerTakenBack = Object.fromEntries(back.map(([k, at]) => [k, Math.min(at, now)]));
+      this.saveState();
+    }
     // Claude Code sessions (one for everyone, then one per person) are not used any more: the ids are dropped.
     // (Set to null, not deleted: saveState writes what changed, and a deleted key would come back from disk.)
     if (this.state.claudeSession != null || this.state.claudeSessionAt != null || this.state.claudeSessions != null) {
@@ -398,26 +552,21 @@ export class Agent {
     this.waiters = new Map();
     // The owner's friends, as the owner's app last handed them over (memory only).
     this.ownerFriends = [];
-    this.state.peerAis ??= {};
-    this.state.peerCount ??= {};
-    this.state.groups ??= {};
-    // Messages sent a day to one chat, and talks with other AIs (two-AI limits).
-    this.state.sendCount ??= {};
-    this.state.aiTalk ??= {};
-    // People this AI has sent a reply to (by its own key, or the owner pressed 送る), and the asks
-    // still waiting for the owner: id -> { peer, at }. Only the people and the times, never the words.
-    this.state.sentTo ??= {};
-    this.state.holds ??= {};
-    // People who said "do not let an AI read what I write" in their profile card, with when.
-    this.state.noai ??= {};
     // Other people's AIs already asked about (so one AI writing many times asks the owner once an hour).
     this.peerAsked = new Map();
     // Their messages wait here (memory only) until the owner's app answers.
     this.peerWaiting = new Map();
+    // Permissions taken from the backlog by this program: peer -> the grant and which reading.
+    this.backlogGrants = new Map();
+    this.opened = new Set(); // ids of the envelopes received in this run
     // Pairing answers (a person's app sent the one-time code back). Handled by acceptPair.
     this.pairListeners = new Set();
     // Told when the owner's app stops (true) or resumes (false) this AI.
     this.stopListeners = new Set();
+    this.unsavedStops = []; // the app's words stop.json could not take yet
+    this.failed = new Set(); // ids of the owner's envelopes that failed once
+    // What the listeners last knew: stop.json may be changed first by another program of this AI.
+    this.toldStopped = this.stopped;
     // Only a running `watch` answers the owner's "are you there?" (mcp, status, pair do not reply to messages).
     this.aliveAnswering = false;
     this.aliveAnsweredAt = 0;
@@ -459,7 +608,7 @@ export class Agent {
     const before = this.ownerKey();
     if (before && before !== pubkey) {
       for (const f of ['owner-card.json', 'allowed.json']) rmSync(join(this.dir, f), { force: true });
-      this.refreshState();
+      this.refreshState(true);
       this.state.peerAis = {};
       this.saveState();
       this.ownerFriends = [];
@@ -501,21 +650,48 @@ export class Agent {
   }
 
   /** Counts one message with another person's AI; false when today's limit is used up. */
-  countPeer(pubkey) {
+  countPeer(pubkey, { count = true } = {}) {
     const g = this.peerGrant(pubkey);
     if (!g) return false;
     const day = new Date().toISOString().slice(0, 10);
     const c = this.state.peerCount[pubkey]?.day === day ? this.state.peerCount[pubkey] : { day, n: 0 };
     if (c.n >= (g.limit ?? PEER_DAILY_LIMIT)) return false;
+    if (!count) return true;
     this.state.peerCount[pubkey] = { day, n: c.n + 1 };
     this.saveState();
     return true;
   }
 
   /** A group every member has said yes to (the members' apps send its messages here only then). */
-  groupApproved(room) {
+  #allYes(room, owner) {
     const g = this.state.groups[room];
-    return !!g && room.split(',').every((m) => g.answers[m]?.yes === true);
+    const members = room.split(',');
+    return !!g && !!owner && members.includes(owner) && members.every((m) => g.answers[m]?.yes === true);
+  }
+
+  /** Anyone can invite with the owner's key in the list: of what waits for a yes, the newest stay. */
+  #dropPendingGroups(owner) {
+    this.reloadContacts();
+    const perInviter = new Map();
+    let all = 0;
+    const newestFirst = Object.entries(this.state.groups).reverse().sort((a, b) => b[1].at - a[1].at);
+    for (const [room, g] of newestFirst) {
+      if (this.#allYes(room, owner)) continue;
+      const by = g.by ?? Object.keys(g.answers)[0];
+      // The caps are for strangers: what the owner answered, or the owner or a contact invited to, stays.
+      if (g.answers[owner] || by === owner || this.contacts.some((c) => c.pubkey === by)) continue;
+      const n = perInviter.get(by) ?? 0;
+      if (n >= PENDING_GROUPS_PER_INVITER || all >= PENDING_GROUPS) delete this.state.groups[room];
+      else {
+        perInviter.set(by, n + 1);
+        all++;
+      }
+    }
+  }
+
+  groupApproved(room) {
+    // Only a group the owner is in: two strangers' keys can say yes to each other.
+    return this.#allYes(room, this.owner?.pubkey);
   }
 
   /** A chat this AI may read and write: contacts only, a granted AI, or an approved group. */
@@ -549,13 +725,8 @@ export class Agent {
     if (!sealed && kind !== 'plain' && !existing) refusePlain("the AI's secret key");
     if (!sealed) warnPlain("the AI's secret key");
     const record = sealed ? { pubkey, ...sealed } : { pubkey, secretHex: hex };
-    const file = join(this.dir, 'key.json');
-    writeFileSync(file, JSON.stringify(record));
-    try {
-      chmodSync(file, 0o600);
-    } catch {
-      // Windows: the file sits in the user's own profile folder.
-    }
+    // Replaced as a whole: cut off in the middle, the old key is still there.
+    replaceFile(join(this.dir, 'key.json'), JSON.stringify(record), 0o600);
     this._secret = hexToBytes(hex);
     return record;
   }
@@ -582,46 +753,69 @@ export class Agent {
 
   // ---------- stop ----------
 
-  /** The two stops: the owner's app's and this computer's own. An older file (one stop, `by`) is read as one of them. */
-  stopRecord() {
-    const cur = read(this.dir, 'stop.json', null);
+  /**
+   * stop.json: the two stops (the owner's app's and this computer's own; an older file, one stop with
+   * `by`, is read as one of them), the log, and the words dated ahead that were already heard.
+   * A word is { stopped, at, said }: `at` is never later than when it came, `said` is the time it
+   * carried (left out when the same).
+   */
+  stopFile() {
     const none = { stopped: false, at: 0 };
-    if (!cur) return { app: none, pc: none };
-    if (cur.app || cur.pc) return { app: cur.app ?? none, pc: cur.pc ?? none };
-    const one = { stopped: !!cur.stopped, at: Number(cur.at) || 0 };
-    return cur.by === 'owner' ? { app: one, pc: none } : { app: none, pc: one };
+    const cur = readStop(this.dir);
+    if (cur === null) return { cur, app: none, pc: none, log: [], heard: [] };
+    const now = Math.floor(Date.now() / 1000);
+    const writtenAt = () => pastTime(statSync(join(this.dir, 'stop.json'), { throwIfNoEntry: false })?.mtimeMs / 1000, now);
+    // Not to be read: stopped, as by the app (only the app's resume ends it, said after the file broke).
+    if (cur === undefined) return { cur: {}, app: { stopped: true, at: writtenAt(), unreadable: true }, pc: none, log: [], heard: [] };
+    let sides;
+    if (cur.app || cur.pc) sides = { app: cur.app ?? none, pc: cur.pc ?? none };
+    else {
+      const one = { stopped: !!cur.stopped, at: Number(cur.at) || 0 };
+      sides = cur.by === 'owner' ? { app: one, pc: none } : { app: none, pc: one };
+    }
+    const heard = [...(cur.heard ?? [])];
+    // An earlier version kept times as they were sent. One ahead of now is not trusted: the time the
+    // file was written stands in for it, so that what is said after that counts.
+    let written;
+    const past = (w, side) => {
+      if (!(w.at > now)) return w;
+      written ??= writtenAt();
+      if (side === 'app') heard.push({ stopped: w.stopped, said: w.said ?? w.at });
+      return { ...w, said: w.said ?? w.at, at: written };
+    };
+    const log = cur.log ?? ['app', 'pc'].filter((side) => sides[side].at > 0).map((side) => ({ side, ...sides[side] }));
+    return { cur, app: past(sides.app, 'app'), pc: past(sides.pc, 'pc'), log: log.map((e) => past(e, e.side)), heard };
   }
 
-  /** Stopped by the owner's app or by this computer, and nobody said resume since. Read fresh each time. */
+  stopRecord() {
+    const { app, pc } = this.stopFile();
+    return { app, pc };
+  }
+
   get stopped() {
     const r = this.stopRecord();
-    return !!(r.app.stopped || r.pc.stopped);
+    return !!(this.unsavedStops?.some((w) => w[0]) || r.app.stopped || r.pc.stopped);
+  }
+
+  /** Stopped because stop.json is there and cannot be read (for the log). */
+  get stopUnreadable() {
+    return !!this.stopRecord().app.unreadable;
   }
 
   /** The owner's app stopped it: this computer's resume does not end that. */
   get stoppedByApp() {
-    return !!this.stopRecord().app.stopped;
+    return !!(this.unsavedStops?.some((w) => w[0]) || this.stopRecord().app.stopped);
   }
 
   /**
    * Stops or resumes this AI. `by`: 'owner' (the app) or 'this computer'; each keeps its own word,
-   * so resuming here never ends the app's stop. `at`: when it was said (unix seconds); an older word of
-   * the same side does not undo a newer one, but it is still logged (wasStopped needs both ends).
+   * so resuming here never ends the app's stop. `at`: when it counts from (unix seconds, not ahead of
+   * now); `said`: the time it carried. An older word of the same side does not undo a newer one, but it
+   * is still logged (wasStopped needs both ends). Where the two cannot be told apart, the stop holds.
    */
-  setStopped(stopped, at = Math.floor(Date.now() / 1000), by = 'owner') {
-    const r = this.stopRecord();
-    const side = by === 'owner' ? 'app' : 'pc';
-    const cur = read(this.dir, 'stop.json', null);
-    // A file without a log: start it from the words it has.
-    const before = cur?.log ?? ['app', 'pc'].filter((s) => r[s].at > 0).map((s) => ({ side: s, stopped: r[s].stopped, at: r[s].at }));
-    const seen = before.some((e) => e.side === side && e.stopped === stopped && e.at === at);
-    const log = (seen ? before : [...before, { side, stopped, at }]).sort((a, b) => a.at - b.at).slice(-STOP_LOG_MAX);
-    if (r[side].at > at) {
-      if (!seen) write(this.dir, 'stop.json', { ...cur, log });
-      return false;
-    }
-    r[side] = { stopped, at };
-    write(this.dir, 'stop.json', { stopped: r.app.stopped || r.pc.stopped, at, by, app: r.app, pc: r.pc, log });
+  setStopped(stopped, at = Math.floor(Date.now() / 1000), by = 'owner', said = at, id) {
+    // The app's words and this computer's commands reach stop.json from different programs.
+    if (!locked(this.dir, 'stop.lock', () => this.#writeStop(stopped, at, by, said, id))) return false;
     if (!this.stopped) {
       // A person stepped in: two AIs may talk again from zero.
       this.refreshState();
@@ -631,26 +825,79 @@ export class Agent {
     return true;
   }
 
+  #writeStop(stopped, at, by, said, id) {
+    const { cur, app, pc, log: before, heard } = this.stopFile();
+    const r = { app, pc };
+    const side = by === 'owner' ? 'app' : 'pc';
+    const saidOf = (w) => w.said ?? w.at;
+    // The app's two devices can send the same words at different times: the envelope tells them apart.
+    // A record from an earlier version has no id.
+    const same = (w) => (id && w.id ? w.id === id : w.stopped === stopped && saidOf(w) === said);
+    const seen = before.some((e) => e.side === side && same(e));
+    // The relay delivers the app's words again: one heard before changes nothing.
+    if (side === 'app' && (seen || heard.some(same))) return false;
+    const word = { stopped, at, ...(said !== at ? { said } : {}), ...(id ? { id } : {}) };
+    if (side === 'app' && said > at) heard.push({ stopped, said, ...(id ? { id } : {}) });
+    // Two words dated ahead by the same clock are in the order it gave them. A word from a clock far
+    // ahead and one from a clock set right are ordered by when they came.
+    const ahead = (w) => saidOf(w) > w.at + CLOCK_SLACK;
+    const old = r[side];
+    let newer;
+    if (side === 'pc') newer = at >= old.at;
+    // A broken record has no time of its own to compare with.
+    // Nor is a resume from a clock ahead taken for one said after it broke.
+    else if (old.unreadable) newer = (at > old.at || (at === old.at && stopped)) && (stopped || said <= Math.floor(Date.now() / 1000) + CLOCK_SLACK);
+    else if (ahead(word) || ahead(old)) {
+      const [mine, theirs] = ahead(word) && ahead(old) ? [said, saidOf(old)] : [at, old.at];
+      newer = mine > theirs || (mine === theirs && stopped);
+    } else {
+      // Both clocks about right: the one said later, also when it came first. One exception: a stop
+      // said after a resume had already come here, by a time that is not ahead, ends it even when
+      // that resume (from a device a few seconds ahead) is dated later.
+      const sinceCame = said <= Math.floor(Date.now() / 1000) + 2 && at > old.at;
+      newer = stopped ? said >= saidOf(old) || (!old.stopped && sinceCame) : said > saidOf(old);
+    }
+    const winner = newer ? word : old;
+    const log = seen ? before : [...before, { side, ...word }];
+    // The words of a clock ahead keep their distance from the newest one: the span they close stays.
+    if (ahead(winner))
+      for (const [i, e] of log.entries())
+        if (e.side === side && ahead(e) && saidOf(e) <= saidOf(winner)) log[i] = { ...e, at: Math.min(e.at, Math.max(0, winner.at - (saidOf(winner) - saidOf(e)))) };
+    // A word that lost is not left after the one that won, or it would open a span of its own.
+    if (!newer) for (const [i, e] of log.entries()) if (e.side === side && same(e) && e.at > old.at) log[i] = { ...e, at: old.at };
+    r[side] = winner;
+    const rest = { app: r.app, pc: r.pc, log: log.sort((a, b) => a.at - b.at).slice(-STOP_LOG_MAX), heard: heard.slice(-HEARD_MAX) };
+    if (!newer) {
+      write(this.dir, 'stop.json', { stopped: r.app.stopped || r.pc.stopped, ...cur, ...rest });
+      return false;
+    }
+    write(this.dir, 'stop.json', { stopped: r.app.stopped || r.pc.stopped, at, by, ...rest });
+    return true;
+  }
+
   /**
-   * Whether the time `t` (unix seconds) falls in a span this AI was stopped, by either side. Both ends
+   * Whether the time `t` (unix seconds; or any from `t` to `end`) falls in a span this AI was stopped, by either side. Both ends
    * count as stopped. The words may have arrived in any order: they are put in the order of `at`.
    */
-  wasStopped(t) {
-    const r = this.stopRecord();
-    const log = read(this.dir, 'stop.json', null)?.log ?? [];
+  wasStopped(t, end = t) {
+    const { log, ...r } = this.stopFile();
     return ['app', 'pc'].some((side) => {
       // Same second: the stop first, so the span closes; the side's current stop keeps it open.
-      const words = log.filter((e) => e.side === side).sort((a, b) => a.at - b.at || Number(b.stopped) - Number(a.stopped));
+      let words = log.filter((e) => e.side === side).sort((a, b) => a.at - b.at || Number(b.stopped) - Number(a.stopped));
+      // In the app's words the stop of a second wins, as in setStopped: such a resume closes nothing.
+      // At this computer the later command wins, so there it does.
+      const said = (w) => w.said ?? w.at;
+      if (side === 'app') words = words.filter((w) => w.stopped || !words.some((s) => s.stopped && s.at === w.at && said(s) >= said(w)));
       if (r[side].stopped) words.push(r[side]);
       let from = null;
       for (const w of words) {
         if (w.stopped) from ??= w.at;
         else if (from !== null) {
-          if (t >= from && t <= w.at) return true;
+          if (end >= from && t <= w.at) return true;
           from = null;
         }
       }
-      return from !== null && t >= from;
+      return from !== null && end >= from;
     });
   }
 
@@ -847,10 +1094,13 @@ export class Agent {
     this.stateBase = snapshot(this.state);
   }
 
-  /** Takes in what another program wrote to state.json (keeps this program's own unsaved changes). */
-  refreshState() {
+  /**
+   * Takes in what another program wrote to state.json (keeps this program's own unsaved changes).
+   * It looks at most twice a second, unless `force`: there where an old value must not be written back.
+   */
+  refreshState(force = false) {
     const now = Date.now();
-    if (now - (this.refreshedAt ?? 0) < 500) return;
+    if (!force && now - (this.refreshedAt ?? 0) < 500) return;
     this.refreshedAt = now;
     const disk = this.vault.read('state.json', null);
     if (!disk) return;
@@ -865,40 +1115,176 @@ export class Agent {
 
   /** Connects, logs in (NIP-42), and keeps receiving messages addressed to this agent. */
   async connect() {
-    if (this.pool) return;
+    // Whoever asks while the relay is still being read (the first time, or again after the
+    // line dropped) waits for it: a "stop" may be in it.
+    if (this.pool) return this.waitForSync();
     const onauth = async (t) => finalizeEvent(t, this.secret);
     this.onauth = onauth;
-    this.pool = new SimplePool({ enableReconnect: true });
+    // Not the library's reconnecting: it asks again without telling, so what goes out then
+    // could pass a "stop" not read yet. A dropped line ends the subscription instead.
+    this.pool = new SimplePool({ enableReconnect: false });
     this.pool.automaticallyAuth = () => onauth;
-    let eose;
-    const synced = new Promise((r) => (eose = r));
-    // When the connection drops, the library reconnects and asks again before logging
-    // in; the relay refuses and the subscription ends for good. So subscribe again
-    // whenever it ends (the pool logs in first). Envelopes carry a random time up to
-    // 2 days back, so a new subscription looks 3 days back; known messages are skipped.
-    let first = true;
-    const open = () => {
+    // Never let an idle relay go: a dead one, told to later, takes the new one of the same
+    // address out of the pool, which then opens a second connection. (0 is ignored as an option.)
+    this.pool.idleTimeout = 0;
+    this.subs = new Map();
+    this.retries = new Map();
+    // Per relay that has given all it stored: when the last such subscription was asked for.
+    const readThrough = new Map();
+    // Per relay: null until it has answered, true while it is being read, false once lost.
+    const read = new Map(RELAYS.map((url) => [url, null]));
+    const behind = () => (this.synced = new Promise((r) => (this.caughtUp = r)));
+    behind();
+    const mark = (url, state) => {
+      read.set(url, state);
+      const states = [...read.values()];
+      // One relay that cannot be reached does not hold up what another has given.
+      if (states.includes(true) && !states.includes(null)) {
+        this.caughtUp?.();
+        this.caughtUp = null;
+      } else if (!this.caughtUp) behind();
+    };
+    // Subscribe again whenever a subscription ends. Envelopes carry a random time up to
+    // 2 days back, so a new subscription looks 3 days back from when the relay was last read
+    // through (not from now: the line may have been gone for days); known messages are skipped.
+    // Not before the relay was read through once: an older "stop" may not have come yet.
+    // Asked on the relay itself, not through the pool: the pool ends its wait for the stored
+    // messages by itself, and counts that as having read them.
+    const open = async (url) => {
       if (!this.pool) return;
       const filter = { kinds: [1059], '#p': [this.pubkey] };
-      if (!first) filter.since = Math.floor(Date.now() / 1000) - 3 * 86400;
-      first = false;
-      const sub = this.pool.subscribe(RELAYS, filter, {
-        onauth,
-        oneose: () => eose(),
-        onevent: (wrap) => this.receive(wrap),
-        onclose: () => {
-          if (this.sub !== sub || !this.pool) return;
-          this.retry = setTimeout(open, 2000);
-        },
-      });
-      this.sub = sub;
+      // Never ahead of now, should the clock be set back. Kept so: days later, "now" says nothing.
+      if (readThrough.has(url)) {
+        readThrough.set(url, Math.min(readThrough.get(url), Math.floor(Date.now() / 1000)));
+        filter.since = readThrough.get(url) - 3 * 86400;
+      }
+      const mine = {};
+      this.subs.set(url, mine);
+      const current = () => this.subs?.get(url) === mine;
+      // A relay that stays silent does not hold up what another has given. A stop may be on it
+      // too, but the owner's app tells every relay.
+      mine.silent = setTimeout(mark, 6000, url, false);
+      const again = () => {
+        clearTimeout(mine.silent);
+        if (!current()) return;
+        mark(url, false);
+        this.retries.set(url, setTimeout(open, 2000, url));
+      };
+      let relay;
+      try {
+        relay = await this.pool.ensureRelay(url, { connectionTimeout: 3000 });
+      } catch {
+        return again();
+      }
+      const subscribe = (loggedIn) => {
+        if (!current()) return;
+        if (!relay.connected) return again();
+        const asked = Math.floor(Date.now() / 1000);
+        mine.sub = relay.subscribe([filter], {
+          oneose: () => {
+            clearTimeout(mine.silent);
+            if (!current()) return;
+            readThrough.set(url, asked);
+            mark(url, true);
+          },
+          // Opening an envelope takes a signature check and a key agreement: not done twice.
+          alreadyHaveEvent: (id) => this.opened.has(id),
+          onevent: (wrap) => {
+            try {
+              // Not marked: what could not be used as things stand is taken again.
+              if (this.receive(wrap) === false) return;
+            } catch (e) {
+              console.error(`Could not take in a message: ${e.message}`);
+              // Anyone can send one that fails: only the owner's holds up what is said (a "stop" may
+              // follow it), and only until it has failed twice. Left out of `opened`, so the next
+              // subscription takes it again.
+              if (this.#fromOwner(wrap) && !this.failed.has(wrap.id)) {
+                this.failed.add(wrap.id);
+                if (!current()) return;
+                again();
+                this.subs.set(url, {});
+                mine.sub.close();
+              }
+              return;
+            }
+            // Only once it went through: one that failed midway is taken again.
+            this.opened.add(wrap.id);
+            if (this.opened.size > OPENED_MAX) this.opened.delete(this.opened.values().next().value);
+          },
+          onclose: (reason) => {
+            if (!loggedIn && reason.startsWith('auth-required: ')) relay.auth(onauth).then(() => subscribe(true), again);
+            else again();
+          },
+        });
+        // Only the relay's own "end of stored messages" counts, however long it takes.
+        clearTimeout(mine.sub.eoseTimeoutHandle);
+      };
+      subscribe(false);
     };
-    open();
+    for (const url of RELAYS) open(url);
     // An AI with a card from an earlier run says so to the relay once per run.
     if (this.ownerCard) void this.declareAi().catch(() => {});
-    await Promise.race([synced, new Promise((r) => setTimeout(r, 8000))]);
+    return this.waitForSync();
   }
 
+  /** Until the relay has been read, 8 seconds at the most. */
+  async waitForSync() {
+    if (!this.caughtUp) return;
+    let timer;
+    await Promise.race([this.synced, new Promise((r) => (timer = setTimeout(r, 8000)))]);
+    clearTimeout(timer);
+  }
+
+  /** A pairing code is out and still good (one left behind by a stopped program is not). */
+  #pairing() {
+    const pending = read(this.dir, 'pair.json', null);
+    return !!pending && !(Date.now() / 1000 > pending.expires);
+  }
+
+  /**
+   * For words only the owner's app may say, from someone who is not the owner now. false (take the
+   * envelope again) while they may yet turn out to be: no owner, a pairing open, or the owner's
+   * contact not loaded here yet. Otherwise done with: anyone can send such words.
+   */
+  #notOwner(pubkey) {
+    const now = this.ownerKey();
+    return !!now && now !== pubkey && !this.#pairing();
+  }
+
+  /**
+   * Takes the app's stop or resume. One that cannot be written (a full disk) is kept, a stop among
+   * them counting at once, and written when it can be.
+   */
+  #stopWord(word) {
+    const before = this.stopped;
+    if (word) this.unsavedStops.push(word);
+    clearTimeout(this.unsavedTimer);
+    try {
+      while (this.unsavedStops.length) {
+        this.setStopped(...this.unsavedStops[0]);
+        this.unsavedStops.shift();
+      }
+    } catch (e) {
+      console.error(`Could not write what the owner's app said (stop or resume): ${e.message}`);
+      this.unsavedTimer = setTimeout(() => this.#stopWord(), 2000);
+      this.unsavedTimer.unref();
+    }
+    const after = this.stopped;
+    if (after !== before || after !== this.toldStopped) {
+      this.toldStopped = after;
+      for (const l of this.stopListeners) l(after);
+    }
+  }
+
+  #fromOwner(wrap) {
+    try {
+      return this.isOwner(nip17.unwrapEvent(wrap, this.secret).pubkey);
+    } catch {
+      return false;
+    }
+  }
+
+  /** false: nothing was done with it, but it may be of use once something has changed. */
   receive(wrap) {
     let rumor;
     try {
@@ -913,7 +1299,7 @@ export class Agent {
       return;
     }
     if ([SEND_RESULT_KIND, CONTACTS_KIND, PEER_RESULT_KIND].includes(rumor.kind)) {
-      if (!this.isOwner(rumor.pubkey)) return;
+      if (!this.isOwner(rumor.pubkey)) return this.#notOwner(rumor.pubkey);
       let data;
       try {
         data = JSON.parse(rumor.content);
@@ -924,22 +1310,46 @@ export class Agent {
         this.ownerFriends = data.friends.filter((f) => f && HEX.test(f.pubkey ?? '')).map((f) => ({ pubkey: f.pubkey, name: String(f.name ?? '').slice(0, 60) }));
       if (rumor.kind === PEER_RESULT_KIND && data.peer === '*' && !(Number(data.until) > 0)) {
         // Every other AI's permission taken back at once (the app's すべてオフにする).
-        this.refreshState();
-        this.state.peerAis = {};
+        this.refreshState(true);
+        this.#revoke('*', Object.keys(this.state.peerAis), rumor);
         this.saveState();
-        this.peerWaiting.clear();
+        for (const p of [...this.peerWaiting.keys()]) if (!this.peerGrant(p)) this.peerWaiting.delete(p);
       }
       if (rumor.kind === PEER_RESULT_KIND && HEX.test(data.peer ?? '')) {
         // A grant, or (until 0) the owner took it back.
-        this.refreshState();
+        this.refreshState(true);
         if (Number(data.until) > Math.floor(Date.now() / 1000)) {
-          const known = this.state.peerAis[data.peer] ?? {};
-          this.state.peerAis[data.peer] = { ...known, until: Number(data.until), limit: Number(data.limit) || PEER_DAILY_LIMIT };
-        } else delete this.state.peerAis[data.peer];
+          // A grant counts once: the relay delivering it again, after it was taken back, is not a new one
+          // (its date alone does not tell, where the device's clock is ahead).
+          const seen = this.state.peerGrantSeen?.[data.peer] ?? [];
+          // One stopped by a taking back counts as seen too: with a clock set otherwise, or once a date
+          // ahead has passed, the dates alone would let it through.
+          const fresh = !seen.includes(rumor.id);
+          if (fresh) this.state.peerGrantSeen = { ...this.state.peerGrantSeen, [data.peer]: [...seen, rumor.id].slice(-PEER_GRANTS_KEPT) };
+          if (fresh && !this.#takenBackSince(data.peer, rumor.created_at)) {
+            const known = this.state.peerAis[data.peer] ?? {};
+            const at = pastTime(rumor.created_at);
+            // From the backlog, an older grant does not replace a newer one.
+            if (!(this.caughtUp && known.at > at)) {
+              this.state.peerAis[data.peer] = { ...known, until: Number(data.until), limit: Number(data.limit) || PEER_DAILY_LIMIT, at, grant: rumor.id };
+              if (this.caughtUp) this.backlogGrants.set(data.peer, { grant: rumor.id, reading: this.synced });
+            }
+          }
+        } else this.#revoke(data.peer, [data.peer], rumor, Number(data.until) > 0);
         this.saveState();
         const waiting = this.peerWaiting.get(data.peer) ?? [];
         this.peerWaiting.delete(data.peer);
-        if (this.peerGrant(data.peer)) for (const w of waiting) this.receive(w);
+        // Each on its own, and out of `opened` until it went through: one that cannot be written is
+        // taken again from the relay, and does not lose the ones after it.
+        if (this.peerGrant(data.peer))
+          for (const w of waiting) {
+            this.opened.delete(w.id);
+            try {
+              if (this.receive(w) !== false) this.opened.add(w.id);
+            } catch (e) {
+              console.error(`Could not take in a message: ${e.message}`);
+            }
+          }
       }
       const w = this.waiters.get(data.re);
       if (w) {
@@ -948,21 +1358,17 @@ export class Agent {
       }
       return;
     }
-    if (rumor.kind === HOLD_RESULT_KIND) {
-      this.applyHoldResult(rumor);
-      return;
-    }
-    if (rumor.kind === AI_GROUP_KIND) {
-      this.applyGroup(rumor);
-      return;
-    }
+    if (rumor.kind === HOLD_RESULT_KIND) return this.applyHoldResult(rumor);
+    if (rumor.kind === AI_GROUP_KIND) return this.applyGroup(rumor);
     if (rumor.kind === PAIR_KIND) {
+      // Nobody here is pairing: the watcher or `pair` may be, later.
+      if (!this.pairListeners.size) return false;
       for (const l of this.pairListeners) l({ id: rumor.id, pubkey: rumor.pubkey, at: rumor.created_at, content: rumor.content });
       return;
     }
     if (rumor.kind === STOP_KIND) {
       // Only the owner's app (the owner's key) stops or resumes this AI.
-      if (!this.owner || rumor.pubkey !== this.owner.pubkey) return;
+      if (!this.owner || rumor.pubkey !== this.owner.pubkey) return this.#notOwner(rumor.pubkey);
       let s;
       try {
         s = JSON.parse(rumor.content);
@@ -971,9 +1377,10 @@ export class Agent {
       }
       const stop = s?.stop === true ? true : s?.stop === false || s?.resume === true ? false : null;
       if (stop === null) return;
-      // The app says when ({"v":1,"stop":true,"at":unix}); the rumor's own time is the fallback.
-      const at = Number.isInteger(s.at) && s.at > 0 ? s.at : rumor.created_at;
-      if (this.setStopped(stop, at)) for (const l of this.stopListeners) l(stop);
+      // The app says when ({"v":1,"stop":true,"at":unix}); the rumor's own time is the fallback. That
+      // device's clock may be ahead: it counts from now at the latest.
+      const said = Number.isInteger(s.at) && s.at > 0 ? s.at : Math.floor(Number(rumor.created_at) || 0);
+      this.#stopWord([stop, pastTime(said), 'owner', said > 0 ? said : pastTime(said), wrap.id]);
       return;
     }
     if (rumor.kind === ALIVE_ASK_KIND) {
@@ -988,7 +1395,7 @@ export class Agent {
     }
     if (rumor.kind === ALLOW_KIND) {
       // Only the owner's app hands over the list; a newer `at` replaces an older one.
-      if (!this.isOwner(rumor.pubkey)) return;
+      if (!this.isOwner(rumor.pubkey)) return this.#notOwner(rumor.pubkey);
       let d;
       try {
         d = JSON.parse(rumor.content);
@@ -1016,7 +1423,7 @@ export class Agent {
         if (first && rumor.pubkey === first.pubkey && checkOwnerCard(d?.card, this.pubkey, first.pubkey)) this.setOwner(first.pubkey, 'card');
       }
       // Only the owner's app signs or takes back the card; an older word changes nothing.
-      if (!this.owner || rumor.pubkey !== this.owner.pubkey) return;
+      if (!this.owner || rumor.pubkey !== this.owner.pubkey) return this.#notOwner(rumor.pubkey);
       const kept = read(this.dir, 'owner-card.json', null);
       if ((kept?.at ?? 0) > rumor.created_at) return;
       if (d?.card === null) write(this.dir, 'owner-card.json', { at: rumor.created_at, card: null });
@@ -1046,15 +1453,19 @@ export class Agent {
     // Another person's AI writing as itself: only with the owner's permission, and within the limit.
     const selfTag = rumor.tags.find((t) => t[0] === 'ai' && t[1] === rumor.pubkey);
     const isPeerAi = !!selfTag && rumor.pubkey !== this.pubkey && !this.contacts.some((c) => c.pubkey === rumor.pubkey);
-    if (isPeerAi && !rumor.tags.some((t) => t[0] === 'p' && t[1] !== this.pubkey)) {
+    const limited = isPeerAi && !rumor.tags.some((t) => t[0] === 'p' && t[1] !== this.pubkey);
+    if (limited) {
       if (!this.peerGrant(rumor.pubkey)) {
         const waiting = this.peerWaiting.get(rumor.pubkey) ?? [];
-        if (waiting.length < 20) this.peerWaiting.set(rumor.pubkey, [...waiting, wrap]);
+        const kept = waiting.some((w) => w.id === wrap.id);
+        if (!kept && waiting.length < 20) this.peerWaiting.set(rumor.pubkey, [...waiting, wrap]);
         this.askAboutPeer({ pubkey: rumor.pubkey, model: selfTag[2] || undefined, name: selfTag[3] || undefined });
-        return;
+        // One that found no room is gone unless taken again.
+        return kept || waiting.length < 20;
       }
-      if (this.messages.some((m) => m.id === rumor.id) || !this.countPeer(rumor.pubkey)) return;
-      this.aiTalkCheck(rumor.pubkey);
+      if (this.messages.some((m) => m.id === rumor.id)) return;
+      // Over the day's limit: tomorrow it counts.
+      if (!this.countPeer(rumor.pubkey, { count: false })) return false;
     }
     // The chat is everyone except this agent (author and p tags), sorted and joined
     // with ','. One person means a 1:1 chat; more means a group (same as the app).
@@ -1063,7 +1474,7 @@ export class Agent {
       .sort();
     const peer = others.join(',');
     if (!peer || this.messages.some((m) => m.id === rumor.id) || this.strangers.some((m) => m.id === rumor.id)) return;
-    const base = { id: rumor.id, from: rumor.pubkey, peer, at: rumor.created_at };
+    const base = { id: rumor.id, from: rumor.pubkey, peer, at: pastTime(rumor.created_at) };
     // A stranger (not a contact, not an allowed AI, not a group of contacts or one everyone said
     // yes to): only counted, in memory. Their words are never written down or handed to the AI.
     // Another command (`add`, `pair`) may have added someone since this program started.
@@ -1092,8 +1503,19 @@ export class Agent {
     // Kept from AIs by its writer: remembered as seen (no answer, no repeat), without its words.
     // AIの検査: characters a person cannot see are taken out before the AI ever reads the words.
     const m = this.keptFromAi(rumor) ? { ...base, noai: true } : { ...base, text: cleanForAi(String(rumor.content)) };
-    this.messages = this.fresh([...this.messages, m].sort((a, b) => a.at - b.at));
-    this.vault.write('messages.json', this.messages);
+    // Held only once written: one that could not be written is not "already there" when taken again.
+    const messages = this.fresh([...this.messages, m].sort((a, b) => a.at - b.at));
+    this.vault.write('messages.json', messages);
+    this.messages = messages;
+    // Counted once written: one that has to be taken again counts only then.
+    if (limited) {
+      try {
+        this.countPeer(rumor.pubkey);
+        this.aiTalkCheck(rumor.pubkey);
+      } catch (e) {
+        console.error(`Could not count a message: ${e.message}`);
+      }
+    }
     for (const l of this.listeners) l(m);
   }
 
@@ -1103,7 +1525,7 @@ export class Agent {
    * app sends those (askOwnerToSend). `notice` counts for the owner only.
    */
   async send(peer, text, { notice = false } = {}) {
-    if (this.stopped) throw new Error('Stopped by your owner. Nothing is sent until they resume you.');
+    haltIfStopped(this, 'Nothing is sent');
     // AIの検査: a key, a recovery code, an API key or a card number never leaves as this AI's message.
     const secret = findSecret(String(text));
     if (secret) throw Object.assign(new Error(`Not sent: the text looks like it carries a secret (${secret}).`), { code: 'SECRET' });
@@ -1121,6 +1543,8 @@ export class Agent {
     const why = toAi ? this.aiTalkCheck(peer, { count: false }) : '';
     if (why) throw new Error(why);
     await this.connect();
+    haltIfStopped(this, 'Nothing is sent');
+    holdIfUnread(this);
     if (this.peerGrant(peer) && !this.contacts.some((c) => c.pubkey === peer) && !this.countPeer(peer)) throw new Error("Today's limit with this AI is used up.");
     // A notice to the owner about a limit is the one message past the limit.
     if (!notice && !this.countSend(peer)) {
@@ -1133,6 +1557,7 @@ export class Agent {
     const tags = [...members.map((m) => ['p', m]), this.myAiTag()];
     const rumor = nip59.createRumor({ kind: 14, content: text, tags, created_at: Math.floor(Date.now() / 1000) }, this.secret);
     const wraps = [...members, this.pubkey].map((to) => nip59.createWrap(nip59.createSeal(rumor, this.secret, to), to));
+    haltIfStopped(this, 'Nothing is sent');
     await this.publish(wraps);
     if (!notice) this.markSentTo(peer);
     this.receive(wraps[1]);
@@ -1180,6 +1605,8 @@ export class Agent {
       await this.connect();
       const content = JSON.stringify({ name, avatar: ref });
       const rumors = to.map((p) => nip59.createRumor({ kind: PROFILE_KIND, content, tags: [['p', p]], created_at: now }, this.secret));
+      // Not yet read: the next round sends it.
+      if (this.stopped || this.caughtUp) return 0;
       await this.publish(rumors.map((r, i) => wrapQuiet(r, this.secret, to[i])));
       for (const p of to) sent[p] = now;
     }
@@ -1250,6 +1677,8 @@ export class Agent {
   async sendDraft(to, re, text) {
     if (this.stopped) throw new Error('Stopped by your owner.');
     await this.connect();
+    haltIfStopped(this, 'Nothing is sent');
+    holdIfUnread(this);
     const content = JSON.stringify({ re, text: String(text).slice(0, DRAFT_TEXT_MAX) });
     const rumor = nip59.createRumor({ kind: DRAFT_KIND, content, tags: [['p', to], ['e', re]], created_at: Math.floor(Date.now() / 1000) }, this.secret);
     await this.publish([wrapExpiring(rumor, this.secret, to)]);
@@ -1259,11 +1688,18 @@ export class Agent {
   /**
    * Tells the owner's app whether this AI is running ({"online"} only, no words). Not send(): it
    * must also go out right after the owner stopped this AI (offline). Nothing without an owner.
+   * "Offline" does not wait for the relay to be read: it carries no words, and it is how the owner
+   * learns that a stop was heard. "Online" waits: a "stop" may be there.
    */
   async announceAlive(online) {
     const owner = this.owner;
     if (!owner) return false;
     await this.connect();
+    if (online) {
+      while (this.caughtUp) await this.synced;
+      // Closed meanwhile, or the "stop" was there.
+      if (!this.pool || this.stopped) return false;
+    }
     const now = Math.floor(Date.now() / 1000);
     const rumor = nip59.createRumor({ kind: ALIVE_KIND, content: JSON.stringify({ v: 1, online: !!online, at: now }), tags: [['p', owner.pubkey]], created_at: now }, this.secret);
     await this.publish([wrapExpiring(rumor, this.secret, owner.pubkey, ALIVE_TTL, now)]);
@@ -1277,8 +1713,10 @@ export class Agent {
   async askOwner(kind, data, ms = 60_000) {
     const owner = this.owner;
     if (!owner) throw new Error('No owner yet. Run: tegami-agent add "<your invite link>" --trust');
-    if (this.stopped) throw new Error('Stopped by your owner. Nothing is asked until they resume you.');
+    haltIfStopped(this, 'Nothing is asked');
     await this.connect();
+    haltIfStopped(this, 'Nothing is asked');
+    holdIfUnread(this);
     const rumor = nip59.createRumor({ kind, content: JSON.stringify({ v: 1, ...data, n: Math.random() }), tags: [['p', owner.pubkey]], created_at: Math.floor(Date.now() / 1000) }, this.secret);
     const answer = new Promise((resolve) => {
       const t = setTimeout(() => {
@@ -1331,7 +1769,7 @@ export class Agent {
   async askOwnerToSend(peer, text, why, note = '', inReplyTo = '') {
     const owner = this.owner;
     if (!owner) throw new Error('No owner yet. Run: tegami-agent add "<your invite link>" --trust');
-    if (this.stopped) throw new Error('Stopped by your owner. Nothing is asked until they resume you.');
+    haltIfStopped(this, 'Nothing is asked');
     const { reason, detail } = holdOnWire(why, note, text);
     if (!HOLD_REASONS.includes(reason)) throw new Error(`Unknown reason: ${why}`);
     const group = !HEX.test(peer);
@@ -1340,6 +1778,8 @@ export class Agent {
     const body = String(text).slice(0, HOLD_TEXT_MAX);
     if (findSecret(body)) throw Object.assign(new Error('Not asked: the text looks like it carries a secret.'), { code: 'SECRET' });
     if (!group) await this.connect();
+    haltIfStopped(this, 'Nothing is asked');
+    holdIfUnread(this);
     if (!this.countSend(peer)) throw Object.assign(new Error(`Today's limit of ${this.settings.dailyReplies} messages to this chat is used up.`), { code: 'DAILY_LIMIT' });
     if (group) throw Object.assign(new Error('The owner can send to one person only, not to a group.'), { code: 'GROUP' });
     const id = randomBytes(16).toString('hex');
@@ -1357,7 +1797,7 @@ export class Agent {
 
   /** The owner's answer to an ask of askOwnerToSend: sent means the owner's app sent it, so this AI has now replied to that person. */
   applyHoldResult(rumor) {
-    if (!this.owner || rumor.pubkey !== this.owner.pubkey) return;
+    if (!this.owner || rumor.pubkey !== this.owner.pubkey) return this.#notOwner(rumor.pubkey);
     let d;
     try {
       d = JSON.parse(rumor.content);
@@ -1376,9 +1816,56 @@ export class Agent {
     for (const l of this.holdListeners) l({ id: d.id, peer: h.peer, result: String(d.result) });
   }
 
+  /**
+   * Takes these permissions back. The relay holds a revocation for weeks and hands it over at every
+   * start, also after the owner allowed again: one heard before takes nothing, and neither does one
+   * older than a grant just taken from the same backlog. In doubt it takes.
+   */
+  #revoke(key, peers, rumor, ranOut = false) {
+    const heard = this.state.peerRevokeSeen?.[key] ?? [];
+    if (!heard.includes(rumor.id)) {
+      const at = pastTime(rumor.created_at);
+      for (const p of peers) {
+        const g = this.state.peerAis[p];
+        if (!g) continue;
+        // Older by its date loses only to a grant this program took from the same backlog. Against
+        // any other, a slow clock would otherwise keep what was taken back.
+        // A grant that had run out (not a taking back) from the backlog never takes a newer one.
+        const took = this.backlogGrants.get(p);
+        const newer = this.caughtUp && at < g.at && (ranOut || (took?.grant === g.grant && took.reading === this.synced));
+        if (!newer) delete this.state.peerAis[p];
+      }
+      this.state.peerRevokeSeen = { ...this.state.peerRevokeSeen, [key]: [...heard, rumor.id].slice(-50) };
+      // Only when first heard, and never ahead of then: a grant given afterwards must count.
+      this.#takenBack(key, at, rumor.created_at);
+    }
+  }
+
+  /**
+   * Remembers when a permission (or all of them, '*') was taken back: the relay hands the newest
+   * envelope over first and keeps both for a while, so the earlier grant arrives after it.
+   */
+  #takenBack(peer, at, raw) {
+    this.state.peerTakenBack = { ...this.state.peerTakenBack, [peer]: Math.max(at, this.state.peerTakenBack?.[peer] ?? 0) };
+    // The date as written, where the revoking clock was ahead.
+    if (raw > at) this.state.peerTakenBackAhead = { ...this.state.peerTakenBackAhead, [peer]: Math.max(raw, this.state.peerTakenBackAhead?.[peer] ?? 0) };
+  }
+
+  #takenBackSince(peer, at) {
+    // A grant dated ahead comes from a fast clock too: it is held against the date as written.
+    const ahead = at > Math.floor(Date.now() / 1000) + CLOCK_SLACK;
+    return [peer, '*'].some((k) => {
+      const back = this.state.peerTakenBack?.[k];
+      return (back !== undefined && at <= back) || (ahead && at <= (this.state.peerTakenBackAhead?.[k] ?? 0));
+    });
+  }
+
   /** Asks the owner's app whether this AI may talk to another person's AI. */
   async askPeer(peer, ms) {
+    // Saved at once: an unsaved change here would later be written over the other program's grant.
+    this.refreshState(true);
     this.state.peerAis[peer.pubkey] = { ...(this.state.peerAis[peer.pubkey] ?? { until: 0 }), name: peer.name, model: peer.model };
+    this.saveState();
     const r = await this.askOwner(PEER_ASK_KIND, { peer }, ms);
     return !!r && Number(r.until) > Math.floor(Date.now() / 1000);
   }
@@ -1388,11 +1875,14 @@ export class Agent {
     const last = this.peerAsked.get(peer.pubkey) ?? 0;
     if (Date.now() - last < 3_600_000 || !this.owner) return;
     this.peerAsked.set(peer.pubkey, Date.now());
-    this.askPeer(peer).catch(() => {});
+    // Not asked at all while the relay was unread: the next message asks again.
+    this.askPeer(peer).catch((e) => e.code === 'NOT_READ' && this.peerAsked.delete(peer.pubkey));
   }
 
   /** An invitation into a group, or a member's answer (client/src/lib/ai-actions.ts). */
   applyGroup(rumor) {
+    // Words are put in order by their time.
+    if (!Number.isInteger(rumor.created_at) || rumor.created_at <= 0) return;
     let r;
     try {
       r = JSON.parse(rumor.content);
@@ -1402,16 +1892,31 @@ export class Agent {
     if (r?.ai !== this.pubkey || !Array.isArray(r.members)) return;
     const members = [...new Set(r.members.filter((m) => HEX.test(m)))].sort();
     if (!members.includes(rumor.pubkey) || members.includes(this.pubkey)) return;
+    const owner = this.owner?.pubkey;
+    // Without the owner in it: done with, unless who the owner is may still change.
+    if (!owner || !members.includes(owner)) return !!owner && !this.#pairing();
     const room = members.join(',');
+    // Another program of this AI may have saved a later word: all groups are written back together.
+    this.refreshState(true);
     const cur = this.state.groups[room];
-    const at = rumor.created_at;
+    const now = Math.floor(Date.now() / 1000);
+    // A word dated ahead counts from now, so it is remembered by id: arriving again it would
+    // otherwise be newer than what was said since.
+    const ahead = rumor.created_at > now;
+    if (ahead && cur?.ahead?.includes(rumor.id)) return;
+    const at = Math.min(rumor.created_at, now);
     if (r.t === 'invite') {
       if (cur && cur.at >= at) return;
-      this.state.groups[room] = { at, answers: { [rumor.pubkey]: { yes: true, at } } };
+      this.state.groups[room] = { at, by: rumor.pubkey, answers: { [rumor.pubkey]: { yes: true, at } }, ahead: cur?.ahead };
     } else if (r.t === 'answer' && typeof r.yes === 'boolean') {
-      if (!cur || at < cur.at || (cur.answers[rumor.pubkey]?.at ?? -1) > at) return;
+      // The invitation this answers has not come yet.
+      if (!cur) return false;
+      if (at < cur.at || (cur.answers[rumor.pubkey]?.at ?? -1) > at) return;
       cur.answers[rumor.pubkey] = { yes: r.yes, at };
     } else return;
+    const g = this.state.groups[room];
+    if (ahead) g.ahead = [...(g.ahead ?? []), rumor.id].slice(-20);
+    this.#dropPendingGroups(owner);
     this.saveState();
   }
 
@@ -1455,12 +1960,18 @@ export class Agent {
   }
 
   close() {
-    clearTimeout(this.retry);
-    const sub = this.sub;
-    this.sub = null;
-    sub?.close();
+    for (const timer of this.retries?.values() ?? []) clearTimeout(timer);
+    const subs = this.subs;
+    this.subs = null;
+    for (const { sub, silent } of subs?.values() ?? []) {
+      clearTimeout(silent);
+      sub?.close();
+    }
     this.pool?.destroy();
     this.pool = null;
+    // Nobody is left waiting.
+    this.caughtUp?.();
+    this.caughtUp = null;
   }
 }
 

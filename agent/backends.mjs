@@ -13,12 +13,12 @@
 // it through third-party software, so saveBackend refuses it by name. An owner who types their
 // own command line for it (`backend command --run "agy ... -p" --prompt-arg`) does so on their own.
 
-import { spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, extname, isAbsolute, join } from 'node:path';
+import { basename, delimiter, extname, isAbsolute, join } from 'node:path';
 import { accountFor, forget, protect, refusePlain, storeKind, unprotect, warnPlain } from './secrets.mjs';
-import { Vault } from './vault.mjs';
+import { replaceFile, Vault } from './vault.mjs';
 
 /**
  * kind: how the request is shaped. key: an API key is needed ('optional' for servers that
@@ -99,19 +99,31 @@ export function readJson(dir, file, fallback) {
   }
 }
 
+// Written beside and put in place: a program that reads meanwhile never gets half a file.
 function writePrivate(dir, file, value) {
-  const path = join(dir, file);
-  writeFileSync(path, JSON.stringify(value, null, 2));
-  try {
-    chmodSync(path, 0o600);
-  } catch {
-    // Windows: the file sits in the user's own profile folder.
-  }
+  replaceFile(join(dir, file), JSON.stringify(value, null, 2), 0o600);
 }
 
-/** The backend set for this AI friend (Claude Code when none is set). */
-export function loadBackend(dir) {
-  return readJson(dir, 'backend.json', { type: 'claude-code' });
+/** backend.json is there but cannot be used: better no reply than one by another AI than the owner chose. */
+const brokenBackend = () => Object.assign(new Error('The AI setting (backend.json) cannot be read, or is not one this version knows. Choose the AI again: tegami-agent backend <type>'), { code: 'BACKEND' });
+const known = (type) => Object.hasOwn(BACKENDS, type);
+
+/**
+ * The backend set for this AI friend (Claude Code when none is set). Throws (BACKEND) when the file cannot be used.
+ * tries: 1 for a list on a screen, which must not wait.
+ */
+export function loadBackend(dir, { tries = 4 } = {}) {
+  for (let i = 0; ; i++) {
+    try {
+      const config = JSON.parse(readFileSync(join(dir, 'backend.json'), 'utf8'));
+      if (known(config?.type)) return config;
+    } catch (e) {
+      if (e.code === 'ENOENT') return { type: 'claude-code' };
+    }
+    // A reading that failed for a moment (another program holds the file) goes through shortly after.
+    if (i >= tries - 1) throw brokenBackend();
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  }
 }
 
 /**
@@ -240,30 +252,33 @@ export function redact(text, keys) {
  * system: the everyday instructions, as text or as a function read at each reply (instructions.mjs).
  * settings (lib.mjs loadSettings): tools (everyday replies use the command backend's tool-open line, runWithTools), remember (keep the
  * conversation), keepDays (how long a conversation is kept).
+ * reply(…, { signal }) stops the program or the request when the signal aborts (error code STOPPED);
+ * { timeout } replaces the time limit of the program.
  */
 export function makeResponder({ dir, config, system, draftSystem, checkSystem = draftSystem, command, settings = {}, vault }) {
   // history.json is sealed by the AI friend's vault (vault.mjs). Without one it stays in memory.
   const records = vault ?? new Vault(dir, () => null);
   const { tools = false, remember = true, keepDays = 30 } = settings;
-  const b = BACKENDS[config.type] ?? BACKENDS['claude-code'];
   const spec = commandSpec(config, command);
+  const b = BACKENDS[config.type];
   if (spec)
-    return async (prompt, { draft = false, check = false, peer = '', timeout } = {}) => {
+    return async (prompt, { draft = false, check = false, peer = '', timeout, signal } = {}) => {
       if (check) draft = true;
       const instructions = check ? checkSystem : draft ? draftSystem : typeof system === 'function' ? system() : system;
       // The line that opens the tools is for everyday replies the owner opened them for. Drafts and checks never get it.
       const line = tools && !draft && spec.runWithTools ? spec.runWithTools : spec.run;
+      const limit = timeout ?? (check ? CHECK_PROCESS_TIMEOUT : line === spec.run ? REPLY_TIMEOUT : TOOLS_TIMEOUT);
       return converse({
         records, peer, prompt, draft, remember, keepDays,
         ask: async (turns) => {
-          const r = await runCommand(spec, line, instructions, turns, workFolder(dir, spec, line), check ? { timeout: timeout ?? CHECK_PROCESS_TIMEOUT } : {});
+          const r = await runCommand(spec, line, instructions, turns, workFolder(dir, spec, line), { timeout: limit, signal, record: dir });
           if (!check && r.model) noteModel(dir, r.model);
           return r.text;
         },
       });
     };
   if (b.kind === 'command') throw new Error('The command backend needs a command line: tegami-agent backend command --run "<command>" (or --command "<command>" on watch).');
-  return async (prompt, { draft = false, check = false, peer = '' } = {}) => {
+  return async (prompt, { draft = false, check = false, peer = '', signal } = {}) => {
     if (check) draft = true;
     const keys = loadKeys(dir);
     const key = keys[config.type] ?? '';
@@ -274,9 +289,9 @@ export function makeResponder({ dir, config, system, draftSystem, checkSystem = 
       ask: async (turns) => {
         let text;
         try {
-          text = await callApi(b.kind, { url: config.url, model: config.model, key, system: check ? checkSystem : draft ? draftSystem : typeof system === 'function' ? system() : system, turns });
+          text = await callApi(b.kind, { url: config.url, model: config.model, key, system: check ? checkSystem : draft ? draftSystem : typeof system === 'function' ? system() : system, turns, signal });
         } catch (e) {
-          throw new Error(redact(e.message, keys));
+          throw Object.assign(new Error(redact(e.message, keys)), { code: e.code, log: e.log });
         }
         if (!check) noteModel(dir, config.model);
         return text;
@@ -315,7 +330,8 @@ export function ownerFileNote(config, override, { env = process.env, home = home
  */
 export function commandSpec(config, override) {
   if (typeof override === 'string' && override.trim()) return { run: override.trim(), input: 'stdin' };
-  const b = BACKENDS[config?.type] ?? BACKENDS['claude-code'];
+  if (!known(config?.type)) throw brokenBackend();
+  const b = BACKENDS[config.type];
   if (b.preset) return b.preset;
   if (b.kind === 'command' && config?.run) {
     return { run: config.run, runWithTools: config.runWithTools || undefined, input: config.input === 'arg' ? 'arg' : 'stdin' };
@@ -349,6 +365,9 @@ async function converse({ records, peer, prompt, draft, remember, keepDays, ask 
   return text;
 }
 
+// Anything an AI may take for the end of a line.
+export const BREAK = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/g;
+
 /**
  * The one plain text a command gets on stdin: the instructions, the conversation so far (when
  * there is one), the new message, and a closing line. The words follow the language of the
@@ -360,7 +379,8 @@ export function commandInput(instructions, turns) {
   const lines = [instructions, ''];
   if (before.length) {
     lines.push('--- これまでの会話 ---');
-    for (const t of before) lines.push(`${t.role === 'user' ? '相手' : 'あなた'}: ${t.text}`);
+    // The AI's words are indented like a friend's (gateway.mjs `spoken`): a friend can have it write any line.
+    for (const t of before) lines.push(t.role === 'user' ? `相手: ${t.text}` : `あなた: ${String(t.text).replace(BREAK, '\n  ')}`);
   }
   lines.push('--- 新しいメッセージ ---', last, '', '上の指示に従い、返事の本文だけを書いてください。');
   return lines.join('\n');
@@ -376,16 +396,41 @@ export function noteModel(dir, model) {
   writePrivate(dir, 'model.json', { model: m, at: Math.floor(Date.now() / 1000) });
 }
 
+// An API answers one request without tools: five minutes is already a hung one.
 const TIMEOUT = 300_000;
+// A program may think for long, and with tools open work for long: these limits only end a hung one,
+// so they are far above any real reply and a long answer is never cut.
+export const REPLY_TIMEOUT = 30 * 60_000;
+export const TOOLS_TIMEOUT = 2 * 60 * 60_000;
 
-async function post(url, headers, body) {
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...headers },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(TIMEOUT),
-  });
-  const raw = await res.text();
+// The log is not encrypted, and what a program or a service says in an error can repeat a friend's
+// words or the reply: the screen shows it, the log gets `log` (the kind, the code, the length, and
+// the few fixed phrases that say what to do; the desktop app looks for the signed-out ones).
+const KNOWN_ERRORS = /OAuth session expired|Not logged in|Please run \/login|is not recognized|command not found|ECONNREFUSED|ENOTFOUND|rate limit|usage limit/i;
+function outsideError(message, kind, said) {
+  const known = KNOWN_ERRORS.exec(said)?.[0];
+  return Object.assign(new Error(message), { log: `${kind}, ${said.length} characters of error output)${known ? `: ${known}` : ''}` });
+}
+/** An error for what a program that ended printed. */
+const programError = (said, code, otherwise) => (said ? outsideError(said.slice(-300), `the program failed (exit code ${code}`, said) : new Error(otherwise));
+
+/** The error of a reply that was stopped (the owner's stop). */
+const stoppedError = () => Object.assign(new Error('stopped by the owner'), { code: 'STOPPED' });
+
+async function post(url, headers, body, signal) {
+  let res;
+  let raw;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify(body),
+      signal: AbortSignal.any([AbortSignal.timeout(TIMEOUT), ...(signal ? [signal] : [])]),
+    });
+    raw = await res.text();
+  } catch (e) {
+    throw signal?.aborted ? stoppedError() : e;
+  }
   let json = null;
   try {
     json = JSON.parse(raw);
@@ -394,19 +439,21 @@ async function post(url, headers, body) {
   }
   if (!res.ok) {
     const msg = json?.error?.message ?? json?.error ?? json?.[0]?.error?.message ?? raw.slice(0, 300);
-    throw new Error(`HTTP ${res.status}: ${typeof msg === 'string' ? msg : JSON.stringify(msg)}`);
+    const said = typeof msg === 'string' ? msg : JSON.stringify(msg);
+    throw outsideError(`HTTP ${res.status}: ${said}`, `the service refused (HTTP ${res.status}`, said);
   }
   if (!json) throw new Error('The AI did not answer with JSON.');
   return json;
 }
 
 /** One request to an API. turns: [{role: 'user'|'assistant', text}], oldest first, ending with the user. */
-export async function callApi(kind, { url, model, key, system, turns }) {
+export async function callApi(kind, { url, model, key, system, turns, signal }) {
   if (kind === 'anthropic') {
     const json = await post(
       `${url}/messages`,
       { 'x-api-key': key, 'anthropic-version': '2023-06-01' },
       { model, max_tokens: 4096, system, messages: turns.map((t) => ({ role: t.role, content: t.text })) },
+      signal,
     );
     if (json.stop_reason === 'refusal') throw new Error('The AI declined to answer.');
     return (json.content ?? []).filter((c) => c.type === 'text').map((c) => c.text).join('');
@@ -419,6 +466,7 @@ export async function callApi(kind, { url, model, key, system, turns }) {
         systemInstruction: { parts: [{ text: system }] },
         contents: turns.map((t) => ({ role: t.role === 'assistant' ? 'model' : 'user', parts: [{ text: t.text }] })),
       },
+      signal,
     );
     const parts = json.candidates?.[0]?.content?.parts;
     if (!parts) throw new Error(`The AI gave no answer${json.promptFeedback?.blockReason ? ` (${json.promptFeedback.blockReason})` : ''}.`);
@@ -428,7 +476,7 @@ export async function callApi(kind, { url, model, key, system, turns }) {
   const json = await post(`${url}/chat/completions`, key ? { Authorization: `Bearer ${key}` } : {}, {
     model,
     messages: [{ role: 'system', content: system }, ...turns.map((t) => ({ role: t.role, content: t.text }))],
-  });
+  }, signal);
   const content = json.choices?.[0]?.message?.content;
   if (typeof content !== 'string') throw new Error('The AI gave no answer.');
   return content;
@@ -436,47 +484,223 @@ export async function callApi(kind, { url, model, key, system, turns }) {
 
 // ---------- programs on this computer ----------
 
+// The programs running now (process number -> the file that notes it in the AI friend's folder).
+// However this process ends, their whole trees are stopped first; the files are for when it is
+// killed and nothing here runs (stopLeftovers).
+const running = new Map();
+let leaving = false;
+const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'];
+// A signal nobody else handles still ends this process, after the programs.
+const onSignal = (sig) => {
+  endPrograms();
+  if (!process.listenerCount(sig)) process.kill(process.pid, sig);
+};
+
+/** For a process that is about to end: stops the running programs; none starts and no reply settles after this. */
+export function endPrograms() {
+  leaving = true;
+  // All of them first: nothing about a note may keep a program running.
+  for (const pid of running.keys()) killTree(pid);
+  for (const note of running.values()) dropNote(note);
+  running.clear();
+}
+
+/** A note another program holds stays: stopLeftovers takes it away later. */
+function dropNote(note) {
+  if (!note) return;
+  try {
+    rmSync(note, { force: true });
+  } catch {}
+}
+
+function track(pid, record) {
+  if (!pid) return;
+  if (!running.size) {
+    process.on('exit', endPrograms);
+    for (const s of SIGNALS) process.once(s, onSignal);
+  }
+  let note = '';
+  if (record) {
+    note = join(record, `running.${pid}.pid`);
+    try {
+      writeFileSync(note, String(process.pid));
+    } catch {
+      note = '';
+    }
+  }
+  running.set(pid, note);
+}
+
+function untrack(pid) {
+  if (!running.has(pid)) return;
+  dropNote(running.get(pid));
+  running.delete(pid);
+  if (running.size) return;
+  process.off('exit', endPrograms);
+  for (const s of SIGNALS) process.off(s, onSignal);
+}
+
+// Linux: what a noted program starts inherits this in its environment: whose watcher, for which friend.
+const MARK = 'TEGAMI_RUN';
+const markOf = (owner, dir) => `${owner}:${basename(dir)}`;
+
+/** Whether the program with this number has the mark in its environment (false when that cannot be read). */
+export function carries(pid, mark, proc = '/proc') {
+  try {
+    return readFileSync(join(proc, String(pid), 'environ'), 'utf8').split('\0').includes(`${MARK}=${mark}`);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Runs a program, feeding `input` on stdin. target: a command line (string, through the shell,
  * so `claude` (claude.cmd on Windows) is found) or { file, args } (no shell). Resolves with the
- * exit code and output.
+ * exit code and output. The whole process tree (the shell and the program it started) is stopped
+ * when the time limit passes (TIMEOUT), when `signal` aborts (STOPPED) and when this process ends.
+ * record: the folder that notes the program while it runs.
  */
-function run(target, input, cwd, env = process.env, { timeout = 0 } = {}) {
+function run(target, input, cwd, env = process.env, { timeout = 0, signal, record } = {}) {
   return new Promise((resolve, reject) => {
-    // With a timeout on macOS and Linux, the program leads its own process group, so killTree can
-    // stop the group (the shell and the program under it), not only the shell.
-    const detached = timeout > 0 && process.platform !== 'win32';
-    const opts = { cwd, env, windowsHide: true, detached, stdio: ['pipe', 'pipe', 'pipe'] };
+    if (leaving) return;
+    if (signal?.aborted) return reject(stoppedError());
+    if (record && process.platform === 'linux') env = { ...env, [MARK]: markOf(process.pid, record) };
+    // On macOS and Linux the program leads its own process group, so killTree can stop the group.
+    const opts = { cwd, env, windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] };
     const p = typeof target === 'string' ? spawn(target, { ...opts, shell: true }) : spawn(target.file, target.args, { ...opts, shell: false });
+    track(p.pid, record);
     let out = '';
     let err = '';
     let timer;
-    // timeout: the whole process tree is stopped (the shell and the program it started), and
-    // the call fails. Used by the AI check, so a hung check never keeps a process alive.
-    if (timeout > 0)
-      timer = setTimeout(() => {
-        killTree(p.pid);
-        reject(Object.assign(new Error('the program took too long'), { code: 'TIMEOUT' }));
-      }, timeout);
+    const done = (settle, value) => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      if (leaving) return;
+      untrack(p.pid);
+      settle(value);
+    };
+    const end = (error) => {
+      killTree(p.pid);
+      done(reject, error);
+    };
+    const onAbort = () => end(stoppedError());
+    signal?.addEventListener('abort', onAbort);
+    if (timeout > 0) timer = setTimeout(() => end(Object.assign(new Error('the program took too long'), { code: 'TIMEOUT' })), timeout);
     p.stdout.on('data', (d) => (out += d));
     p.stderr.on('data', (d) => (err += d));
-    p.on('error', (e) => (clearTimeout(timer), reject(e)));
-    p.on('exit', (code) => (clearTimeout(timer), resolve({ code, out, err })));
+    p.on('error', (e) => done(reject, e));
+    p.on('exit', (code) => done(resolve, { code, out, err }));
     p.stdin.on('error', () => {});
     p.stdin.end(input);
   });
 }
 
-/** Stops a process and what it started (on Windows the shell's child does not stop with it). */
+/**
+ * Stops a process and what it started (on Windows the shell's child does not stop with it). Returns
+ * only when that is done: a process that is ending does not wait for anything started later.
+ */
 function killTree(pid) {
   if (!pid) return;
   try {
-    if (process.platform === 'win32') spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+    if (process.platform === 'win32') execFileSync('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 10_000 });
     else process.kill(-pid, 'SIGKILL');
   } catch {
     try {
       process.kill(pid, 'SIGKILL');
     } catch {}
+  }
+}
+
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const powershell = (script) =>
+  execFileSync(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] });
+/** A .NET date as milliseconds since 1970 (UTC: no time zone, summer time or language in it). */
+const epochMs = (date) => `[DateTimeOffset]::new((${date}).ToUniversalTime(),[TimeSpan]::Zero).ToUnixTimeMilliseconds()`;
+
+/** When the program with this number started (ms since 1970), or null when that cannot be read. */
+export function startedAt(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  try {
+    let at;
+    if (process.platform === 'win32')
+      // Get-Process may not read a system program's start time without rights; CIM does.
+      at = Number(powershell(`$t = (Get-Process -Id ${pid}).StartTime; if (-not $t) { $t = (Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CreationDate }; ${epochMs('$t')}`).trim() || NaN);
+    else if (process.platform === 'linux') {
+      // Field 22 of stat, after the name in brackets: ticks (100 a second) since the computer started.
+      const ticks = Number(readFileSync(`/proc/${pid}/stat`, 'utf8').split(')').pop().trim().split(' ')[19]);
+      at = (Number(/^btime (\d+)/m.exec(readFileSync('/proc/stat', 'utf8'))[1]) + ticks / 100) * 1000;
+    } else at = Date.parse(`${execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: 5000, env: { ...process.env, LC_ALL: 'C', TZ: 'UTC0' } }).trim()} UTC`);
+    return Number.isFinite(at) && at > 0 ? at : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The programs a dead program left: its children (Windows), the rest of its group (elsewhere). */
+function childrenOf(pid) {
+  try {
+    if (process.platform === 'win32')
+      return powershell(`Get-CimInstance Win32_Process -Filter 'ParentProcessId=${pid}' | ForEach-Object { "$($_.ProcessId) $(${epochMs('$_.CreationDate')})" }`)
+        .split('\n')
+        .map((l) => l.trim().split(' ').map(Number))
+        .filter(([p]) => p > 0)
+        .map(([p, at]) => ({ pid: p, at }));
+    return execFileSync('ps', ['-A', '-o', 'pid=,pgid='], { encoding: 'utf8', timeout: 5000 })
+      .split('\n')
+      .map((l) => l.trim().split(/\s+/).map(Number))
+      .filter(([p, group]) => group === pid && p !== pid)
+      .map(([p]) => ({ pid: p, at: startedAt(p) }));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Stops what a killed process left running, by the notes in the AI friend's folder. A process
+ * number is given out again, so a program is stopped only when it started when the note was
+ * written; when that cannot be read, nothing is stopped. all: also the programs of a process
+ * that still runs (the friend is being removed).
+ */
+export function stopLeftovers(dir, { all = false } = {}) {
+  let names = [];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    const pid = Number(/^running\.(\d+)\.pid$/.exec(name)?.[1]);
+    if (!pid) continue;
+    const note = join(dir, name);
+    try {
+      const noted = statSync(note).mtimeMs;
+      const owner = Number(readFileSync(note, 'utf8'));
+      if (!all && owner !== process.pid && alive(owner) && !(startedAt(owner) > noted + 2000)) continue;
+      const ours = (at) => at !== null && at > noted - 10_000 && at < noted + 2000;
+      if (alive(pid)) {
+        const at = startedAt(pid);
+        if (at === null) continue;
+        if (ours(at)) killTree(pid);
+      } else {
+        // The rest of a group can have started long after the note. Only the mark says that: the group's
+        // number alone could be that of a later group. (macOS shows no environment: not done there.)
+        const marked = (c) => process.platform === 'linux' && carries(c.pid, markOf(owner, dir));
+        const left = childrenOf(pid).filter((c) => ours(c.at) || marked(c));
+        if (process.platform === 'win32') left.forEach((c) => killTree(c.pid));
+        else if (left.length) killTree(pid);
+      }
+      rmSync(note, { force: true });
+    } catch {
+      // Gone while we looked.
+    }
   }
 }
 
@@ -502,7 +726,8 @@ export function tokenize(line) {
       any = false;
     } else cur += ch;
   }
-  if (quote) throw new Error(`A quote is not closed in the command line: ${line}`);
+  // The line may hold a key: the screen shows it, the log does not.
+  if (quote) throw Object.assign(new Error(`A quote is not closed in the command line: ${line}`), { log: 'a quote is not closed in the command line' });
   if (cur || any) words.push(cur);
   return words;
 }
@@ -564,9 +789,9 @@ async function runCommand(spec, line, instructions, turns, cwd, opts = {}) {
     }
   } else r = await run(line, commandInput(instructions, turns), cwd, env, opts);
   if (r.code !== 0 && spec.read === 'claude-json' && /unknown option.*--safe-mode/.test(r.err)) throw new Error('This Claude Code is too old to leave out your own settings (--safe-mode). Update it: claude update');
-  if (r.code !== 0) throw new Error(r.err.trim().slice(-300) || `the command exited with code ${r.code}`);
+  if (r.code !== 0) throw programError(r.err.trim(), r.code, `the command exited with code ${r.code}`);
   const { text, model } = readOutput(spec.read, r.out, r.err);
-  if (!text) throw new Error(r.err.trim().slice(-300) || 'the command printed nothing');
+  if (!text) throw programError(r.err.trim(), r.code, 'the command printed nothing');
   return { text, model };
 }
 
@@ -589,7 +814,8 @@ export function readOutput(read, out, err = '') {
     if (j && j.type === 'result') {
       const model = Object.keys(j.modelUsage ?? {})[0] ?? '';
       const text = typeof j.result === 'string' ? j.result.trim() : '';
-      if (j.is_error || !text) throw new Error(text.slice(0, 300) || `Claude Code stopped (${String(j.subtype ?? 'error').slice(0, 40)})`);
+      if (j.is_error && text) throw outsideError(text.slice(0, 300), 'Claude Code failed (is_error', text);
+      if (j.is_error || !text) throw new Error(`Claude Code stopped (${String(j.subtype ?? 'error').slice(0, 40)})`);
       return { text, model };
     }
   }
