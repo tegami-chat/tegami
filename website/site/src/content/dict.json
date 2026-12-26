@@ -1296,8 +1296,8 @@
   "ja": "同じスタンプを繰り返し送信したり、利用者のすべての端末で使ったりできるようにするため。スタンプを保存したアカウントだけが削除できるようにするため"
  },
  "pv.k.st.3": {
-  "en": "Until you delete the sticker. After deletion, copies may remain in caches for up to one day",
-  "ja": "利用者がスタンプを削除するまで。削除後も、配信のための一時的な保存に最大1日残る場合があります"
+  "en": "Until you delete the sticker. After deletion, copies may remain in caches for up to one day. When an image is being deleted, the relay records the image's number (a value computed from the encrypted image) and the time, and erases that record once the image has been deleted. If deleting an image fails, the relay keeps trying until it succeeds, so the image may remain for more than one day",
+  "ja": "利用者がスタンプを削除するまで。削除後も、配信のための一時的な保存に最大1日残る場合があります。画像を削除する時は、画像の番号（暗号化された画像から計算した値）と時刻を記録し、削除できた時にその記録を消します。削除に失敗した画像は、削除できるまでくり返し削除を試みるため、1日を超えて残ることがあります"
  },
  "pv.k.4.t": {
   "en": "Invite records",
