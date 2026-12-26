@@ -1,5 +1,10 @@
 // 「AIに読ませない」の印、停止の時刻、転送中の読み直しを、実際のブラウザで確かめる試験。
-//   1. 友だちの時計が進んでいても、後から届いた「AIに読ませない」が効く（--only=1 か --known の時だけ流す）
+//   1. 友だちの時計が進んでいても、後から届いた「AIに読ませない」が効く
+//   1b. 時計の進んだカードと印のカードをまとめて後から読んでも、どちらの順でも印が残る
+//   1c. 印が付いた後に読み直して古いカードが再送されても印が残り、後の普通のカードで外れる
+//   1d. 前の版が残した先の時刻の記録があっても、「AIに読ませない」が効く
+//   1e. 友だちを削除して加え直しても、時計の進んだカードの再送で印が消えない
+//   1f. 印のある先の時刻のカードの後、普通のカードで印を外せて、再送されても外れたまま
 //   2a. 時計の進んだ古い鍵のカードがあっても、引っ越した後の新しい鍵の「AIに読ませない」が効く
 //   2b. 引っ越しをほかの端末で受け入れても、同期で届いた新しい鍵に「AIに読ませない」が残る
 //   2c. 引っ越しの知らせが同期より後に届く端末でも、新しい鍵に「AIに読ませない」が残る
@@ -7,7 +12,7 @@
 //   4. 自分のAIへの転送を待つ間に読み直すと、ブラウザの確認が出る
 //   5. 印を持たないタブで友だちの一覧を保存しても、端末の中の印は消えない（印を持つタブは閉じた後）
 //
-// 使い方：node test/noai-marks-web.test.mjs [--skip-build] [--only=2a,3] [--known]
+// 使い方：node test/noai-marks-web.test.mjs [--skip-build] [--only=2a,3]
 //   番地は RELAY_PORT（既定 7611）と WEB_PORT（既定 7612）、書き出し先は DIST（既定 dist-test）で変える。
 //   書き出しに番地が焼き込まれるので、番地を変えた時は書き出し直す。手元のリレー（dev/relay.mjs）を
 //   新しく起動する。localhost 以外の名前は引けないようにした Chrome を使う。Google Chrome が要る。
@@ -30,7 +35,6 @@ const RELAY = `http://localhost:${RELAY_PORT}`;
 const ORIGIN = `http://localhost:${WEB_PORT}`;
 const RELAY_URL = new RegExp(`localhost:${RELAY_PORT}`);
 const ONLY = (process.argv.find((a) => a.startsWith('--only='))?.slice(7) ?? '').split(',').filter(Boolean);
-const KNOWN = process.argv.includes('--known');
 const CHROME =
   process.env.CHROME_PATH ??
   [
@@ -294,7 +298,10 @@ const waitRow = (page, h, what, ms = 15000) =>
       throw new Error(`準備の失敗：友だちの行が ${JSON.stringify(what)} にならない（いま ${JSON.stringify(await rowOf(page, h))}）`);
     });
 
-const card = (noai) => JSON.stringify({ name: 'テストB', avatar: null, noai });
+const card = (noai, name = 'テストB') => JSON.stringify({ name, avatar: null, noai });
+/** 時計の進んだカードだけに入れる名前。届いたことを画面の版に依らず待てる。 */
+const AHEAD_NAME = 'テストB先';
+const waitAhead = (page, h) => waitRow(page, h, { profileName: AHEAD_NAME });
 
 /** 引っ越しの知らせ（src/lib/move.ts の signMove と同じ形）。 */
 function moveNotice(oldSecret, newSecret, at) {
@@ -310,22 +317,112 @@ const waitMove = (page, old) =>
 
 // ----- 試験 -----
 
+async function assertMarked(page, h, want, what) {
+  const row = await rowOf(page, h);
+  assert((row?.noai === true) === want, `${what}（行：${JSON.stringify(row)}）`);
+}
+
+/** 1時間進んだ時計のカードを受け取った所まで。 */
+async function receiveAhead(u, noai) {
+  const at = now() + 3600;
+  await sendFrom(u.friend, u.me, 10100, card(noai, AHEAD_NAME), at);
+  await waitAhead(u.page, u.friend.hex);
+}
+
+/** 読み直して、リレーが手元の物を配り直すのを待つ。 */
+async function reload(page) {
+  await page.evaluate(() => __tegamiStore.flush());
+  await page.reload();
+  await page.getByText(WORDS).last().waitFor();
+  await page.waitForTimeout(4000);
+}
+
 async function clockAhead(browser) {
   const u = await start(browser);
-  const future = now() + 3600;
-  await sendFrom(u.friend, u.me, 10100, card(false), future);
-  await waitRow(u.page, u.friend.hex, { cardAt: future });
+  await receiveAhead(u, false);
   await sendFrom(u.friend, u.me, 10100, card(true));
   await u.page.waitForTimeout(3000);
-  const row = await rowOf(u.page, u.friend.hex);
-  assert(row?.noai === true, `後から届いた「AIに読ませない」が効かない（行：${JSON.stringify(row)}）`);
+  await assertMarked(u.page, u.friend.hex, true, '後から届いた「AIに読ませない」が効かない');
+}
+
+async function readTogether(browser) {
+  for (const order of ['F,C', 'C,F']) {
+    const u = await start(browser);
+    const F = [card(false, AHEAD_NAME), now() + 3600];
+    const C = [card(true), now()];
+    // 両方を止めておき、この順で渡す。
+    for (const [content, at] of order === 'F,C' ? [F, C] : [C, F]) await sendFrom(u.friend, u.me, 10100, content, at, (id) => u.gate.hold.add(id));
+    for (const end = Date.now() + 10000; Date.now() < end && u.gate.kept.length < 2; ) await sleep(100);
+    ready(u.gate.kept.length === 2, `止めた封筒が ${u.gate.kept.length} 通`);
+    u.gate.release();
+    await waitAhead(u.page, u.friend.hex);
+    await u.page.waitForTimeout(2000);
+    await assertMarked(u.page, u.friend.hex, true, `${order} の順で印が残らない`);
+  }
+}
+
+async function markThroughReload(browser) {
+  const u = await start(browser);
+  await receiveAhead(u, false);
+  await sendFrom(u.friend, u.me, 10100, card(true));
+  await u.page.waitForTimeout(3000);
+  await assertMarked(u.page, u.friend.hex, true, '印が付かない');
+  await reload(u.page);
+  await assertMarked(u.page, u.friend.hex, true, '読み直して再送された後に印が消えた');
+  await sendFrom(u.friend, u.me, 10100, card(false));
+  await u.page.waitForTimeout(3000);
+  await assertMarked(u.page, u.friend.hex, false, '後の普通のカードで印が外れない');
+}
+
+async function oldRecord(browser) {
+  const u = await start(browser);
+  // 前の版の記録：先の時刻がそのまま cardAt に入っている。
+  await u.page.evaluate(async ([h, at]) => {
+    const list = JSON.parse(__tegamiStore.getItem('tegami.contacts'));
+    __tegamiStore.setItem('tegami.contacts', JSON.stringify(list.map((c) => (c.pubkey === h ? { ...c, cardAt: at } : c))));
+    await __tegamiStore.flush();
+  }, [u.friend.hex, now() + 3600]);
+  await reload(u.page);
+  ready((await rowOf(u.page, u.friend.hex))?.cardAt !== undefined, '前の版の記録が残っていない');
+  await sendFrom(u.friend, u.me, 10100, card(true));
+  await u.page.waitForTimeout(3000);
+  await assertMarked(u.page, u.friend.hex, true, '前の版の記録で「AIに読ませない」が効かない');
+}
+
+async function removedAndAddedAgain(browser) {
+  const u = await start(browser);
+  await receiveAhead(u, false);
+  await sendFrom(u.friend, u.me, 10100, card(true));
+  await u.page.waitForTimeout(3000);
+  await assertMarked(u.page, u.friend.hex, true, '後から届いた「AIに読ませない」が効かない');
+  await u.page.goto(ORIGIN + '/friends');
+  await u.page.getByText(AHEAD_NAME, { exact: true }).first().click({ button: 'right' });
+  await button(u.page, '削除').click();
+  await waitText(u.page, `${AHEAD_NAME}を友だちから削除しますか？`);
+  await button(u.page, '削除').click();
+  await u.page.waitForFunction((h) => !JSON.parse(__tegamiStore.getItem('tegami.contacts') || '[]').some((c) => c.pubkey === h), u.friend.hex);
+  await u.page.evaluate(() => __tegamiStore.flush());
+  await add(u.page, u.friend, 'テストB');
+  await u.page.waitForTimeout(4000);
+  await assertMarked(u.page, u.friend.hex, true, '加え直して再送された後に印が消えた');
+}
+
+async function takenOffAfterAhead(browser) {
+  const u = await start(browser);
+  await receiveAhead(u, true);
+  await waitRow(u.page, u.friend.hex, { noai: true });
+  // F を受け取った時刻より後に作る。
+  await u.page.waitForTimeout(2500);
+  await sendFrom(u.friend, u.me, 10100, card(false));
+  await u.page.waitForTimeout(3000);
+  await assertMarked(u.page, u.friend.hex, false, '後の普通のカードで印が外れない');
+  await reload(u.page);
+  await assertMarked(u.page, u.friend.hex, false, '再送された後に印が戻った');
 }
 
 async function movedAfterClockAhead(browser) {
   const u = await start(browser);
-  const future = now() + 3600;
-  await sendFrom(u.friend, u.me, 10100, card(false), future);
-  await waitRow(u.page, u.friend.hex, { cardAt: future });
+  await receiveAhead(u, false);
   const next = person();
   await sendFrom(u.friend, u.me, 10107, moveNotice(u.friend.secret, next.secret, now()));
   await button(u.page, '切り替える').click();
@@ -483,8 +580,8 @@ async function otherTabSaves(browser) {
 }
 
 const results = [];
-async function test(id, name, fn, known = false) {
-  if (ONLY.length ? !ONLY.includes(id) : known && !KNOWN) return;
+async function test(id, name, fn) {
+  if (ONLY.length && !ONLY.includes(id)) return;
   const started = Date.now();
   try {
     await fn();
@@ -506,7 +603,12 @@ try {
   await startRelay();
   server = await serve();
   browser = await chromium.launch({ executablePath: CHROME, args: ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost'] });
-  await test('1', '友だちの時計が進んでいても、後から届いた印が効く', () => clockAhead(browser), true);
+  await test('1', '友だちの時計が進んでいても、後から届いた印が効く', () => clockAhead(browser));
+  await test('1b', '時計の進んだカードと印のカードをまとめて読んでも、印が残る', () => readTogether(browser));
+  await test('1c', '再送されても印が残り、後のカードで外れる', () => markThroughReload(browser));
+  await test('1d', '前の版の先の時刻の記録があっても、印が効く', () => oldRecord(browser));
+  await test('1e', '削除して加え直しても、再送で印が消えない', () => removedAndAddedAgain(browser));
+  await test('1f', '先の時刻のカードの印を後のカードで外せて、再送で戻らない', () => takenOffAfterAhead(browser));
   await test('2a', '時計の進んだ古いカードがあっても、新しい鍵の印が効く', () => movedAfterClockAhead(browser));
   await test('2b', 'ほかの端末で引っ越しを受け入れても、印が残る', () => movedOnOtherDevice(browser));
   await test('2c', '引っ越しの知らせが同期より後でも、印が残る', () => noticeAfterSync(browser));

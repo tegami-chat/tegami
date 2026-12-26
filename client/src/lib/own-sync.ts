@@ -199,8 +199,8 @@ export function materialize(ledger: Ledger, current: AccountLists): AccountLists
   for (const c of current.contacts) {
     const v = contactValues.get(c.pubkey);
     if (!v) continue;
-    // cardAt stays: without it an older profile card could be taken again (lib/tegami.tsx).
-    contacts.push({ ...contactOf(c.pubkey, v, c.avatar, c.noai, c.owner, c.self, c.profileName, c.since, c.about), ...(c.cardAt ? { cardAt: c.cardAt } : {}) });
+    // cardAt and clock stay: without them an older profile card could be taken again (lib/card-order.ts).
+    contacts.push({ ...contactOf(c.pubkey, v, c.avatar, c.noai, c.owner, c.self, c.profileName, c.since, c.about), ...(c.cardAt ? { cardAt: c.cardAt } : {}), ...(c.clock ? { clock: c.clock } : {}) });
     contactValues.delete(c.pubkey);
   }
   // A friend added on another device carries no time of adding: the time of its entry is the time of
