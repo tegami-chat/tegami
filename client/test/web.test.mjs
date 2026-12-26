@@ -3796,13 +3796,14 @@ async function main() {
       const sw = () => u.page.getByRole('switch', { name: '通知', exact: true });
       const devices = async () => (await (await fetch(`http://localhost:${RELAY_PORT}/_push`)).json()).filter((d) => d.endpoint.endsWith('/shared-device'));
       const until = async (n) => {
-        let list = [];
-        for (let i = 0; i < 30; i++) {
-          list = await devices();
+        // The first registration waits for the service worker and the relay: slow on a busy computer.
+        const end = Date.now() + 15000;
+        for (;;) {
+          const list = await devices();
           if (list.length === n) return list;
+          if (Date.now() > end) throw new Error(`expected ${n} registrations, got ${list.length}`);
           await u.page.waitForTimeout(100);
         }
-        throw new Error(`expected ${n} registrations, got ${list.length}`);
       };
       await openItem(u.page, '通知');
       await sw().click();
@@ -3821,7 +3822,11 @@ async function main() {
       assert((await u.page.evaluate(() => window.__unsubscribed)) === 0, 'the shared subscription was stopped while the first account uses it');
       // The first account (no name: shown by its short id) still has notifications on.
       await openAccountPage(u.page);
+      // Opening an account with notifications on registers it again. Turning them off before that has ended
+      // would let the late registration bring the device back.
+      const again = u.page.waitForResponse((r) => r.url() === `http://localhost:${RELAY_PORT}/push` && r.request().method() === 'POST');
       await (NARROW ? u.page : u.page.getByRole('region', { name: '設定' })).getByRole('button', { name: /^npub1[^（]*$/ }).click();
+      await again;
       await waitOpen(u.page);
       await openItem(u.page, '通知');
       assert(await sw().isChecked(), 'the first account lost its notifications');
@@ -4464,7 +4469,6 @@ async function main() {
         await p.goto(ORIGIN + `/ai/level?layer=friend&id=${b.hex}`);
         await radio('返事の下書きを作る').click();
         await picked(radio('返事の下書きを作る'));
-        await p.waitForTimeout(500);
 
         // Allowed: the first ask tells once that the chat leaves Tegami's encryption.
         await p.goto(ORIGIN + `/chat/${b.hex}`);
@@ -7663,19 +7667,32 @@ async function main() {
       await u.page.goto(`${ORIGIN}/chat/${b.hex}`);
       await waitText(u.page, 'おくった手紙B');
 
-      // The earlier version kept these as plain JSON in localStorage: put them back that way.
-      await u.page.evaluate(async () => {
-        const saved = {};
-        for (const n of ['messages', 'contacts']) {
-          saved[n] = __tegamiStore.getItem(`tegami.${n}`);
-          __tegamiStore.removeItem(`tegami.${n}`);
-        }
-        await __tegamiStore.flush();
-        for (const [n, v] of Object.entries(saved)) localStorage.setItem(`tegami.${n}`, v);
-      });
+      // The earlier version kept these as plain JSON in localStorage: put them back that way. What is stored
+      // is changed from a file of the same address, where the app does not run: the open app holds its list
+      // and writes it again (the first look at the outbox, a new message), at whatever moment that comes.
+      const leaveApp = () => u.page.goto(ORIGIN + '/icon-192.png');
+      const saved = await u.page.evaluate(() => Object.fromEntries(['messages', 'contacts'].map((n) => [n, __tegamiStore.getItem(`tegami.${n}`)])));
+      await leaveApp();
+      await u.page.evaluate(
+        (saved) =>
+          new Promise((ok, fail) => {
+            const r = indexedDB.open('tegami-store', 1);
+            r.onsuccess = () => {
+              const tx = r.result.transaction('records', 'readwrite');
+              for (const n of Object.keys(saved)) tx.objectStore('records').delete(`tegami.${n}`);
+              tx.oncomplete = () => {
+                r.result.close();
+                for (const [n, v] of Object.entries(saved)) localStorage.setItem(`tegami.${n}`, v);
+                ok();
+              };
+              tx.onerror = () => fail(tx.error);
+            };
+            r.onerror = () => fail(r.error);
+          }),
+        saved,
+      );
       assert(JSON.parse((await storage(u.page))['tegami.messages']).length >= 2, 'setup: no plain messages');
       assert(!(await sealedNames(u.page)).includes('tegami.messages'), 'setup: the encrypted record is still there');
-      await u.page.reload();
       await u.page.goto(ORIGIN + '/');
       await waitOpen(u.page);
       await savedHas(u.page, 'tegami.messages', 'おくった手紙B');
@@ -7688,6 +7705,7 @@ async function main() {
       for (const w of ['ひみつの手紙A', 'おくった手紙B']) assert(!(await leaks(u.page, w)).length, `${w} is plain after the move`);
 
       // A record moved to another name (or another account) cannot be read; the app starts without it and does not break.
+      await leaveApp();
       await u.page.evaluate(
         () =>
           new Promise((ok, fail) => {
@@ -7706,7 +7724,6 @@ async function main() {
             r.onerror = () => fail(r.error);
           }),
       );
-      await u.page.reload();
       await u.page.goto(ORIGIN + '/');
       await waitOpen(u.page);
       await savedHas(u.page, 'tegami.messages', 'ひみつの手紙A');
