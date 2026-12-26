@@ -7,6 +7,7 @@ import { relayHttp, signedFetch } from './relay-http';
 import { hasKey, otherAccountsHave } from './accounts';
 import { k, load, openScope, remove, save } from './storage';
 import type { NotificationTap } from './push-core';
+import { inTurn, turnedOff, wantedOn } from './push-order';
 import { fromB64u } from './vault';
 
 export type PushState = 'on' | 'off' | 'denied' | 'needs-home-screen' | 'unsupported';
@@ -49,6 +50,8 @@ export async function enablePush(secret: Uint8Array): Promise<PushState> {
   if (!pushSupported()) return pushState();
   // The open account can change while this waits: keep to the one it started for.
   const saveAt = k('push');
+  // Turning them off after this call gives this one up.
+  const wanted = wantedOn(saveAt);
   // A switch of account is no reason to stop; the account leaving this device is.
   const { id } = openScope();
   const had = hasKey(id);
@@ -58,15 +61,19 @@ export async function enablePush(secret: Uint8Array): Promise<PushState> {
   const reg = await navigator.serviceWorker.register('/sw.js');
   await navigator.serviceWorker.ready;
   const { key } = (await (await fetch(`${relayHttp()}/push/key`)).json()) as { key: string };
-  const sub = (await reg.pushManager.getSubscription()) ?? (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: fromB64u(key) }));
-  if (gone()) return pushState();
-  await tellRelay('POST', sub.endpoint, secret, sub.toJSON?.().keys);
-  if (gone()) {
-    await tellRelay('DELETE', sub.endpoint, secret).catch(() => undefined);
-    return pushState();
-  }
-  save(saveAt, sub.endpoint);
-  return 'on';
+  // The subscription is taken in turn too: a turning off that came before may still be stopping it.
+  return inTurn(saveAt, async () => {
+    if (gone() || !wanted()) return pushState();
+    const sub = (await reg.pushManager.getSubscription()) ?? (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: fromB64u(key) }));
+    if (gone() || !wanted()) return pushState();
+    await tellRelay('POST', sub.endpoint, secret, sub.toJSON?.().keys);
+    if (gone() || !wanted()) {
+      await tellRelay('DELETE', sub.endpoint, secret).catch(() => undefined);
+      return pushState();
+    }
+    save(saveAt, sub.endpoint);
+    return 'on' as const;
+  });
 }
 
 /**
@@ -106,8 +113,15 @@ export async function replaceSubscription(secret: Uint8Array | null, _id?: strin
 /** Unregisters this device from the relay for this account, and stops the subscription when no account uses it. */
 export async function disablePush(secret: Uint8Array): Promise<PushState> {
   const here = openScope();
-  const endpoint = load<string | null>(k('push'), null);
-  remove(k('push'));
+  const saveAt = k('push');
+  const endpoint = load<string | null>(saveAt, null);
+  turnedOff(saveAt);
+  remove(saveAt);
+  return inTurn(saveAt, () => stopPush(secret, here, endpoint));
+}
+
+/** The part of turning off that waits for the relay and the browser. */
+async function stopPush(secret: Uint8Array, here: ReturnType<typeof openScope>, endpoint: string | null): Promise<PushState> {
   let told = true;
   if (endpoint) await tellRelay('DELETE', endpoint, secret).catch(() => (told = false));
   try {

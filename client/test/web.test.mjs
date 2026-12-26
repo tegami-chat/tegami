@@ -3839,6 +3839,74 @@ async function main() {
       await u.context.close();
     });
 
+    // Opening the app with notifications on registers the device again. Turning them off meanwhile must
+    // leave nothing on the relay, at whichever step that registration is.
+    for (const [what, path, method] of [
+      ['before it tells the relay', '/push/key', 'GET'],
+      ['while it tells the relay', '/push', 'POST'],
+    ]) {
+      await test(`Notifications turned off while opening registers again, ${what}: the relay forgets the device`, async () => {
+        const u = await newUser(browser, { prf: false });
+        await u.context.grantPermissions(['notifications'], { origin: ORIGIN });
+        const endpoint = `https://fcm.googleapis.com/fcm/send/late-${method}-${NARROW ? 'narrow' : 'wide'}`;
+        await u.page.addInitScript((endpoint) => {
+          const sub = { endpoint, toJSON: () => ({ endpoint, keys: { p256dh: 'BTESTp256dh', auth: 'TESTauth' } }), unsubscribe: async () => true };
+          PushManager.prototype.subscribe = async () => sub;
+          PushManager.prototype.getSubscription = async () => sub;
+        }, endpoint);
+        await u.page.reload();
+        await button(u.page, 'アカウントを作成').click();
+        await button(u.page, 'パスキーを使わずに始める').click();
+        await waitOpen(u.page);
+        const count = async () => (await (await fetch(`http://localhost:${RELAY_PORT}/_push`)).json()).filter((d) => d.endpoint === endpoint).length;
+        const until = async (n) => {
+          const end = Date.now() + 15000;
+          while ((await count()) !== n) {
+            if (Date.now() > end) throw new Error(`expected ${n} registrations, got ${await count()}`);
+            await u.page.waitForTimeout(100);
+          }
+        };
+        const sw = () => u.page.getByRole('switch', { name: '通知', exact: true });
+        await openItem(u.page, '通知');
+        await sw().click();
+        await until(1);
+
+        const url = `http://localhost:${RELAY_PORT}${path}`;
+        let release;
+        const released = new Promise((r) => (release = r));
+        let held;
+        const holding = new Promise((r) => (held = r));
+        await u.context.route(url, async (route) => {
+          if (route.request().method() !== method) return route.continue();
+          held();
+          await released;
+          await route.continue();
+        });
+        await u.page.reload();
+        await waitOpen(u.page);
+        await holding;
+        await openItem(u.page, '通知');
+        const answered = (m) => u.page.waitForResponse((r) => r.url() === `http://localhost:${RELAY_PORT}/push` && r.request().method() === m, { timeout: 3000 }).catch(() => null);
+        const removed = answered('DELETE');
+        await sw().click();
+        // The removal goes out at once, unless it waits for the registration that is being sent.
+        await removed;
+        const registered = answered('POST');
+        release();
+        // Nothing to see when the late registration is given up: wait a while for it.
+        await registered;
+        await until(0);
+        await u.page.waitForFunction(() => !document.querySelector('[role="switch"]')?.disabled);
+        assert(!(await sw().isChecked()), 'the switch is on');
+        assert((await count()) === 0, 'the relay still has the device');
+        await u.page.reload();
+        await waitOpen(u.page);
+        await openItem(u.page, '通知');
+        assert(!(await sw().isChecked()), 'notifications look on after opening again');
+        await u.context.close();
+      });
+    }
+
     await test('Notifications turned off without a connection: the browser subscription is stopped, so nothing more arrives', async () => {
       const u = await newUser(browser, { prf: false });
       await u.context.grantPermissions(['notifications'], { origin: ORIGIN });

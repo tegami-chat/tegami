@@ -37,9 +37,16 @@ let meanwhile = () => {};
 let meanwhileAfter = () => {};
 let offline = null; // set: a DELETE runs it and then fails
 let unsubscribed = 0;
+// Held answers (a slow relay or iOS), and what the relay keeps: it takes a request when it answers it.
+let keyGate = null;
+let postGate = null;
+let permissionGate = null;
+const relay = new Set();
+const registration = (init) => JSON.parse(init.body).tag ?? JSON.parse(atob(init.headers.Authorization.slice(6))).pubkey;
 globalThis.fetch = async (url, init) => {
   if (String(url).endsWith('/push/key')) {
     meanwhile();
+    await keyGate;
     return { ok: true, json: async () => ({ key: 'AAAA' }) };
   }
   sent.push(init.method);
@@ -47,7 +54,11 @@ globalThis.fetch = async (url, init) => {
     offline();
     throw new Error('offline');
   }
-  if (init.method === 'POST') meanwhileAfter();
+  if (init.method === 'POST') {
+    meanwhileAfter();
+    await postGate;
+    relay.add(registration(init));
+  } else relay.delete(registration(init));
   return { ok: true, status: 200, json: async () => ({}) };
 };
 const sub = { unsubscribe: async () => void unsubscribed++, endpoint: 'https://push.example/one', toJSON: () => ({ keys: { p256dh: 'p', auth: 'a' } }) };
@@ -57,7 +68,10 @@ globalThis.Notification = { permission: 'granted', requestPermission: async () =
 globalThis.window = { PushManager: true, Notification: globalThis.Notification };
 globalThis.matchMedia = () => ({ matches: false });
 globalThis.notifications = {
-  permission: async () => ({ granted: true, status: 'granted' }),
+  permission: async () => {
+    await permissionGate;
+    return { granted: true, status: 'granted' };
+  },
   token: async () => {
     meanwhile();
     return { data: 'ab'.repeat(32) };
@@ -78,6 +92,8 @@ function fresh() {
   meanwhileAfter = () => {};
   offline = null;
   unsubscribed = 0;
+  keyGate = postGate = permissionGate = null;
+  relay.clear();
   S.setStorageAccount(ID);
   store.set(S.keyFor(ID, 'device'), '{}');
 }
@@ -146,6 +162,86 @@ test('web: turned off offline, then a switch, and nobody else has notifications 
   await turnOffOfflineAndSwitch(false);
   assert.equal(unsubscribed, 1);
 });
+
+// Turning notifications off (or off and on again) while an earlier "on" is still on its way.
+function gate() {
+  let open;
+  const held = new Promise((r) => (open = r));
+  return { held, open };
+}
+/** Lets everything that is not held run to its end. */
+const settle = () => new Promise((r) => setTimeout(r, 50));
+async function turnedOn(P) {
+  await P.enablePush(SECRET);
+  assert.equal(relay.size, 1);
+  sent = [];
+}
+
+for (const [kind, P] of [['web', web], ['iPhone', native]]) {
+  // What the refresh on opening waits for before it tells the relay.
+  const holdBefore = (g) => (kind === 'web' ? (keyGate = g.held) : (permissionGate = g.held));
+
+  test(`${kind}: turned off before the refresh on opening tells the relay: nothing is registered or saved`, async () => {
+    await turnedOn(P);
+    const g = gate();
+    holdBefore(g);
+    const refresh = P.refreshPush(SECRET);
+    await settle();
+    await P.disablePush(SECRET);
+    g.open();
+    await refresh;
+    assert.equal(relay.size, 0, 'the relay still has the device');
+    assert.deepEqual(pushNames(), []);
+    assert.deepEqual(sent, ['DELETE']);
+  });
+
+  test(`${kind}: turned off while the relay is being told: the removal comes after it`, async () => {
+    await turnedOn(P);
+    const g = gate();
+    postGate = g.held;
+    const refresh = P.refreshPush(SECRET);
+    await settle();
+    const off = P.disablePush(SECRET);
+    await settle();
+    g.open();
+    await Promise.all([refresh, off]);
+    assert.equal(relay.size, 0, 'the relay still has the device');
+    assert.deepEqual(pushNames(), []);
+  });
+
+  test(`${kind}: turned off and on again while an earlier refresh is on its way: stays on`, async () => {
+    await turnedOn(P);
+    const g = gate();
+    postGate = g.held;
+    const refresh = P.refreshPush(SECRET);
+    await settle();
+    const off = P.disablePush(SECRET);
+    const on = P.enablePush(SECRET);
+    await settle();
+    g.open();
+    assert.equal(await on, 'on');
+    await Promise.all([refresh, off]);
+    assert.equal(relay.size, 1, 'the relay does not have exactly the new registration');
+    assert.equal(pushNames().length, 1);
+  });
+
+  test(`${kind}: turning one account off leaves another account's registration on its way`, async () => {
+    await turnedOn(P);
+    const OTHER = 'bb000002';
+    S.setStorageAccount(OTHER);
+    store.set(S.keyFor(OTHER, 'device'), '{}');
+    const g = gate();
+    postGate = g.held;
+    const other = P.enablePush(new Uint8Array(32).fill(9));
+    await settle();
+    S.setStorageAccount(ID);
+    await P.disablePush(SECRET);
+    g.open();
+    await other;
+    assert.equal(relay.size, 1);
+    assert.deepEqual(pushNames(), [S.keyFor(OTHER, 'push')]);
+  });
+}
 
 await chain;
 console.log(failures ? `${failures} failed` : `${n} passed`);
