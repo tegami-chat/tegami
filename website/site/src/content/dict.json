@@ -1257,7 +1257,7 @@
  },
  "pv.k.2.1": {
   "en": "The encrypted message (an \"envelope\": each message makes one for every recipient and one copy for the sender), the recipient's public key, the arrival time, and the data size. Envelopes sent by an account that registered without an invite also get a mark so that the app shows them only when the sender is already a friend (the sender's public key is not stored). When saving an envelope, if the recipient has not written to the sender that day (UTC), the relay adds a separate mark for counting the limit. The relay keeps at most 1,000 envelopes with this mark per recipient and does not accept any beyond that. The outside of an envelope may carry marks for a deadline, a call ring, or a no-notification signal. The relay can read these marks",
-  "ja": "暗号化されたメッセージ（以下「封筒」といいます。メッセージ1通につき、受信者ごとに1つと、送信者の控えに1つ作られます）、宛先の公開鍵、受信日時、データサイズ。招待なしで登録したアカウントが送った封筒には、友だち以外のときは表示しないための印を付けて保存します（送信者の公開鍵は保存しません）。また、封筒を保存する時、受信者がその日（協定世界時、UTC）に送信者へメッセージを送っていなければ、上限を数えるための別の印を付けて保存します。この印の付いた封筒は、受信者1人あたり1,000通までしか保存せず、超えた分は受け付けません。封筒の外側には、期限の印、通話の呼び出しの印、通知を出さない知らせの印が付くことがあります。これらの印はリレーが読めます"
+  "ja": "暗号化されたメッセージ（以下「封筒」といいます。メッセージ1通につき、受信者ごとに1つと、送信者の控えに1つ作られます）、宛先の公開鍵、受信日時、データサイズ。招待なしで登録したアカウントが送った封筒には、友だち以外のときは表示しないための印を付けて保存します（送信者の公開鍵は保存しません）。また、封筒を保存する時、受信者がその日（協定世界時、UTC）に送信者へメッセージを送っていなければ、上限を数えるための別の印を付けて保存します。この印の付いた封筒は、受信者1人あたり1,000通までしか保存せず、超えた分は受け付けません。封筒の外側には、期限の印、通話の呼び出しの印、通知を出さないことを示す印が付くことがあります。これらの印はリレーが読めます"
  },
  "pv.k.2.2": {
   "en": "To deliver messages later when a device is off or offline",
@@ -1296,8 +1296,8 @@
   "ja": "同じスタンプを繰り返し送信したり、利用者のすべての端末で使ったりできるようにするため。スタンプを保存したアカウントだけが削除できるようにするため"
  },
  "pv.k.st.3": {
-  "en": "Until you delete the sticker. After deletion, copies may remain in caches for up to one day. When an image is being deleted, the relay records the image's number (a value computed from the encrypted image) and the time, and erases that record once the image has been deleted. If deleting an image fails, the relay keeps trying until it succeeds, so the image may remain for more than one day",
-  "ja": "利用者がスタンプを削除するまで。削除後も、配信のための一時的な保存に最大1日残る場合があります。画像を削除する時は、画像の番号（暗号化された画像から計算した値）と時刻を記録し、削除できた時にその記録を消します。削除に失敗した画像は、削除できるまでくり返し削除を試みるため、1日を超えて残ることがあります"
+  "en": "Until you delete the sticker. After deletion, copies may remain in caches for up to one day. When a sticker image is being deleted, the relay records the image's number (a value computed from the encrypted image) and the time, and erases that record once the image has been deleted. If deleting an image fails, the relay keeps trying until it succeeds, so the image may remain for more than one day",
+  "ja": "利用者がスタンプを削除するまで。削除後も、配信のための一時的な保存に最大1日残る場合があります。スタンプの画像を削除する時は、画像の番号（暗号化された画像から計算した値）と時刻を記録し、削除できた時にその記録を消します。削除に失敗した画像は、削除できるまでくり返し削除を試みるため、1日を超えて残ることがあります"
  },
  "pv.k.4.t": {
   "en": "Invite records",
@@ -1669,7 +1669,7 @@
  },
  "pv.ai.n2": {
   "en": "Messages sent in a chat where the sender had chosen not to let the other person's AI read them. Turning on \"Don't let the other person's AI read new chats\" in settings applies to new chats; existing chats are set in the chat info screen",
-  "ja": "送った人が、そのトークを「相手のAIに読ませない」にして送ったメッセージ。設定の「新しいトークで相手のAIに読ませない」をオンにすると、新しいトークがそうなります。今あるトークは、トークの情報で決めます"
+  "ja": "送った人が、そのトークを「相手のAIに読ませない」にして送ったメッセージ。設定の「新しいトークで相手のAIに読ませない」をオンにすると、新しいトークがその設定になります。今あるトークは、トークの情報の画面で設定します"
  },
  "pv.ai.n3": {
   "en": "Messages marked \"Don't let AI read\"",
@@ -1797,7 +1797,7 @@
  },
  "pv.del.a.7": {
   "en": "\"Log out\" in settings deletes that account's data on that device. If notifications are on, it also deletes that device's notification address from the relay. If you log out while offline, the address may stay on the relay. It deletes nothing else on the relay",
-  "ja": "設定の「ログアウト」は、その端末にある、そのアカウントのデータを削除します。通知をオンにしている場合は、リレーにあるその端末の通知の宛先も削除します。通信できない時にログアウトすると、宛先がリレーに残ることがあります。リレーのそれ以外の情報は削除しません"
+  "ja": "設定の「ログアウト」は、その端末にある、そのアカウントのデータを削除します。通知をオンにしている場合は、リレーにあるその端末の通知の宛先も削除します。通信できない時にログアウトすると、通知の宛先がリレーに残ることがあります。リレーのそれ以外の情報は削除しません"
  },
  "pv.del.ask": {
   "en": "To ask for the purpose of use of information linked to your public key (such as registration, invite and report records, notification addresses, or stickers), or to request its disclosure, correction, addition, deletion, suspension of use, or cessation of sharing with third parties, email <a href=\"mailto:hello@tegami.chat\">hello@tegami.chat</a> with your account's public key. We disclose information by email.",
@@ -2125,7 +2125,7 @@
  },
  "tm.leave.1": {
   "en": "The user can delete their account at any time from \"Delete account\" in the settings. When an account is deleted, its data on the device used and its registration, the envelopes addressed to it, its stickers and its notification addresses on the relay are deleted and cannot be restored. If that device has the recovery code, the recovery backup is deleted too. The Privacy Policy lists what remains, such as messages already sent to others and data on other devices.",
-  "ja": "利用者は、設定の「アカウントを削除」から、いつでもアカウントを削除できます。アカウントを削除すると、操作した端末にあるそのアカウントのデータ、リレーにあるそのアカウントの登録、宛先がそのアカウントの封筒、スタンプ、通知の宛先が削除され、元に戻せません。操作した端末に復旧コードがある場合は、復旧用のバックアップも削除されます。相手に送ったメッセージ、ほかの端末のデータなど、削除の後も残る情報は、プライバシーポリシーに記載しています。"
+  "ja": "利用者は、設定の「アカウントを削除」から、いつでもアカウントを削除できます。アカウントを削除すると、操作した端末にあるそのアカウントのデータ、リレーにあるそのアカウントの登録、そのアカウント宛ての封筒、そのアカウントのスタンプと通知の宛先が削除され、元に戻せません。操作した端末に復旧コードがある場合は、復旧用のバックアップも削除されます。相手に送ったメッセージ、ほかの端末のデータなど、削除の後も残る情報は、プライバシーポリシーに記載しています。"
  },
  "tm.leave.2": {
   "en": "Even if an account is deleted, messages that have already reached the other person's device are not deleted.",
