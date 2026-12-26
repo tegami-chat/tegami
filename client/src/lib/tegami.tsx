@@ -13,6 +13,7 @@ import { accounts, addAccount, describeAccount, newAccountId, readyAccounts, rem
 import { passkeyStoreName } from './passkey-stores';
 import { deleteMailbox, MOVE_KIND, MOVE_MAX_AGE_SECONDS, UnsentError, clearPendingMove, discardMoveFrom, getPendingMove, mergeMoved, missingMoved, movedContacts, movedHistory, readFromOldMailbox, readMailbox, readMove, runMove, setPendingMove, signMove, type MoveSteps } from './move';
 import { FEEDBACK_NAME, FEEDBACK_PUBKEY } from './feedback';
+import { joinCards, judgeCard, settleCard, type CardClock } from './card-order';
 import { AI_DRAFT_ASK_KIND, AI_DRAFT_KIND, draftAsk, parseDraft, wrapExpiring } from './ai-draft';
 import { pairWrap } from './ai-pair';
 import { AI_ALIVE_ASK_KIND, AI_ALIVE_KIND, ALIVE_ASK_TTL, asked as aliveAsked, askFailed as aliveAskFailed, mayAsk as aliveMayAsk, takeAlive, takeMessageFrom, takeStop } from './ai-alive';
@@ -234,7 +235,7 @@ export const PROFILE_KIND = 10100;
  * name: what I call them (may be empty). profileName: the name in their own profile card. What
  * the screen shows is displayName(): my name for them, else their own, else a short id.
  */
-export type Contact = { pubkey: string; name: string; profileName?: string; model?: string; avatar?: FileRef; mine?: true; noai?: true; owner?: OwnerMark; self?: AiSelf; about?: AiAbout; since?: number; cardAt?: number };
+export type Contact = { pubkey: string; name: string; profileName?: string; model?: string; avatar?: FileRef; mine?: true; noai?: true; owner?: OwnerMark; self?: AiSelf; about?: AiAbout; since?: number; cardAt?: number; clock?: CardClock };
 // since: when I added them (unix seconds). Messages a sender registered without an invite wrote
 // before that are not shown, as the site says (「友だちに追加したあとに届くメッセージから」). The relay
 // hands the old envelopes out again at every start, so being a friend now is not enough.
@@ -653,20 +654,30 @@ const STRANGER_CARDS = 200;
 
 /**
  * Cards from people who are not my friends (name, picture, mark against AIs), kept for their chat and for adding
- * them. at: the time of the profile card it came from (an older one is not taken again).
+ * them. at and clock: which of their profile cards holds (lib/card-order.ts).
  */
-export type StrangerCard = { name?: string; avatar?: FileRef; noai?: true; at?: number };
+export type StrangerCard = { name?: string; avatar?: FileRef; noai?: true; at?: number; clock?: CardClock };
 let strangerCardsNow: Record<string, StrangerCard> = {};
 
-/** All that stays of a person who is removed or blocked: their mark against AIs, and the time of the card it came from. */
-function markOnly(at?: number): StrangerCard {
-  return { noai: true, ...(at ? { at } : {}) };
+/** All that stays of a person who is removed or blocked: their mark against AIs, and which card it came from. */
+function markOnly(at?: number, clock?: CardClock): StrangerCard {
+  return { noai: true, ...(at ? { at } : {}), ...(clock ? { clock } : {}) };
+}
+
+/** What a friend's row keeps of their profile cards (lib/card-order.ts). */
+const cardRecordOf = (c: Contact) => ({ at: c.cardAt, noai: c.noai, clock: c.clock });
+
+/** A friend's row with its card times made sane (settleCard); the same object when nothing is off. */
+function settledContact(c: Contact, now: number): Contact {
+  const rec = cardRecordOf(c);
+  const out = settleCard(rec, now);
+  return out === rec ? c : { ...c, cardAt: out.at, clock: out.clock };
 }
 
 /** The cards with this person's one as the newest, or without it when it says nothing. At most STRANGER_CARDS. */
 function withStrangerCard(cards: Record<string, StrangerCard>, pubkey: string, card: StrangerCard) {
   const { [pubkey]: had, ...others } = cards;
-  if (!card.name && !card.avatar && !card.noai) return had ? others : cards;
+  if (!card.name && !card.avatar && !card.noai && !card.clock) return had ? others : cards;
   const keys = Object.keys(others);
   for (const old of keys.slice(0, Math.max(0, keys.length - (STRANGER_CARDS - 1)))) delete others[old];
   return { ...others, [pubkey]: card };
@@ -814,6 +825,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const strangerCardsRef = useRef<Record<string, StrangerCard>>({});
   strangerCardsRef.current = strangerCards;
   strangerCardsNow = strangerCards;
+  /** Tells the other tabs at once that a person's mark against AIs changed (followMark). */
+  const tellMark = (pubkey: string, noai: boolean, at: number, clock?: CardClock) =>
+    announceOutbox({ account: scope.id, added: [], gone: [], changed: true, mark: { pubkey, noai, at, ...(clock ? { clock } : {}) } });
   const keepStrangerCards = useCallback((next: Record<string, StrangerCard>) => {
     if (next === strangerCardsRef.current) return;
     strangerCardsRef.current = next;
@@ -854,12 +868,18 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
 
   /** Puts what the open records hold on the screen. */
   const showStored = useCallback(() => {
-    const loadedContacts = load<Contact[]>(k('contacts'), []);
+    // Card times from the future are settled once and saved, or their time of arrival would move on with every load.
+    const now = Math.floor(Date.now() / 1000);
+    const storedContacts = load<Contact[]>(k('contacts'), []);
+    const loadedContacts = storedContacts.map((c) => settledContact(c, now));
+    if (loadedContacts.some((c, i) => c !== storedContacts[i])) save(k('contacts'), loadedContacts);
     contactsRef.current = loadedContacts;
     setContacts(loadedContacts);
     const loadedGroups = load<Group[]>(k('groups'), []);
     setGroups(loadedGroups);
-    const loadedCards = load<Record<string, StrangerCard>>(k('strangerCards'), {});
+    const storedCards = load<Record<string, StrangerCard>>(k('strangerCards'), {});
+    const loadedCards = Object.fromEntries(Object.entries(storedCards).map(([key, card]) => [key, settleCard(card, now)]));
+    if (Object.entries(loadedCards).some(([key, card]) => card !== storedCards[key])) save(k('strangerCards'), loadedCards);
     strangerCardsRef.current = loadedCards;
     setStrangerCards(loadedCards);
     const loadedAvatar = load<FileRef | null>(k('avatar'), null);
@@ -1358,10 +1378,6 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
           }
           if (rumor.kind === PROFILE_KIND) {
             if (rumor.pubkey === me || blockedRef.current.includes(rumor.pubkey)) return;
-            // The relay gives old cards again, in any order: the time of the card a friend's record was taken from is
-            // kept with the record, so that after a reload an older card cannot take back a newer 「AIに読ませない」.
-            const takenAt = contactsRef.current.find((c) => c.pubkey === rumor.pubkey)?.cardAt ?? strangerCardsRef.current[rumor.pubkey]?.at ?? 0;
-            if (rumor.created_at < Math.max(profileAt.current.get(rumor.pubkey) ?? 0, takenAt)) return;
             const data = JSON.parse(rumor.content) as { name?: unknown; avatar?: unknown; noai?: unknown };
             if (!data || typeof data !== 'object') return;
             // A picture that cannot be read leaves the old one (undefined); the rest of the card,
@@ -1369,41 +1385,53 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
             const avatar = data.avatar === null ? null : (validFileRef(data.avatar) ?? undefined);
             // A card from before the name was in it says nothing: the name stays as it was.
             const pname = profileNameOf(data);
+            // The relay gives old cards again, in any order, and a friend's clock may run ahead: which card holds
+            // is judged against what is kept with the record (lib/card-order.ts). A card from before
+            // 「AIに読ませない」says nothing about it: the friend's choice stays as it was.
+            const incoming = { id: rumor.id, at: rumor.created_at, noai: profileNoAi(data) };
+            const now = Math.floor(Date.now() / 1000);
+            // Only for a record that keeps no time of its own.
+            const heldAt = profileAt.current.get(rumor.pubkey);
             if (!contactsRef.current.some((c) => c.pubkey === rumor.pubkey)) {
               // Not a friend: remember the name and picture, so the chat shows them and adding keeps them.
-              profileAt.current.set(rumor.pubkey, rumor.created_at);
               const prevCard = strangerCardsRef.current[rumor.pubkey];
-              const off = profileNoAi(data) ?? prevCard?.noai === true;
+              const judged = judgeCard({ at: prevCard?.at ?? heldAt, noai: prevCard?.noai, clock: prevCard?.clock }, incoming, now);
+              if (!judged) return;
+              profileAt.current.set(rumor.pubkey, judged.at);
+              const newName = judged.show ? pname : undefined;
+              const newAvatar = judged.show ? avatar : undefined;
               const card: StrangerCard = {
-                ...(pname === undefined ? (prevCard?.name ? { name: prevCard.name } : {}) : pname ? { name: pname } : {}),
-                ...(avatar ? { avatar } : avatar === undefined && prevCard?.avatar ? { avatar: prevCard.avatar } : {}),
-                ...(off ? { noai: true as const } : {}),
-                at: rumor.created_at,
+                ...(newName === undefined ? (prevCard?.name ? { name: prevCard.name } : {}) : newName ? { name: newName } : {}),
+                ...(newAvatar ? { avatar: newAvatar } : newAvatar === undefined && prevCard?.avatar ? { avatar: prevCard.avatar } : {}),
+                ...(judged.noai ? { noai: true as const } : {}),
+                at: judged.at,
+                ...(judged.clock ? { clock: judged.clock } : {}),
               };
               keepStrangerCards(withStrangerCard(strangerCardsRef.current, rumor.pubkey, card));
+              if (judged.noai !== (prevCard?.noai === true) || JSON.stringify(judged.clock) !== JSON.stringify(prevCard?.clock)) tellMark(rumor.pubkey, judged.noai, judged.at, judged.clock);
               return;
             }
-            // A card from before「AIに読ませない」says nothing: the friend's choice stays as it was.
-            const noai = profileNoAi(data);
-            profileAt.current.set(rumor.pubkey, rumor.created_at);
-            // Fetch it now: the file server deletes files after 30 days.
-            if (avatar) void openFile(`avatar:${avatar.sha256}`, avatar).catch(() => {});
+            // Judged on the row as it is when the change is made: two cards close together are taken in order.
             setContacts((prev) => {
-              if (!prev.some((c) => c.pubkey === rumor.pubkey)) return prev;
-              let marked = false;
-              const next = prev.map((c) => {
-                if (c.pubkey !== rumor.pubkey) return c;
-                const { avatar: oldAvatar, noai: was, profileName: oldName, ...rest } = c;
-                const off = noai ?? was === true;
-                if (off !== (was === true)) marked = true;
-                const shown = pname === undefined ? oldName : pname || undefined;
-                const picture = avatar === undefined ? oldAvatar : (avatar ?? undefined);
-                return { ...rest, ...(shown ? { profileName: shown } : {}), ...(picture ? { avatar: picture } : {}), ...(off ? { noai: true as const } : {}), cardAt: rumor.created_at };
-              });
+              const row = prev.find((c) => c.pubkey === rumor.pubkey);
+              if (!row) return prev;
+              const judged = judgeCard({ ...cardRecordOf(row), at: row.cardAt ?? heldAt }, incoming, now);
+              if (!judged) return prev;
+              profileAt.current.set(rumor.pubkey, judged.at);
+              const { avatar: oldAvatar, noai: was, profileName: oldName, clock: oldClock, ...rest } = row;
+              const shown = !judged.show || pname === undefined ? oldName : pname || undefined;
+              const picture = !judged.show || avatar === undefined ? oldAvatar : (avatar ?? undefined);
+              // Fetch it now: the file server deletes files after 30 days.
+              if (judged.show && avatar) void openFile(`avatar:${avatar.sha256}`, avatar).catch(() => {});
+              const updated: Contact = { ...rest, ...(shown ? { profileName: shown } : {}), ...(picture ? { avatar: picture } : {}), ...(judged.noai ? { noai: true as const } : {}), cardAt: judged.at, ...(judged.clock ? { clock: judged.clock } : {}) };
+              const next = prev.map((c) => (c === row ? updated : c));
               contactsRef.current = next;
               save(k('contacts'), next);
               // A changed mark against AIs is written now: a hidden page runs timers late.
-              if (marked) void flushAtRest();
+              if (judged.noai !== (was === true) || JSON.stringify(judged.clock) !== JSON.stringify(oldClock)) {
+                void flushAtRest();
+                tellMark(rumor.pubkey, judged.noai, judged.at, judged.clock);
+              }
               return next;
             });
             return;
@@ -1710,6 +1738,9 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     setMyNoAiState(movedNoAi);
     const movedStopped = ledgerRef.current?.['p:stopped']?.v === 1;
     save(k('ai.stopped'), movedStopped);
+    // With the time it was made: told again with the time of now, it would overrule a resume made elsewhere since.
+    const stoppedAt = Math.floor((ledgerRef.current?.['p:stopped']?.at ?? 0) / 1000);
+    if (movedStopped && stoppedAt) save(k('ai.stoppedAt'), stoppedAt);
     setAiStoppedState(movedStopped);
     if (ledgerRef.current) save(k('sync'), ledgerRef.current);
     else remove(k('sync'));
@@ -2160,9 +2191,10 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         // Their mark against AIs: the friend's own as it is, else what their card said.
         const noai = old ? old.noai : card?.noai;
         const since = old ? old.since : Math.floor(Date.now() / 1000);
-        // The time of the card their choice came from: an older card must not undo it (PROFILE_KIND).
+        // Which card their choice came from: an older one must not undo it (PROFILE_KIND).
         const cardAt = old ? old.cardAt : card?.at;
-        const next = [...rest, { pubkey, name, ...(since ? { since } : {}), ...(pname ? { profileName: pname } : {}), ...(m ? { model: m } : {}), ...(avatar ? { avatar } : {}), ...(noai ? { noai } : {}), ...(old?.mine ? { mine: true as const } : {}), ...(old?.owner ? { owner: old.owner } : {}), ...(old?.self ? { self: old.self } : {}), ...((about ?? old?.about) ? { about: about ?? old?.about } : {}), ...(cardAt ? { cardAt } : {}) }];
+        const clock = old ? old.clock : card?.clock;
+        const next = [...rest, { pubkey, name, ...(since ? { since } : {}), ...(pname ? { profileName: pname } : {}), ...(m ? { model: m } : {}), ...(avatar ? { avatar } : {}), ...(noai ? { noai } : {}), ...(old?.mine ? { mine: true as const } : {}), ...(old?.owner ? { owner: old.owner } : {}), ...(old?.self ? { self: old.self } : {}), ...((about ?? old?.about) ? { about: about ?? old?.about } : {}), ...(cardAt ? { cardAt } : {}), ...(clock ? { clock } : {}) }];
         contactsRef.current = next;
         save(k('contacts'), next);
         return next;
@@ -2296,7 +2328,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     profileAt.current.delete(pubkey);
     // Only their mark against AIs stays, so that adding them again keeps it.
     const gone = contactsRef.current.find((c) => c.pubkey === pubkey);
-    if (gone?.noai) keepStrangerCards(withStrangerCard(strangerCardsRef.current, pubkey, markOnly(gone.cardAt)));
+    if (gone?.noai) keepStrangerCards(withStrangerCard(strangerCardsRef.current, pubkey, markOnly(gone.cardAt, gone.clock)));
     setContacts((prev) => {
       const old = prev.find((c) => c.pubkey === pubkey);
       if (!old) return prev;
@@ -2310,7 +2342,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
 
   const block = useCallback((pubkey: string) => {
     const card = strangerCardsRef.current[pubkey];
-    if (card) keepStrangerCards(withStrangerCard(strangerCardsRef.current, pubkey, card.noai ? markOnly(card.at) : {}));
+    if (card) keepStrangerCards(withStrangerCard(strangerCardsRef.current, pubkey, card.noai ? markOnly(card.at, card.clock) : {}));
     setBlocked((prev) => {
       if (prev.includes(pubkey)) return prev;
       const next = [...prev, pubkey];
@@ -2600,10 +2632,35 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
     save(k('moves'), rest);
     setMoves(rest);
   }, []);
+  /**
+   * A mark against AIs another tab took from a card: held here too, or the next save from here would erase it.
+   * Not saved now: that tab did, and the list of this one may be older in other ways.
+   */
+  const followMark = useCallback(({ pubkey, noai, at, clock }: NonNullable<OutboxChange['mark']>) => {
+    if (blockedRef.current.includes(pubkey)) return;
+    const row = contactsRef.current.find((c) => c.pubkey === pubkey);
+    const card = strangerCardsRef.current[pubkey];
+    const held = row ? cardRecordOf(row) : { at: card?.at, noai: card?.noai, clock: card?.clock };
+    const rec = { ...held, at: held.at ?? profileAt.current.get(pubkey) };
+    const joined = joinCards(rec, { at, noai: noai || undefined, clock }, Math.floor(Date.now() / 1000));
+    if (joined === rec) return;
+    profileAt.current.set(pubkey, joined.at ?? 0);
+    const mark = { ...(joined.noai ? { noai: true as const } : {}), ...(joined.clock ? { clock: joined.clock } : {}) };
+    if (!row) {
+      const { noai: _was, clock: _had, ...rest } = card ?? {};
+      strangerCardsRef.current = withStrangerCard(strangerCardsRef.current, pubkey, { ...rest, ...mark, at: joined.at });
+      return setStrangerCards(strangerCardsRef.current);
+    }
+    const { noai: _was, clock: _had, ...rest } = row;
+    const next = contactsRef.current.map((c) => (c === row ? { ...rest, ...mark, cardAt: joined.at } : c));
+    contactsRef.current = next;
+    setContacts(next);
+  }, []);
   const followOutbox = useCallback(
     async (told: FollowNotice) => {
       // A friend's move accepted elsewhere: the same friend and rows under the new key, before the merge.
       if (told.moved && told.account === scope.id && scope.alive()) await followMoved(told.moved);
+      if (told.mark && told.account === scope.id && scope.alive()) followMark(told.mark);
       await followNotice<Message>(told, {
         account: scope.id,
         alive: scope.alive,
@@ -2634,7 +2691,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
           }),
       });
     },
-    [saveBox, followMoved],
+    [saveBox, followMoved, followMark],
   );
   // Closed with the screen, and with it what was collected.
   useEffect(
@@ -4299,15 +4356,17 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
         // A friend added on my other device: this device may already hold their card as a stranger's.
         let cards = strangerCardsRef.current;
         next.contacts = next.contacts.map((c) => {
-          const card = cards[c.pubkey];
-          if (!card || current.contacts.some((o) => o.pubkey === c.pubkey)) return c;
+          if (current.contacts.some((o) => o.pubkey === c.pubkey)) return c;
+          const card: StrangerCard = cards[c.pubkey] ?? {};
+          // A move accepted there: a mark against AIs holds for the new key too, as in acceptMove.
+          const off = card.noai || Object.entries(movesRef.current).some(([old, mv]) => mv.to === c.pubkey && (current.contacts.some((o) => o.pubkey === old && o.noai) || cards[old]?.noai));
           cards = withStrangerCard(cards, c.pubkey, {});
-          return { ...c, ...(card.name ? { profileName: card.name } : {}), ...(card.avatar ? { avatar: card.avatar } : {}), ...(card.noai ? { noai: true as const } : {}), ...(card.at ? { cardAt: card.at } : {}) };
+          return { ...c, ...(card.name ? { profileName: card.name } : {}), ...(card.avatar ? { avatar: card.avatar } : {}), ...(off ? { noai: true as const } : {}), ...(card.at ? { cardAt: card.at } : {}), ...(card.clock ? { clock: card.clock } : {}) };
         });
         // Removed on my other device: only their mark against AIs stays, as when removed here.
         for (const c of current.contacts) {
           if (next.contacts.some((n) => n.pubkey === c.pubkey)) continue;
-          if (c.noai) cards = withStrangerCard(cards, c.pubkey, markOnly(c.cardAt));
+          if (c.noai) cards = withStrangerCard(cards, c.pubkey, markOnly(c.cardAt, c.clock));
           if (c.avatar?.sha256) void forgetFile(`avatar:${c.avatar.sha256}`);
         }
         keepStrangerCards(cards);
@@ -4994,10 +5053,20 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   const movesRef = useRef(moves);
   movesRef.current = moves;
   moveRumorRef.current = (rumor) => {
-    if (rumor.pubkey === me || !contactsRef.current.some((c) => c.pubkey === rumor.pubkey)) return;
+    const known = contactsRef.current.some((c) => c.pubkey === rumor.pubkey);
+    if (rumor.pubkey === me || (!known && !strangerCardsRef.current[rumor.pubkey]?.noai)) return;
     const mv = readMove(rumor.content);
     if (!mv || mv.old !== rumor.pubkey || Math.floor(Date.now() / 1000) - mv.at > MOVE_MAX_AGE_SECONDS) return;
-    if ((movesRef.current[mv.old]?.at ?? 0) >= mv.at || contactsRef.current.some((c) => c.pubkey === mv.new)) return;
+    // Accepted on my other device, whose sync came first: their mark against AIs goes to the new key, until a card
+    // of the new key has said it itself (this notice comes again with every reload).
+    if (contactsRef.current.some((c) => c.pubkey === mv.new && !c.noai && !c.cardAt) && (strangerCardsRef.current[mv.old]?.noai || contactsRef.current.some((c) => c.pubkey === mv.old && c.noai))) {
+      const next = contactsRef.current.map((c) => (c.pubkey === mv.new ? { ...c, noai: true as const } : c));
+      contactsRef.current = next;
+      save(k('contacts'), next);
+      setContacts(next);
+      return;
+    }
+    if (!known || (movesRef.current[mv.old]?.at ?? 0) >= mv.at || contactsRef.current.some((c) => c.pubkey === mv.new)) return;
     const next = { ...movesRef.current, [mv.old]: { to: mv.new, at: mv.at } };
     // Also for the next notice read before the screen is drawn again.
     movesRef.current = next;
@@ -5017,7 +5086,13 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       const has = contactsRef.current.some((c) => c.pubkey === to);
       // A mark against AIs holds for the new key too: the messages of the old one move under it.
       const off = contactsRef.current.find((c) => c.pubkey === old)?.noai || strangerCardsRef.current[to]?.noai;
-      const moved = has ? contactsRef.current.filter((c) => c.pubkey !== old) : contactsRef.current.map((c) => (c.pubkey === old ? { ...c, pubkey: to } : c));
+      const moved = has ? contactsRef.current.filter((c) => c.pubkey !== old) : contactsRef.current.map((c) => {
+        if (c.pubkey !== old) return c;
+        // What is kept of the old key's cards says nothing about the cards of the new key.
+        const { cardAt: _oldCard, clock: _oldClock, ...rest } = c;
+        const { at, clock } = strangerCardsRef.current[to] ?? {};
+        return { ...rest, pubkey: to, ...(at ? { cardAt: at } : {}), ...(clock ? { clock } : {}) };
+      });
       const next = off ? moved.map((c) => (c.pubkey === to ? { ...c, noai: true as const } : c)) : moved;
       contactsRef.current = next;
       save(k('contacts'), next);

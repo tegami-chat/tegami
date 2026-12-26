@@ -12,6 +12,7 @@ import type { finalizeEvent } from 'nostr-tools/pure';
 
 import { atRestOpen, changeLeft, heldGone, type Held } from './at-rest';
 import { k, load, save } from './storage';
+import type { CardClock } from './card-order';
 
 export type Outgoing = {
   /** The message id in the chat: the rumor id, or "local:…" for a photo not uploaded yet. */
@@ -181,6 +182,8 @@ export type OutboxChange = {
   /** What is stored changed though the outbox did not: messages deleted or brought in, a friend moved. */
   changed?: boolean;
   moved?: { old: string; to: string };
+  /** A person's mark against AIs changed: a tab that missed their card would write its older list over it. */
+  mark?: { pubkey: string; noai: boolean; at: number; clock?: CardClock };
 };
 
 /** How the message of an entry was stored when the entry was first missed. */

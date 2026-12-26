@@ -86,6 +86,16 @@ function addForwardNote(key: string, text: string) {
   put([...(forwardNotes.get(key) ?? []), note]);
   return () => put((forwardNotes.get(key) ?? []).filter((n) => n !== note));
 }
+/**
+ * Until the returned function is called, the browser asks before this page is reloaded or closed. Not in the
+ * desktop app: its window would refuse to close without asking anything.
+ */
+function askBeforeLeaving() {
+  if (Platform.OS !== 'web' || (window as { tegamiDesktop?: unknown }).tegamiDesktop) return () => {};
+  const ask = (e: BeforeUnloadEvent) => e.preventDefault();
+  window.addEventListener('beforeunload', ask);
+  return () => window.removeEventListener('beforeunload', ask);
+}
 function onForwardNotes(listener: () => void) {
   forwardNoteListeners.add(listener);
   return () => void forwardNoteListeners.delete(listener);
@@ -653,6 +663,8 @@ ${text}` : text));
     const noteKey = `${me}:${target}`;
     let shown: (() => void) | undefined;
     const slow = toMyAis ? setTimeout(() => (shown = addForwardNote(noteKey, '転送しています。')), 300) : undefined;
+    // What waits is only in memory: a reload would drop it without a word.
+    const free = toMyAis ? askBeforeLeaving() : undefined;
     let failed = false;
     try {
       const friends = toMyAis ? await chatForAi().then((now) => now.contacts, () => null) : contacts;
@@ -665,6 +677,7 @@ ${text}` : text));
       else await send(target, m.text, undefined, keep);
     } finally {
       clearTimeout(slow);
+      free?.();
       shown?.();
       if (failed) setTimeout(addForwardNote(noteKey, '転送できませんでした。もう一度試してください。'), 3000);
     }

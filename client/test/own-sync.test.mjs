@@ -568,4 +568,13 @@ test('the time of the last profile card stays with a friend when the lists are r
   assert.equal(out.contacts[0].cardAt, 1234);
 });
 
+test('the record of cards from the future stays with a friend, and is not in the ledger', () => {
+  const clock = { ids: [{ id: 'abcdef0123456789', at: 5000 }], ahead: { at: 5000, noai: true } };
+  const mine = lists({ contacts: [{ pubkey: X, name: 'X さん', noai: true, cardAt: 1234, clock }] });
+  const ledger = all(null, mine, 1000);
+  assert.deepEqual(S.materialize(ledger, mine).contacts[0].clock, clock);
+  const sent = JSON.stringify([ledger, S.ledgerForBundle(ledger)]);
+  assert.ok(!sent.includes('abcdef0123456789') && !sent.includes('clock'));
+});
+
 console.log(`${n} passed`);
