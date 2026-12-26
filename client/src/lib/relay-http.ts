@@ -24,7 +24,7 @@ export async function signedAuth(method: 'POST' | 'PUT' | 'DELETE', path: string
 }
 
 /** Sends `body` to `path` on the relay with a NIP-98 Authorization header signed by `secret`. */
-export async function signedFetch(method: 'POST' | 'PUT' | 'DELETE', path: string, body: string, secret: Uint8Array, headers: Record<string, string> = {}) {
+export async function signedFetch(method: 'POST' | 'PUT' | 'DELETE', path: string, body: string, secret: Uint8Array, headers: Record<string, string> = {}, signal?: AbortSignal) {
   const url = `${relayHttp()}${path}`;
-  return fetch(url, { method, headers: { ...headers, 'Content-Type': 'application/json', Authorization: await signedAuth(method, path, body, secret) }, body });
+  return fetch(url, { method, headers: { ...headers, 'Content-Type': 'application/json', Authorization: await signedAuth(method, path, body, secret) }, body, signal });
 }

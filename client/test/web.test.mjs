@@ -3796,13 +3796,14 @@ async function main() {
       const sw = () => u.page.getByRole('switch', { name: '通知', exact: true });
       const devices = async () => (await (await fetch(`http://localhost:${RELAY_PORT}/_push`)).json()).filter((d) => d.endpoint.endsWith('/shared-device'));
       const until = async (n) => {
-        let list = [];
-        for (let i = 0; i < 30; i++) {
-          list = await devices();
+        // The first registration waits for the service worker and the relay: slow on a busy computer.
+        const end = Date.now() + 15000;
+        for (;;) {
+          const list = await devices();
           if (list.length === n) return list;
+          if (Date.now() > end) throw new Error(`expected ${n} registrations, got ${list.length}`);
           await u.page.waitForTimeout(100);
         }
-        throw new Error(`expected ${n} registrations, got ${list.length}`);
       };
       await openItem(u.page, '通知');
       await sw().click();
@@ -3821,7 +3822,11 @@ async function main() {
       assert((await u.page.evaluate(() => window.__unsubscribed)) === 0, 'the shared subscription was stopped while the first account uses it');
       // The first account (no name: shown by its short id) still has notifications on.
       await openAccountPage(u.page);
+      // Opening an account with notifications on registers it again. Turning them off before that has ended
+      // would let the late registration bring the device back.
+      const again = u.page.waitForResponse((r) => r.url() === `http://localhost:${RELAY_PORT}/push` && r.request().method() === 'POST');
       await (NARROW ? u.page : u.page.getByRole('region', { name: '設定' })).getByRole('button', { name: /^npub1[^（]*$/ }).click();
+      await again;
       await waitOpen(u.page);
       await openItem(u.page, '通知');
       assert(await sw().isChecked(), 'the first account lost its notifications');
@@ -3833,6 +3838,138 @@ async function main() {
       });
       await u.context.close();
     });
+
+    // Opening the app with notifications on registers the device again. Turning them off meanwhile must
+    // leave nothing on the relay, at whichever step that registration is.
+    for (const [what, path, method] of [
+      ['before it tells the relay', '/push/key', 'GET'],
+      ['while it tells the relay', '/push', 'POST'],
+    ]) {
+      await test(`Notifications turned off while opening registers again, ${what}: the relay forgets the device`, async () => {
+        const u = await newUser(browser, { prf: false });
+        await u.context.grantPermissions(['notifications'], { origin: ORIGIN });
+        const endpoint = `https://fcm.googleapis.com/fcm/send/late-${method}-${NARROW ? 'narrow' : 'wide'}`;
+        await u.page.addInitScript((endpoint) => {
+          const sub = { endpoint, toJSON: () => ({ endpoint, keys: { p256dh: 'BTESTp256dh', auth: 'TESTauth' } }), unsubscribe: async () => true };
+          PushManager.prototype.subscribe = async () => sub;
+          PushManager.prototype.getSubscription = async () => sub;
+        }, endpoint);
+        await u.page.reload();
+        await button(u.page, 'アカウントを作成').click();
+        await button(u.page, 'パスキーを使わずに始める').click();
+        await waitOpen(u.page);
+        const count = async () => (await (await fetch(`http://localhost:${RELAY_PORT}/_push`)).json()).filter((d) => d.endpoint === endpoint).length;
+        const until = async (n) => {
+          const end = Date.now() + 15000;
+          while ((await count()) !== n) {
+            if (Date.now() > end) throw new Error(`expected ${n} registrations, got ${await count()}`);
+            await u.page.waitForTimeout(100);
+          }
+        };
+        const sw = () => u.page.getByRole('switch', { name: '通知', exact: true });
+        await openItem(u.page, '通知');
+        await sw().click();
+        await until(1);
+
+        const url = `http://localhost:${RELAY_PORT}${path}`;
+        let release;
+        const released = new Promise((r) => (release = r));
+        let held;
+        const holding = new Promise((r) => (held = r));
+        await u.context.route(url, async (route) => {
+          if (route.request().method() !== method) return route.continue();
+          held();
+          await released;
+          await route.continue();
+        });
+        await u.page.reload();
+        await waitOpen(u.page);
+        await holding;
+        await openItem(u.page, '通知');
+        const answered = (m) => u.page.waitForResponse((r) => r.url() === `http://localhost:${RELAY_PORT}/push` && r.request().method() === m, { timeout: 3000 }).catch(() => null);
+        const removed = answered('DELETE');
+        await sw().click();
+        // The removal goes out at once, unless it waits for the registration that is being sent.
+        await removed;
+        const registered = answered('POST');
+        release();
+        // Nothing to see when the late registration is given up: wait a while for it.
+        await registered;
+        await until(0);
+        await u.page.waitForFunction(() => !document.querySelector('[role="switch"]')?.disabled);
+        assert(!(await sw().isChecked()), 'the switch is on');
+        assert((await count()) === 0, 'the relay still has the device');
+        await u.page.reload();
+        await waitOpen(u.page);
+        await openItem(u.page, '通知');
+        assert(!(await sw().isChecked()), 'notifications look on after opening again');
+        await u.context.close();
+      });
+    }
+
+    // The relay takes a registration and never answers: turning off and logging out still end.
+    for (const what of ['turning them on', 'turning them off', 'logging out']) {
+      await test(`Notifications: a registration that gets no answer does not hold up ${what}`, async () => {
+        const u = await newUser(browser, { prf: false });
+        await u.context.grantPermissions(['notifications'], { origin: ORIGIN });
+        const endpoint = `https://fcm.googleapis.com/fcm/send/silent-${what.replace(/ /g, '-')}-${NARROW ? 'narrow' : 'wide'}`;
+        await u.page.addInitScript((endpoint) => {
+          const sub = { endpoint, toJSON: () => ({ endpoint, keys: { p256dh: 'BTESTp256dh', auth: 'TESTauth' } }), unsubscribe: async () => true };
+          PushManager.prototype.subscribe = async () => sub;
+          PushManager.prototype.getSubscription = async () => sub;
+        }, endpoint);
+        await u.page.reload();
+        await button(u.page, 'アカウントを作成').click();
+        await button(u.page, 'パスキーを使わずに始める').click();
+        await waitOpen(u.page);
+        const count = async () => (await (await fetch(`http://localhost:${RELAY_PORT}/_push`)).json()).filter((d) => d.endpoint === endpoint).length;
+        const until = async (n) => {
+          const end = Date.now() + 25000;
+          while ((await count()) !== n) {
+            if (Date.now() > end) throw new Error(`expected ${n} registrations, got ${await count()}`);
+            await u.page.waitForTimeout(100);
+          }
+        };
+        const sw = () => u.page.getByRole('switch', { name: '通知', exact: true });
+        const idle = () => u.page.waitForFunction(() => !document.querySelector('[role="switch"]')?.disabled, null, { timeout: 30000 });
+        const loseAnswers = () =>
+          u.context.route(`http://localhost:${RELAY_PORT}/push`, async (route) => {
+            if (route.request().method() !== 'POST') return route.continue();
+            await route.fetch();
+          });
+        if (what === 'turning them on') {
+          await loseAnswers();
+          await openItem(u.page, '通知');
+          await sw().click();
+          await until(1);
+          await idle();
+          assert(!(await sw().isChecked()), 'the switch is on');
+          await until(0);
+        } else {
+          await openItem(u.page, '通知');
+          await sw().click();
+          await until(1);
+          await idle();
+          await loseAnswers();
+          const sent = u.page.waitForRequest((r) => r.url() === `http://localhost:${RELAY_PORT}/push` && r.method() === 'POST');
+          await u.page.reload();
+          await waitOpen(u.page);
+          await sent;
+          if (what === 'turning them off') {
+            await openItem(u.page, '通知');
+            await sw().click();
+            await idle();
+            assert(!(await sw().isChecked()), 'the switch is on');
+          } else {
+            await startLogout(u.page);
+            await u.page.getByTestId('dialog').getByRole('button', { name: 'ログアウト', exact: true }).click();
+            await button(u.page, 'アカウントを作成').waitFor({ timeout: 30000 });
+          }
+          await until(0);
+        }
+        await u.context.close();
+      });
+    }
 
     await test('Notifications turned off without a connection: the browser subscription is stopped, so nothing more arrives', async () => {
       const u = await newUser(browser, { prf: false });
@@ -4464,7 +4601,6 @@ async function main() {
         await p.goto(ORIGIN + `/ai/level?layer=friend&id=${b.hex}`);
         await radio('返事の下書きを作る').click();
         await picked(radio('返事の下書きを作る'));
-        await p.waitForTimeout(500);
 
         // Allowed: the first ask tells once that the chat leaves Tegami's encryption.
         await p.goto(ORIGIN + `/chat/${b.hex}`);
@@ -7663,19 +7799,32 @@ async function main() {
       await u.page.goto(`${ORIGIN}/chat/${b.hex}`);
       await waitText(u.page, 'おくった手紙B');
 
-      // The earlier version kept these as plain JSON in localStorage: put them back that way.
-      await u.page.evaluate(async () => {
-        const saved = {};
-        for (const n of ['messages', 'contacts']) {
-          saved[n] = __tegamiStore.getItem(`tegami.${n}`);
-          __tegamiStore.removeItem(`tegami.${n}`);
-        }
-        await __tegamiStore.flush();
-        for (const [n, v] of Object.entries(saved)) localStorage.setItem(`tegami.${n}`, v);
-      });
+      // The earlier version kept these as plain JSON in localStorage: put them back that way. What is stored
+      // is changed from a file of the same address, where the app does not run: the open app holds its list
+      // and writes it again (the first look at the outbox, a new message), at whatever moment that comes.
+      const leaveApp = () => u.page.goto(ORIGIN + '/icon-192.png');
+      const saved = await u.page.evaluate(() => Object.fromEntries(['messages', 'contacts'].map((n) => [n, __tegamiStore.getItem(`tegami.${n}`)])));
+      await leaveApp();
+      await u.page.evaluate(
+        (saved) =>
+          new Promise((ok, fail) => {
+            const r = indexedDB.open('tegami-store', 1);
+            r.onsuccess = () => {
+              const tx = r.result.transaction('records', 'readwrite');
+              for (const n of Object.keys(saved)) tx.objectStore('records').delete(`tegami.${n}`);
+              tx.oncomplete = () => {
+                r.result.close();
+                for (const [n, v] of Object.entries(saved)) localStorage.setItem(`tegami.${n}`, v);
+                ok();
+              };
+              tx.onerror = () => fail(tx.error);
+            };
+            r.onerror = () => fail(r.error);
+          }),
+        saved,
+      );
       assert(JSON.parse((await storage(u.page))['tegami.messages']).length >= 2, 'setup: no plain messages');
       assert(!(await sealedNames(u.page)).includes('tegami.messages'), 'setup: the encrypted record is still there');
-      await u.page.reload();
       await u.page.goto(ORIGIN + '/');
       await waitOpen(u.page);
       await savedHas(u.page, 'tegami.messages', 'おくった手紙B');
@@ -7688,6 +7837,7 @@ async function main() {
       for (const w of ['ひみつの手紙A', 'おくった手紙B']) assert(!(await leaks(u.page, w)).length, `${w} is plain after the move`);
 
       // A record moved to another name (or another account) cannot be read; the app starts without it and does not break.
+      await leaveApp();
       await u.page.evaluate(
         () =>
           new Promise((ok, fail) => {
@@ -7706,7 +7856,6 @@ async function main() {
             r.onerror = () => fail(r.error);
           }),
       );
-      await u.page.reload();
       await u.page.goto(ORIGIN + '/');
       await waitOpen(u.page);
       await savedHas(u.page, 'tegami.messages', 'ひみつの手紙A');

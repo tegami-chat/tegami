@@ -8,6 +8,7 @@ import { AppState, Platform } from 'react-native';
 
 import { accounts, hasKey } from './accounts';
 import { accountForTag, kindOfNotification, normalizeToken, notificationTimeMs, parseSaved, planRegistration, shownWhileOpen, stateFromPermission, tagOfNotification, type NotificationTap, type SavedPush } from './push-core';
+import { inTurn, timed, turnedOff, wantedOn } from './push-order';
 import { relayHttp, signedFetch } from './relay-http';
 import { k, keyFor, load, openScope, remove, save } from './storage';
 
@@ -40,40 +41,57 @@ export async function refreshPushState(): Promise<PushState> {
 async function tellRelay(method: 'POST' | 'DELETE', pair: SavedPush, secret?: Uint8Array) {
   const body = JSON.stringify({ apns: pair.token, tag: pair.tag });
   // A removal needs no signature: the relay accepts it from whoever knows the address and tag together.
-  const res = secret ? await signedFetch(method, '/push', body, secret) : await fetch(`${relayHttp()}/push`, { method, headers: { 'Content-Type': 'application/json' }, body });
+  const res = await timed((signal) =>
+    secret ? signedFetch(method, '/push', body, secret, {}, signal) : fetch(`${relayHttp()}/push`, { method, headers: { 'Content-Type': 'application/json' }, body, signal }),
+  );
   if (!res.ok) throw new Error(`relay said ${res.status}`);
 }
 
 /** Registers this device for the open account with the token now in use, and removes an older pair. */
-async function register(secret: Uint8Array, given?: unknown) {
+async function register(secret: Uint8Array, given?: unknown, stillWanted?: () => boolean) {
   // The open account can change while this waits: keep to the one it started for.
   const key = k('push');
-  const before = parseSaved(load<unknown>(key, null));
+  // Turning them off after the caller started gives this one up.
+  const wanted = stillWanted ?? wantedOn(key);
   const { id } = openScope();
   const had = hasKey(id);
   const gone = () => had && !hasKey(id);
   const token = normalizeToken(given ?? (await Notifications.getDevicePushTokenAsync()).data);
   if (!token) throw new Error('no push token');
-  const plan = planRegistration(before, token);
-  if (gone()) return;
-  await tellRelay('POST', plan.next, secret);
-  // Turned off (or the account removed) meanwhile: undo.
-  if (gone() || (before && !parseSaved(load<unknown>(key, null)))) return forget(plan.next);
-  save(key, plan.next);
-  if (plan.stale) await forget(plan.stale);
+  await inTurn(key, async () => {
+    if (gone() || !wanted()) return;
+    const before = parseSaved(load<unknown>(key, null));
+    const plan = planRegistration(before, token);
+    try {
+      await tellRelay('POST', plan.next, secret);
+    } catch (e) {
+      // No answer is not "not received". The pair already on record is left as it is (still on), or is
+      // removed by the turning off that is waiting; any other one is removed here, later if need be.
+      if (before?.tag !== plan.next.tag || before.token !== plan.next.token) await forget(plan.next);
+      throw e;
+    }
+    // Turned off (or the account removed) meanwhile: undo.
+    if (gone() || !wanted()) return forget(plan.next);
+    save(key, plan.next);
+    // An earlier try may have left this pair to be removed: it is in use now.
+    save(GONE, others(plan.next));
+    if (plan.stale) await forget(plan.stale);
+  });
 }
 
 // Pairs the relay could not be told to remove (offline): kept for the whole device, tried again later.
 const GONE = 'tegami.pushGone';
 const gone = () => load<unknown[]>(GONE, []).map(parseSaved).filter((p): p is SavedPush => !!p);
 
+const others = (pair: SavedPush) => gone().filter((p) => p.tag !== pair.tag || p.token !== pair.token);
+const keep = (pair: SavedPush) => save(GONE, [...others(pair), pair]);
+
 /** Removes a pair from the relay, or keeps it to try again. */
 async function forget(pair: SavedPush) {
-  const others = () => gone().filter((p) => p.tag !== pair.tag || p.token !== pair.token);
-  save(GONE, [...others(), pair]);
+  keep(pair);
   try {
     await tellRelay('DELETE', pair);
-    save(GONE, others());
+    save(GONE, others(pair));
   } catch {
     // Offline or the relay is busy: it stays on the list.
   }
@@ -86,21 +104,23 @@ async function forgetLeftovers() {
 export async function enablePush(secret: Uint8Array): Promise<PushState> {
   if (!pushSupported()) return 'unsupported';
   const here = openScope();
+  const wanted = wantedOn(k('push'));
   const p = await Notifications.requestPermissionsAsync({ ios: { allowAlert: true, allowSound: true, allowBadge: false } });
   if (!p.granted) return p.status === 'denied' ? 'denied' : 'off';
   // register() takes the open account's name: not for `secret` after a switch.
   if (!here.alive()) return pushState();
-  await register(secret);
-  return 'on';
+  await register(secret, undefined, wanted);
+  return wanted() ? 'on' : pushState();
 }
 
 /** Opening an account with notifications on: register again with today's token. No prompt (permission is already there). */
 export async function refreshPush(secret: Uint8Array) {
   if (!saved()) return;
   const here = openScope();
+  const wanted = wantedOn(k('push'));
   try {
     if (!(await Notifications.getPermissionsAsync()).granted || !here.alive()) return;
-    await register(secret);
+    await register(secret, undefined, wanted);
   } catch {
     // Offline or the relay is busy: the old registration still works.
   }
@@ -126,9 +146,15 @@ export async function replaceSubscription(_secret: Uint8Array | null, id?: strin
 
 /** Turns notifications off for the open account here. */
 export async function disablePush(_secret: Uint8Array): Promise<PushState> {
+  const key = k('push');
   const pair = saved();
-  remove(k('push'));
-  if (pair) await forget(pair);
+  turnedOff(key);
+  remove(key);
+  if (pair) {
+    // On the list at once: the removal may have to wait, and the app can be closed meanwhile.
+    keep(pair);
+    await inTurn(key, () => forget(pair));
+  }
   return pushState();
 }
 
