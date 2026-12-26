@@ -24,3 +24,24 @@ export function inTurn<T>(account: string, job: () => Promise<T>): Promise<T> {
   queues.set(account, run.catch(() => undefined));
   return run;
 }
+
+/** How long a request about notifications may take. */
+const PUSH_TIMEOUT_MS = 10_000;
+
+/**
+ * Gives `run` up after 10 seconds. Without this a relay that never answers would hold the turn of its account,
+ * and turning off (and logging out, which waits for it) would never end. The signal aborts a fetch; a step
+ * that cannot be aborted is left behind.
+ */
+export function timed<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  // AbortSignal.timeout is not there on the iPhone.
+  const abort = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      abort.abort();
+      reject(new Error('timed out'));
+    }, PUSH_TIMEOUT_MS);
+  });
+  return Promise.race([run(abort.signal), late]).finally(() => clearTimeout(timer));
+}

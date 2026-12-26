@@ -3907,6 +3907,70 @@ async function main() {
       });
     }
 
+    // The relay takes a registration and never answers: turning off and logging out still end.
+    for (const what of ['turning them on', 'turning them off', 'logging out']) {
+      await test(`Notifications: a registration that gets no answer does not hold up ${what}`, async () => {
+        const u = await newUser(browser, { prf: false });
+        await u.context.grantPermissions(['notifications'], { origin: ORIGIN });
+        const endpoint = `https://fcm.googleapis.com/fcm/send/silent-${what.replace(/ /g, '-')}-${NARROW ? 'narrow' : 'wide'}`;
+        await u.page.addInitScript((endpoint) => {
+          const sub = { endpoint, toJSON: () => ({ endpoint, keys: { p256dh: 'BTESTp256dh', auth: 'TESTauth' } }), unsubscribe: async () => true };
+          PushManager.prototype.subscribe = async () => sub;
+          PushManager.prototype.getSubscription = async () => sub;
+        }, endpoint);
+        await u.page.reload();
+        await button(u.page, 'アカウントを作成').click();
+        await button(u.page, 'パスキーを使わずに始める').click();
+        await waitOpen(u.page);
+        const count = async () => (await (await fetch(`http://localhost:${RELAY_PORT}/_push`)).json()).filter((d) => d.endpoint === endpoint).length;
+        const until = async (n) => {
+          const end = Date.now() + 25000;
+          while ((await count()) !== n) {
+            if (Date.now() > end) throw new Error(`expected ${n} registrations, got ${await count()}`);
+            await u.page.waitForTimeout(100);
+          }
+        };
+        const sw = () => u.page.getByRole('switch', { name: '通知', exact: true });
+        const idle = () => u.page.waitForFunction(() => !document.querySelector('[role="switch"]')?.disabled, null, { timeout: 30000 });
+        const loseAnswers = () =>
+          u.context.route(`http://localhost:${RELAY_PORT}/push`, async (route) => {
+            if (route.request().method() !== 'POST') return route.continue();
+            await route.fetch();
+          });
+        if (what === 'turning them on') {
+          await loseAnswers();
+          await openItem(u.page, '通知');
+          await sw().click();
+          await until(1);
+          await idle();
+          assert(!(await sw().isChecked()), 'the switch is on');
+          await until(0);
+        } else {
+          await openItem(u.page, '通知');
+          await sw().click();
+          await until(1);
+          await idle();
+          await loseAnswers();
+          const sent = u.page.waitForRequest((r) => r.url() === `http://localhost:${RELAY_PORT}/push` && r.method() === 'POST');
+          await u.page.reload();
+          await waitOpen(u.page);
+          await sent;
+          if (what === 'turning them off') {
+            await openItem(u.page, '通知');
+            await sw().click();
+            await idle();
+            assert(!(await sw().isChecked()), 'the switch is on');
+          } else {
+            await startLogout(u.page);
+            await u.page.getByTestId('dialog').getByRole('button', { name: 'ログアウト', exact: true }).click();
+            await button(u.page, 'アカウントを作成').waitFor({ timeout: 30000 });
+          }
+          await until(0);
+        }
+        await u.context.close();
+      });
+    }
+
     await test('Notifications turned off without a connection: the browser subscription is stopped, so nothing more arrives', async () => {
       const u = await newUser(browser, { prf: false });
       await u.context.grantPermissions(['notifications'], { origin: ORIGIN });

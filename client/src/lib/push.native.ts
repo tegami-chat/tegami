@@ -8,7 +8,7 @@ import { AppState, Platform } from 'react-native';
 
 import { accounts, hasKey } from './accounts';
 import { accountForTag, kindOfNotification, normalizeToken, notificationTimeMs, parseSaved, planRegistration, shownWhileOpen, stateFromPermission, tagOfNotification, type NotificationTap, type SavedPush } from './push-core';
-import { inTurn, turnedOff, wantedOn } from './push-order';
+import { inTurn, timed, turnedOff, wantedOn } from './push-order';
 import { relayHttp, signedFetch } from './relay-http';
 import { k, keyFor, load, openScope, remove, save } from './storage';
 
@@ -41,7 +41,9 @@ export async function refreshPushState(): Promise<PushState> {
 async function tellRelay(method: 'POST' | 'DELETE', pair: SavedPush, secret?: Uint8Array) {
   const body = JSON.stringify({ apns: pair.token, tag: pair.tag });
   // A removal needs no signature: the relay accepts it from whoever knows the address and tag together.
-  const res = secret ? await signedFetch(method, '/push', body, secret) : await fetch(`${relayHttp()}/push`, { method, headers: { 'Content-Type': 'application/json' }, body });
+  const res = await timed((signal) =>
+    secret ? signedFetch(method, '/push', body, secret, {}, signal) : fetch(`${relayHttp()}/push`, { method, headers: { 'Content-Type': 'application/json' }, body, signal }),
+  );
   if (!res.ok) throw new Error(`relay said ${res.status}`);
 }
 
@@ -58,11 +60,21 @@ async function register(secret: Uint8Array, given?: unknown, stillWanted?: () =>
   if (!token) throw new Error('no push token');
   await inTurn(key, async () => {
     if (gone() || !wanted()) return;
-    const plan = planRegistration(parseSaved(load<unknown>(key, null)), token);
-    await tellRelay('POST', plan.next, secret);
+    const before = parseSaved(load<unknown>(key, null));
+    const plan = planRegistration(before, token);
+    try {
+      await tellRelay('POST', plan.next, secret);
+    } catch (e) {
+      // No answer is not "not received". The pair already on record is left as it is (still on), or is
+      // removed by the turning off that is waiting; any other one is removed here, later if need be.
+      if (before?.tag !== plan.next.tag || before.token !== plan.next.token) await forget(plan.next);
+      throw e;
+    }
     // Turned off (or the account removed) meanwhile: undo.
     if (gone() || !wanted()) return forget(plan.next);
     save(key, plan.next);
+    // An earlier try may have left this pair to be removed: it is in use now.
+    save(GONE, others(plan.next));
     if (plan.stale) await forget(plan.stale);
   });
 }

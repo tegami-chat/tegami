@@ -7,7 +7,7 @@ import { relayHttp, signedFetch } from './relay-http';
 import { hasKey, otherAccountsHave } from './accounts';
 import { k, load, openScope, remove, save } from './storage';
 import type { NotificationTap } from './push-core';
-import { inTurn, turnedOff, wantedOn } from './push-order';
+import { inTurn, timed, turnedOff, wantedOn } from './push-order';
 import { fromB64u } from './vault';
 
 export type PushState = 'on' | 'off' | 'denied' | 'needs-home-screen' | 'unsupported';
@@ -41,7 +41,7 @@ async function tellRelay(method: 'POST' | 'DELETE', endpoint: string, secret: Ui
   // keys: this device's push keys, so the relay can say (encrypted for this device) whether
   // a message arrived or a call is ringing.
   const body = keys?.p256dh && keys.auth ? { endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth } } : { endpoint };
-  const res = await signedFetch(method, '/push', JSON.stringify(body), secret);
+  const res = await timed((signal) => signedFetch(method, '/push', JSON.stringify(body), secret, {}, signal));
   if (!res.ok) throw new Error(`relay said ${res.status}`);
 }
 
@@ -60,13 +60,22 @@ export async function enablePush(secret: Uint8Array): Promise<PushState> {
   if (permission !== 'granted') return permission === 'denied' ? 'denied' : 'off';
   const reg = await navigator.serviceWorker.register('/sw.js');
   await navigator.serviceWorker.ready;
-  const { key } = (await (await fetch(`${relayHttp()}/push/key`)).json()) as { key: string };
+  const { key } = await timed(async (signal) => (await (await fetch(`${relayHttp()}/push/key`, { signal })).json()) as { key: string });
   // The subscription is taken in turn too: a turning off that came before may still be stopping it.
   return inTurn(saveAt, async () => {
     if (gone() || !wanted()) return pushState();
-    const sub = (await reg.pushManager.getSubscription()) ?? (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: fromB64u(key) }));
+    // The browser asks its push service, which can leave this hanging too.
+    const sub = await timed(async () => (await reg.pushManager.getSubscription()) ?? (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: fromB64u(key) })));
     if (gone() || !wanted()) return pushState();
-    await tellRelay('POST', sub.endpoint, secret, sub.toJSON?.().keys);
+    const onRecord = load<string | null>(saveAt, null) === sub.endpoint;
+    try {
+      await tellRelay('POST', sub.endpoint, secret, sub.toJSON?.().keys);
+    } catch (e) {
+      // No answer is not "not received". An address already on record is left as it is (still on), or is
+      // removed by the turning off that is waiting; any other one is taken back here.
+      if (!onRecord) await takeBack(sub, saveAt, secret);
+      throw e;
+    }
     if (gone() || !wanted()) {
       await tellRelay('DELETE', sub.endpoint, secret).catch(() => undefined);
       return pushState();
@@ -74,6 +83,16 @@ export async function enablePush(secret: Uint8Array): Promise<PushState> {
     save(saveAt, sub.endpoint);
     return 'on' as const;
   });
+}
+
+/** Removes a registration that may or may not have arrived. */
+async function takeBack(sub: PushSubscription, saveAt: string, secret: Uint8Array) {
+  try {
+    await tellRelay('DELETE', sub.endpoint, secret);
+  } catch {
+    // The relay cannot be told: with no account using the address, stopping it ends the notifications.
+    if (load<string | null>(saveAt, null) === null && !otherAccountsHave('push')) await sub.unsubscribe().catch(() => undefined);
+  }
 }
 
 /**

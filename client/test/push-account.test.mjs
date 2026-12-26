@@ -42,6 +42,13 @@ let keyGate = null;
 let postGate = null;
 let permissionGate = null;
 const relay = new Set();
+// A relay that takes the request and never answers.
+let lostPost = false;
+let lostDelete = false;
+const never = new Promise(() => {});
+// The app gives a request up after 10 seconds: half a second here.
+const realTimeout = globalThis.setTimeout;
+globalThis.setTimeout = (fn, ms, ...rest) => realTimeout(fn, ms === 10_000 ? 500 : ms, ...rest);
 const registration = (init) => JSON.parse(init.body).tag ?? JSON.parse(atob(init.headers.Authorization.slice(6))).pubkey;
 globalThis.fetch = async (url, init) => {
   if (String(url).endsWith('/push/key')) {
@@ -58,7 +65,11 @@ globalThis.fetch = async (url, init) => {
     meanwhileAfter();
     await postGate;
     relay.add(registration(init));
-  } else relay.delete(registration(init));
+    if (lostPost) await never;
+  } else {
+    if (lostDelete) await never;
+    relay.delete(registration(init));
+  }
   return { ok: true, status: 200, json: async () => ({}) };
 };
 const sub = { unsubscribe: async () => void unsubscribed++, endpoint: 'https://push.example/one', toJSON: () => ({ keys: { p256dh: 'p', auth: 'a' } }) };
@@ -94,6 +105,7 @@ function fresh() {
   unsubscribed = 0;
   keyGate = postGate = permissionGate = null;
   relay.clear();
+  lostPost = lostDelete = false;
   S.setStorageAccount(ID);
   store.set(S.keyFor(ID, 'device'), '{}');
 }
@@ -242,6 +254,54 @@ for (const [kind, P] of [['web', web], ['iPhone', native]]) {
     assert.deepEqual(pushNames(), [S.keyFor(OTHER, 'push')]);
   });
 }
+
+/** Fails when `promise` has not ended after 2 seconds (of this test's short time limits). */
+function ends(promise) {
+  let timer;
+  const late = new Promise((_, reject) => (timer = realTimeout(() => reject(new Error('it did not end')), 2000)));
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
+for (const [kind, P] of [['web', web], ['iPhone', native]]) {
+  test(`${kind}: turned off while a registration gets no answer: ends in time and the relay forgets the device`, async () => {
+    await turnedOn(P);
+    lostPost = true;
+    const refresh = P.refreshPush(SECRET);
+    await settle();
+    await ends(P.disablePush(SECRET));
+    await ends(refresh);
+    assert.equal(relay.size, 0, 'the relay still has the device');
+    assert.deepEqual(pushNames(), []);
+  });
+
+  test(`${kind}: a first registration that gets no answer fails in time and leaves nothing on the relay`, async () => {
+    lostPost = true;
+    await assert.rejects(ends(P.enablePush(SECRET)), (e) => e.message !== 'it did not end');
+    assert.equal(relay.size, 0, 'the relay still has the device');
+    assert.deepEqual(pushNames(), []);
+  });
+
+  test(`${kind}: a refresh that gets no answer keeps the registration it already had`, async () => {
+    await turnedOn(P);
+    lostPost = true;
+    await ends(P.refreshPush(SECRET));
+    assert.equal(relay.size, 1);
+    assert.equal(pushNames().length, 1);
+    assert.deepEqual(sent, ['POST']);
+  });
+}
+
+test('web: neither the registration nor its removal is answered: the subscription is stopped', async () => {
+  lostPost = lostDelete = true;
+  await assert.rejects(ends(web.enablePush(SECRET)), (e) => e.message !== 'it did not end');
+  assert.equal(unsubscribed, 1);
+});
+
+test('iPhone: neither the registration nor its removal is answered: the pair is kept to be removed later', async () => {
+  lostPost = lostDelete = true;
+  await assert.rejects(ends(native.enablePush(SECRET)), (e) => e.message !== 'it did not end');
+  assert.equal(JSON.parse(store.get('tegami.pushGone')).length, 1);
+});
 
 await chain;
 console.log(failures ? `${failures} failed` : `${n} passed`);
