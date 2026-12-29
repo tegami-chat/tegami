@@ -77,6 +77,7 @@ let selected = 'chats'; // which view shows: 'chats' (an account's view) or 'ai'
 let railInfo = { running: 0, trouble: false };
 const lockedByView = new Map(); // view -> whether its account is locked (reported by the view)
 const ACCOUNT_ID = /^[0-9a-z]{1,16}$/;
+const movingFrom = new Map(); // view -> the account it is moving from to a new one (lib/move.ts of the web app)
 let tray = null;
 let quitting = false;
 let unread = 0;
@@ -386,6 +387,7 @@ function destroyAccountView(id) {
   idByView.delete(v);
   countByView.delete(v);
   lockedByView.delete(v);
+  movingFrom.delete(v);
   allViews.delete(v);
   if (v === web) web = [...allViews][0] ?? null;
   if (shownId === id) shownId = [...accountViews.keys()][0] ?? null;
@@ -517,7 +519,11 @@ function registerIpc(ses) {
     }
     if (shownId === null) shownId = current;
     const ids = Array.isArray(state.ids) ? state.ids.filter((x) => typeof x === 'string' && ACCOUNT_ID.test(x)) : [];
-    for (const id of ids) if (!accountViews.has(id)) createAccountView(id);
+    if (typeof state.movingFrom === 'string' && ACCOUNT_ID.test(state.movingFrom)) movingFrom.set(v, state.movingFrom);
+    else movingFrom.delete(v);
+    // An account being moved from stays closed: opened, it would take in messages that the move no longer brings over.
+    const closed = new Set(movingFrom.values());
+    for (const id of ids) if (!accountViews.has(id) && !closed.has(id)) createAccountView(id);
     pushUnread();
     pushLocked();
   });

@@ -9,7 +9,7 @@ import { bytesToHex, hexToBytes } from 'nostr-tools/utils';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, Platform } from 'react-native';
 
-import { accounts, addAccount, describeAccount, newAccountId, readyAccounts, removeAccountHere } from './accounts';
+import { accounts, addAccount, cancelAdd, describeAccount, hasKey, newAccountId, onOpenedElsewhere, readyAccounts, removeAccountHere, tellOpened } from './accounts';
 import { passkeyStoreName } from './passkey-stores';
 import { deleteMailbox, MOVE_KIND, MOVE_MAX_AGE_SECONDS, UnsentError, clearPendingMove, discardMoveFrom, getPendingMove, mergeMoved, missingMoved, movedContacts, movedHistory, readFromOldMailbox, readMailbox, readMove, runMove, setPendingMove, signMove, type MoveSteps } from './move';
 import { FEEDBACK_NAME, FEEDBACK_PUBKEY } from './feedback';
@@ -4796,7 +4796,7 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
       opened: load<Opened>(k('opened'), {}),
       aiGroups: aiGroupsRef.current,
     });
-    addAccount(newId);
+    addAccount(newId, { here: true });
   }, [secret, me, myName, aiPermissions]);
 
   // Part two, once the new account is open here (lib/move.ts runMove).
@@ -5045,8 +5045,21 @@ export function TegamiProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!loaded || !secret || !me) return;
     discardMoveFrom(scope.id);
+    tellOpened(scope.id);
     void continueMoveRef.current();
   }, [loaded, secret, me]);
+  // The desktop app: the old account was opened in a view of its own, as discardMoveFrom above. Both accounts stay;
+  // the new one goes when it has no key yet.
+  useEffect(
+    () =>
+      onOpenedElsewhere((id) => {
+        if (getPendingMove(scope.id)?.oldId !== id) return;
+        if (!hasKey(scope.id)) return cancelAdd(id);
+        discardMoveFrom(id);
+        setMoveUnfinished(null);
+      }),
+    [],
+  );
 
   // A friend's notice that they moved to a new key (only from a contact, and only when both keys signed it).
   const [moves, setMoves] = useState<Record<string, { to: string; at: number }>>({});

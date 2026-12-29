@@ -68,7 +68,7 @@ checked on 2026-12-03, each company asks for its permission before an app shows 
 npm install
 npm run build:web             # builds ../client for app.tegami.chat and copies it to web/
 npm start                     # needs web/
-npm test                      # needs ../client/dist-test, see test/desktop.test.mjs
+npm test                      # needs ../client/dist-test, see test/desktop.test.mjs and test/move.test.mjs
 ```
 
 The tests use a test build of the web app as the bundled folder (`TEGAMI_WEB_DIR`, tests only), each with

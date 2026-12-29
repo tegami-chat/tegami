@@ -14,7 +14,8 @@
 // storage; it names its account with ?view=<id> and never writes "current" for the others. The
 // views write the list at the same time, so a write merges with what is stored, and a view
 // follows the other views' changes through the "storage" event. Switching asks the shell to show
-// another view (window.tegamiDesktop.showAccount) instead of remounting.
+// another view (window.tegamiDesktop.showAccount) instead of remounting. Only a move to a new account
+// remounts there too (addAccount with `here`): its job, with both keys, stays in the memory of one page.
 //
 // Tabs of a browser follow each other's list the same way. A tab whose account was removed in
 // another one closes it and reloads.
@@ -24,7 +25,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { FIRST_ACCOUNT, keyFor, load, remove, save, setStorageAccount } from './storage';
 import { closeAtRest, forgetAccountRecords, KEY_NAMES } from './at-rest';
 import { forgetAccountFiles } from './files';
-import { clearPendingMove } from './move';
+import { clearPendingMove, getPendingMove } from './move';
 import { clearNewMark, newMarks, shareAccounts } from './sw-store';
 
 export type AccountEntry = { id: string; pubkey?: string; name?: string };
@@ -35,7 +36,7 @@ const INDEX = 'tegami.accounts';
 type Shell = {
   desktop?: boolean;
   showAccount?: (id: string) => Promise<void>;
-  reportAccounts?: (s: { current: string; ids: string[] }) => Promise<void>;
+  reportAccounts?: (s: { current: string; ids: string[]; movingFrom?: string }) => Promise<void>;
   accountRemoved?: (id: string) => Promise<void>;
 };
 
@@ -169,11 +170,14 @@ function write(next: Index, persistCurrent?: string) {
   for (const fn of listeners) fn();
 }
 
-/** Tells the shell which account this view shows and which accounts have a key here (it makes a view for each). */
+/**
+ * Tells the shell which account this view shows and which accounts have a key here (it makes a view for each, but not
+ * for the one this view is moving from: that one opens again only when the person asks).
+ */
 function reportToShell() {
   const d = shell();
   if (!d?.reportAccounts) return;
-  void d.reportAccounts({ current: index.current, ids: index.list.filter((a) => hasKey(a.id) || a.pubkey).map((a) => a.id) });
+  void d.reportAccounts({ current: index.current, ids: index.list.filter((a) => hasKey(a.id) || a.pubkey).map((a) => a.id), movingFrom: getPendingMove(index.current)?.oldId });
 }
 
 /**
@@ -484,6 +488,7 @@ function storageNames(id: string) {
 export async function removeAccountHere(id: string) {
   const entry = index.list.find((a) => a.id === id);
   if (!entry) return;
+  if (getPendingMove(id)) clearPendingMove(); // the account a move was for goes: the old one stays, and opens as before
   // Each account keeps its own copies of files and its own encrypted records (lib/files.ts, lib/at-rest.ts).
   await forgetAccountFiles(id);
   await forgetAccountRecords(id, () => {
@@ -492,7 +497,8 @@ export async function removeAccountHere(id: string) {
   if (entry.pubkey) void clearNewMark(entry.pubkey);
   const rest = index.list.filter((a) => a.id !== id);
   if (id !== index.current) {
-    write({ ...index, list: rest, back: index.back === id ? undefined : index.back });
+    // A desktop view that moved here from that account: the next launch starts on this one.
+    write({ ...index, list: rest, back: index.back === id ? undefined : index.back }, desktopView && readStored()?.current === id ? index.current : undefined);
     void shell()?.accountRemoved?.(id); // the shell closes that account's view and forgets its key
     return;
   }
@@ -546,11 +552,14 @@ export function newAccountId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(4)), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-/** Starts adding an account: the app remounts on an empty one, which shows the first screen. */
-export function addAccount(id = newAccountId()) {
+/**
+ * Starts adding an account: the app remounts on an empty one, which shows the first screen. The desktop app opens a view of
+ * its own for it, but with `here` (a move to a new account, lib/move.ts) it remounts this one, like a browser.
+ */
+export function addAccount(id = newAccountId(), { here = false } = {}) {
   const back = index.current;
   const d = shell();
-  if (d?.showAccount) {
+  if (d?.showAccount && !here) {
     // The desktop app: a view of its own for the new account, which shows the first screen. The stored "current" stays.
     write({ ...index, list: [...index.list, { id }], back });
     void d.showAccount(id);
@@ -560,7 +569,19 @@ export function addAccount(id = newAccountId()) {
   setStorageAccount(id);
   void holdOpen(id);
   write({ v: 1, current: id, list: [...index.list, { id }], back });
+  void d?.showAccount?.(id); // another account's view may have been shown meanwhile
   return id;
+}
+
+/** The desktop app's views tell each other which account was opened. A move in one view stops when its old account opens in another. */
+const openings = desktopView && typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('tegami-opened') : null;
+export function tellOpened(id: string) {
+  openings?.postMessage(id);
+}
+export function onOpenedElsewhere(fn: (id: string) => void) {
+  const heard = (e: MessageEvent) => fn(String(e.data));
+  openings?.addEventListener('message', heard);
+  return () => openings?.removeEventListener('message', heard);
 }
 
 /**

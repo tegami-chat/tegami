@@ -1,9 +1,9 @@
 // Tests for the desktop shell: start the dev relay on this PC, open the real Electron window with a
 // test build of the web app as the bundled web app (TEGAMI_WEB_DIR: the shell answers
 // https://app.tegami.chat from that folder, nothing is fetched from that server), and check what the shell adds.
-// Needs a test build first (in ../client):
+// Needs a test build first (in ../client; move.test.mjs needs the TEST_HOOKS one):
 //   EXPO_PUBLIC_TEGAMI_RELAYS=ws://localhost:7465 EXPO_PUBLIC_TEGAMI_FILES=http://localhost:7465 \
-//   EXPO_PUBLIC_TURNSTILE_SITEKEY= npx expo export --platform web --output-dir dist-test --clear
+//   EXPO_PUBLIC_TURNSTILE_SITEKEY= EXPO_PUBLIC_TEGAMI_TEST_HOOKS=1 npx expo export --platform web --output-dir dist-test --clear
 // Run: npm test   (SHOTS=<folder> also saves pictures of the window; PASSKEY=1 also opens Windows Hello)
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
